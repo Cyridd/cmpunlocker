@@ -300,14 +300,16 @@ out a PCI-to-PCI bridge. Failed reads of a possible bridge, the GPU or its
 sibling functions stop discovery. Shared subtrees and ambiguous bridges
 also stop discovery. A chipset uplink cannot serve as the GPU's leaf port.
 
-The upstream port must advertise Gen2. After GPU register preparation, a
-CMP 40HX that still advertises only Gen1 can attempt Gen2 on a verified direct
-bus-0 root link. The GPU must have a live PCIe v2 or newer capability and both
-ends must accept the Gen2 target before the tool requests retraining on the
-upstream port. Success requires both link-status readings to agree on the
-negotiated speed and preserve the initial width (including x4). Failed
-attempts restore the saved targets when topology and configuration reads
-permit it. Link Disable requires an exclusive direct bus-0 root port.
+The upstream port must advertise and accept the Gen2 target. After GPU
+register preparation, a CMP 40HX with a live PCIe v2 or newer capability may
+still advertise only Gen1. On a verified direct bus-0 root link, retraining
+can proceed if the GPU's Link Control 2 word still reads back unchanged
+with a Gen1 target. If the link stays at Gen1, the installer can reinitialize
+the GPU through PnP when `Gen2PnpFallback` is enabled. Success requires both
+ends to agree on the negotiated speed and preserve the initial width
+(including x4). Failed attempts restore the saved targets when topology
+and configuration reads permit it. Link Disable requires an exclusive
+direct bus-0 root port.
 
 For a chipset-slot report, run `40HXInstaller.exe -gen2dry` as Administrator
 first and retain its log. It reads the GPU/port registers without issuing

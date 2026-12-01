@@ -39,6 +39,7 @@ func gen2TrainVerifiedPort(gpu, gpuCap uint32, port hxcore.PCIePort,
 	if err := validate(); err != nil {
 		return 0, err
 	}
+	const complianceMask = 0x410
 	devices := []struct{ bdf, cap, typ uint32 }{{gpu, gpuCap, 0}, {port.BDF, port.Capability, port.Type}}
 	rd := func(bdf, reg uint32) (uint32, error) {
 		v, err := read(bdf, reg)
@@ -47,7 +48,7 @@ func gen2TrainVerifiedPort(gpu, gpuCap uint32, port hxcore.PCIePort,
 		}
 		return v, nil
 	}
-	update := func(bdf, reg uint32, mask, value uint16) error {
+	update := func(bdf, reg uint32, mask, value uint16, allowGen1TLS bool) error {
 		old, err := rd(bdf, reg)
 		if err != nil {
 			return err
@@ -57,12 +58,20 @@ func gen2TrainVerifiedPort(gpu, gpuCap uint32, port hxcore.PCIePort,
 			return err
 		}
 		rb, err := rd(bdf, reg)
-		if err != nil || uint16(rb)&mask != want&mask {
-			return fmt.Errorf("PCI control readback failed at %04x+%02x (%v)", bdf, reg, err)
+		if err != nil {
+			return err
+		}
+		if allowGen1TLS && old&complianceMask == 0 && old&15 == 1 && uint16(rb) == uint16(old) {
+			fmt.Printf("[Gen2] %04x GPU target stayed at Gen1 (%04x -> %04x); continuing with root-port TLS\n", bdf, want, uint16(rb))
+			return nil
+		}
+		if uint16(rb)&mask != want&mask {
+			return fmt.Errorf("PCI control readback failed at %04x+%02x: requested %04x, read %04x (mask %04x)", bdf, reg, want, uint16(rb), mask)
 		}
 		return nil
 	}
 	var originalTLS [2]uint16
+	stockGen1GPU := false
 	for i, dev := range devices {
 		hdr, err := rd(dev.bdf, dev.cap)
 		if err != nil || hdr&255 != 0x10 || (hdr>>16)&15 < 2 || (hdr>>20)&15 != dev.typ {
@@ -78,10 +87,11 @@ func gen2TrainVerifiedPort(gpu, gpuCap uint32, port hxcore.PCIePort,
 		}
 		maxSpeed, speedVector := cap&15, cap2&0xFE
 		// After PL0 preparation the CMP40HX can still report its stock Gen1
-		// capabilities (issue #34). Allow the initial TLS attempt only on a
-		// verified direct root link. The root must advertise Gen2 normally.
+		// capabilities (issue #34). A verified direct root link can be
+		// retrained even if that GPU's target stays at Gen1.
 		switch {
 		case dev.bdf == gpu && port.Type == 4 && port.BDF>>8 == 0 && maxSpeed == 1 && speedVector == 2:
+			stockGen1GPU = true
 			fmt.Printf("[Gen2] %04x still advertises stock Gen1 after PL0 (LNKCAP=%08x LNKCAP2=%08x); checking direct root link for Gen2\n", dev.bdf, cap, cap2)
 		case !hxcore.Gen2Reached(maxSpeed):
 			return 0, fmt.Errorf("%04x does not advertise Gen2 (LNKCAP=%08x LNKCAP2=%08x)", dev.bdf, cap, cap2)
@@ -90,7 +100,7 @@ func gen2TrainVerifiedPort(gpu, gpuCap uint32, port hxcore.PCIePort,
 			return 0, fmt.Errorf("%04x lacks the Gen2 supported-speed bit (LNKCAP2=%08x)", dev.bdf, cap2)
 		}
 		ctl2, err := rd(dev.bdf, dev.cap+0x30)
-		if err != nil || ctl2&0x410 != 0 || ctl2&15 == 0 || ctl2&15 > 6 {
+		if err != nil || ctl2&complianceMask != 0 || ctl2&15 == 0 || ctl2&15 > 6 {
 			return 0, fmt.Errorf("%04x target unavailable or compliance mode enabled", dev.bdf)
 		}
 		originalTLS[i] = uint16(ctl2) & 15
@@ -113,9 +123,9 @@ func gen2TrainVerifiedPort(gpu, gpuCap uint32, port hxcore.PCIePort,
 		}
 		return speeds[0], widths[0], nil
 	}
-	_, width, err := readLink()
-	if err != nil {
-		return 0, err
+	initialSpeed, width, err := readLink()
+	if err != nil || hxcore.Gen2Reached(initialSpeed) {
+		return initialSpeed, err
 	}
 	var changed [2]bool
 	keep := false
@@ -143,7 +153,7 @@ func gen2TrainVerifiedPort(gpu, gpuCap uint32, port hxcore.PCIePort,
 				resultErr = errors.Join(resultErr, fmt.Errorf("TLS changed externally at %04x; restore skipped", dev.bdf))
 				continue
 			}
-			if err := update(dev.bdf, dev.cap+0x30, 15, originalTLS[i]); err != nil {
+			if err := update(dev.bdf, dev.cap+0x30, 15, originalTLS[i], false); err != nil {
 				resultErr = errors.Join(resultErr, fmt.Errorf("TLS restore failed at %04x: %w", dev.bdf, err))
 			} else {
 				fmt.Printf("[Gen2] %04x original TLS=%d restored\n", dev.bdf, originalTLS[i])
@@ -160,12 +170,12 @@ func gen2TrainVerifiedPort(gpu, gpuCap uint32, port hxcore.PCIePort,
 		}
 		for i, dev := range devices {
 			changed[i] = true // An IOCTL error may follow a submitted write.
-			if err := update(dev.bdf, dev.cap+0x30, 15, 2); err != nil {
+			if err := update(dev.bdf, dev.cap+0x30, 15, 2, stockGen1GPU && dev.bdf == gpu); err != nil {
 				return 0, err
 			}
 		}
 		// Clear any old request using a control WORD, then set Retrain Link.
-		if err := update(port.BDF, port.Capability+0x10, 0x20, 0); err != nil {
+		if err := update(port.BDF, port.Capability+0x10, 0x20, 0, false); err != nil {
 			return 0, err
 		}
 		pause(300 * time.Millisecond)

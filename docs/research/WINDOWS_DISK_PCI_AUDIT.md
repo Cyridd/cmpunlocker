@@ -54,14 +54,16 @@ this port check.
 
 The ordinary retrain changes only the GPU/port target fields and the port's
 Retrain Link control using WORD writes. The upstream port must advertise
-Gen2. On a verified direct bus-0 root link, a CMP 40HX with a live PCIe v2+
-capability may still advertise only Gen1 after GPU preparation. In that
-case the tool checks that the Gen2 target reads back on both ends before
-requesting a retrain. Success requires both ends to report the same Gen2
-or higher speed at the original width. Failed attempts revalidate topology
-before restoring the original targets. An inaccessible device or an
-externally changed target can prevent restoration. Extra reads do not lock
-out concurrent PnP or driver activity. Offline tests cover the port
+Gen2 and read back the requested Gen2 target. After GPU preparation, a
+CMP 40HX with a live PCIe v2+ capability and stock Gen1 advertisement can
+retrain on a verified direct bus-0 root link if its Link Control 2 word
+reads back unchanged with a Gen1 target. A failed read or an unexpected
+control change still stops that attempt. A valid Gen1 result can proceed to
+PnP recovery under the existing policy. Success requires both ends to report
+the same Gen2 or higher speed at the original width. Failed attempts
+revalidate topology before restoring the original targets. An inaccessible
+device or an externally changed target can prevent restoration. Extra reads
+do not lock out concurrent PnP or driver activity. Offline tests cover the port
 selection and write boundaries, but the issue #24 chipset topology has not
 been tested on hardware.
 

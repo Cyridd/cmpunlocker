@@ -16,19 +16,23 @@ func TestVerifiedPortRetrain(t *testing.T) {
 		"width changed", "link still training", "restore failed",
 		"topology changed during pause", "target changed externally",
 		"stock CMP40HX reaches Gen2", "stock CMP40HX stays Gen1", "stock CMP40HX TLS write ignored",
+		"stock CMP40HX TLS readback failed", "stock CMP40HX TLS control changed",
+		"stock CMP40HX root TLS write ignored", "already Gen2 after PnP",
 		"stock CMP40HX on downstream port", "stock CMP40HX with Gen1 root",
 		"stock CMP40HX with unreadable speed vector", "stock CMP40HX with v1 capability",
 	} {
 		t.Run(name, func(t *testing.T) {
-			const gc, pc = uint32(0x70), uint32(0x40)
+			const gc, pc = uint32(0x78), uint32(0x40)
 			gpu := uint32(0x1100)
 			port := hxcore.PCIePort{BDF: 0x1008, VendorDevice: 0x43F41022, Capability: pc, Type: 6}
 			switch name {
 			case "stock CMP40HX reaches Gen2", "stock CMP40HX stays Gen1", "stock CMP40HX TLS write ignored",
+				"stock CMP40HX TLS readback failed", "stock CMP40HX TLS control changed",
+				"stock CMP40HX root TLS write ignored", "already Gen2 after PnP",
 				"stock CMP40HX with Gen1 root", "stock CMP40HX with unreadable speed vector",
 				"stock CMP40HX with v1 capability":
 				gpu = 0x0100
-				port = hxcore.PCIePort{BDF: 8, VendorDevice: 0x9A018086, Capability: pc, Type: 4}
+				port = hxcore.PCIePort{BDF: 8, VendorDevice: 0x460D8086, Capability: pc, Type: 4}
 			}
 			up := port.BDF
 			m := map[[2]uint32]uint32{
@@ -44,10 +48,10 @@ func TestVerifiedPortRetrain(t *testing.T) {
 				m[[2]uint32{gpu, gc + 0x2C}] = 0x00000002
 				m[[2]uint32{gpu, gc + 0x30}] = 0x00000001
 				m[[2]uint32{gpu, gc + 0x10}] = 0x11010140
-				m[[2]uint32{up, pc + 0x0C}] = 0x02724104
+				m[[2]uint32{up, pc + 0x0C}] = 0x02726904
 				m[[2]uint32{up, pc + 0x2C}] = 0x0180001E
 				m[[2]uint32{up, pc + 0x30}] = 0x00010001
-				m[[2]uint32{up, pc + 0x10}] = 0x31010040
+				m[[2]uint32{up, pc + 0x10}] = 0x71010040
 			}
 			switch name {
 			case "stock CMP40HX with Gen1 root":
@@ -57,6 +61,13 @@ func TestVerifiedPortRetrain(t *testing.T) {
 				m[[2]uint32{gpu, gc + 0x2C}] = 0xFFFFFFFF
 			case "stock CMP40HX with v1 capability":
 				m[[2]uint32{gpu, gc}] = 0x00010010
+			case "already Gen2 after PnP":
+				m[[2]uint32{gpu, gc + 0x0C}] = 0x00453D02
+				m[[2]uint32{gpu, gc + 0x2C}] = 6
+				m[[2]uint32{gpu, gc + 0x30}] = 2
+				m[[2]uint32{gpu, gc + 0x10}] = 0x11020140
+				m[[2]uint32{up, pc + 0x30}] = 0x00010002
+				m[[2]uint32{up, pc + 0x10}] = 0x71020040
 			}
 			if name == "no Gen2 capability" {
 				m[[2]uint32{gpu, gc + 0x2C}] = 2
@@ -66,14 +77,20 @@ func TestVerifiedPortRetrain(t *testing.T) {
 				m[[2]uint32{up, pc + 0x2C}] = 0
 				m[[2]uint32{up, pc + 12}] = 0x00453D02
 			}
+			originalGPUTLS := m[[2]uint32{gpu, gc + 0x30}] & 15
 			originalUpTLS := m[[2]uint32{up, pc + 0x30}] & 15
 			writes, requests, validations := 0, 0, 0
+			failGPUReadback := name == "stock CMP40HX TLS readback failed"
 			read := func(b, r uint32) (uint32, error) {
 				v, ok := m[[2]uint32{b, r}]
 				if !ok {
 					t.Fatalf("unexpected read %04x+%x", b, r)
 				}
 				if name == "all ones after retrain" && requests > 0 && b == gpu && r == gc+0x10 {
+					return 0xFFFFFFFF, nil
+				}
+				if failGPUReadback && writes == 1 && b == gpu && r == gc+0x30 {
+					failGPUReadback = false
 					return 0xFFFFFFFF, nil
 				}
 				return v, nil
@@ -90,6 +107,9 @@ func TestVerifiedPortRetrain(t *testing.T) {
 				if r == pc+0x10 && b == up {
 					mask = 0x20
 					if v&0x20 != 0 {
+						if m[[2]uint32{up, pc + 0x30}]&15 != 2 {
+							t.Fatal("retrain requested without a verified upstream TLS=2")
+						}
 						requests++
 						if name == "port request failed" {
 							return errors.New("request rejected")
@@ -100,12 +120,18 @@ func TestVerifiedPortRetrain(t *testing.T) {
 					t.Fatal("unrelated control bits modified")
 				}
 				if b == gpu && r == gc+0x30 && v&15 == 2 {
-					if name == "TLS write ignored" || name == "stock CMP40HX TLS write ignored" {
+					switch name {
+					case "TLS write ignored", "stock CMP40HX TLS write ignored", "stock CMP40HX root TLS write ignored":
 						return nil
-					}
-					if name == "TLS IOCTL failed" {
+					case "stock CMP40HX TLS control changed":
+						m[[2]uint32{b, r}] = old | 0x10
+						return nil
+					case "TLS IOCTL failed":
 						return errors.New("ambiguous TLS write failure")
 					}
+				}
+				if name == "stock CMP40HX root TLS write ignored" && b == up && r == pc+0x30 {
+					return nil
 				}
 				if name == "restore failed" && requests > 0 && b == gpu && r == gc+0x30 && v&15 == 1 {
 					return errors.New("restoration failed")
@@ -149,8 +175,9 @@ func TestVerifiedPortRetrain(t *testing.T) {
 				}
 			}
 			speed, err := gen2TrainVerifiedPort(gpu, gc, port, read, write, validate, pause)
-			success := name == "Gen2 x4" || name == "legacy Gen2 speed vector" || name == "stock CMP40HX reaches Gen2"
-			staysGen1 := name == "stays Gen1" || name == "stock CMP40HX stays Gen1"
+			alreadyGen2 := name == "already Gen2 after PnP"
+			success := alreadyGen2 || name == "Gen2 x4" || name == "legacy Gen2 speed vector" || name == "stock CMP40HX reaches Gen2"
+			staysGen1 := name == "stays Gen1" || name == "stock CMP40HX stays Gen1" || name == "stock CMP40HX TLS write ignored"
 			if hxcore.Gen2Reached(speed) != success || (err == nil) != (success || staysGen1) {
 				t.Fatalf("speed=%d error=%v", speed, err)
 			}
@@ -161,12 +188,24 @@ func TestVerifiedPortRetrain(t *testing.T) {
 				if writes != 0 {
 					t.Fatal("unverified setup issued writes")
 				}
-			case "stock CMP40HX TLS write ignored":
+			case "stock CMP40HX TLS control changed":
 				if writes != 1 || requests != 0 {
-					t.Fatal("retrain proceeded without GPU TLS readback")
+					t.Fatal("retrain proceeded after an invalid GPU TLS readback")
+				}
+			case "stock CMP40HX TLS readback failed":
+				if writes != 2 || requests != 0 {
+					t.Fatal("expected GPU TLS submission and rollback without retraining")
+				}
+			case "stock CMP40HX root TLS write ignored":
+				if writes != 2 || requests != 0 {
+					t.Fatal("retrain proceeded without root TLS readback")
 				}
 			}
-			if success {
+			if alreadyGen2 {
+				if writes != 0 {
+					t.Fatal("retrain attempted after PnP had already negotiated Gen2")
+				}
+			} else if success {
 				if requests != 1 || m[[2]uint32{gpu, gc + 0x30}]&15 != 2 || m[[2]uint32{up, pc + 0x30}]&15 != 2 {
 					t.Fatal("successful targets not retained")
 				}
@@ -179,7 +218,7 @@ func TestVerifiedPortRetrain(t *testing.T) {
 					t.Fatal("external target overwritten or unchanged peer not restored")
 				}
 			} else if name != "restore failed" {
-				if m[[2]uint32{gpu, gc + 0x30}]&15 != 1 || m[[2]uint32{up, pc + 0x30}]&15 != originalUpTLS {
+				if m[[2]uint32{gpu, gc + 0x30}]&15 != originalGPUTLS || m[[2]uint32{up, pc + 0x30}]&15 != originalUpTLS {
 					t.Fatal("original targets not restored")
 				}
 			}
