@@ -94,6 +94,19 @@ Download the Windows ZIP from the [Releases page](https://github.com/Cyridd/cmpu
 
 Hosting links use the `Cyridd/cmpunlocker` repository.
 
+## Related project: cmp-voltage
+
+[cmp-voltage](https://github.com/Cyridd/cmp-voltage) is a standalone
+GUI and CLI tool for tuning the CMP 40HX on Linux and Windows x64. It reads
+core voltage, sets the power limit and global clock offsets, and edits or locks
+the graphics V/F curve through the installed NVIDIA driver. By default, voltage control 
+is unavailable on all CMP 40HX cards in MSI Afterburner, the NVIDIA App and the
+NVIDIA Inspector (the controls are greyed out, voltage shown as 0 mV).
+
+It does not require anything from this repository and does not apply or
+change the unlock. It has its own license (GPL-3.0-or-later) and its own
+validation notes: [driver support and hardware validation](https://github.com/Cyridd/cmp-voltage/blob/main/docs/hardware.md).
+
 ## Compatibility at a glance
 
 - **Linux:** open-gpu-kernel-modules `580.173.02`, `610.57.04`, `615.71.09` (Ubuntu `nvidia-*-615-server-open`), `615.78.08` and `620.70.06` (default); 620 compute, ReBAR and CUPTI counters passed runtime tests. Other versions need porting and revalidation. Secure Boot must be disabled or the modules signed. Rebuild after a kernel update.
@@ -120,6 +133,7 @@ Full list: [`docs/compatibility.md`](docs/compatibility.md).
 | [`cmp_glcore_patch/README.md`](cmp_glcore_patch/README.md) | Userspace pipeline-throttle patch usage and rollback |
 | [`docs/research/`](docs/research/README.md) | Research conclusions and validation: Booter compatibility, PCIe Gen2/Gen3, profiling and pipeline throttle |
 | [`ROADMAP.md`](ROADMAP.md) | Research directions and plans |
+| [cmp-voltage](https://github.com/Cyridd/cmp-voltage) | Separate tool: power limit, offsets, voltage readout and V/F curve (independent of the unlock) |
 
 **Origin and attribution.** This tree is a fork of
 [`PZH1gdmu/CMP40HX-Unlock`](https://github.com/PZH1gdmu/CMP40HX-Unlock), whose

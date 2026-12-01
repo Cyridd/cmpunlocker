@@ -304,6 +304,16 @@ nvidia-open with GSP ON. Build the matching local copy with:
 bash cmp_glcore_patch/build_patched_lib.sh --driver-version=620.70.06
 ```
 
+## Optional: power and voltage tuning
+
+Tuning is not part of the unlock. The separate project
+[cmp-voltage](https://github.com/Cyridd/cmp-voltage) can set the power limit,
+clock offsets and V/F lock on the CMP 40HX on the proprietary driver. It works
+with or without the unlock and is not installed by `install.sh`. It uses
+private NVIDIA driver interfaces, so check its
+[hardware notes](https://github.com/Cyridd/cmp-voltage/blob/main/docs/hardware.md)
+for the driver versions it was tested with.
+
 ## Removing the patched modules
 
 ```bash

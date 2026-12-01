@@ -318,6 +318,13 @@ could not establish a suitable port. Stop GPU workloads before a subsequent
 chipset path has offline topology and retrain tests; issue #24 still needs
 validation on the reported Windows system.
 
+## Optional: power and voltage tuning
+
+[cmp-voltage](https://github.com/Cyridd/cmp-voltage) is a separate tool for the
+power limit, clock offsets and V/F lock of the CMP 40HX. It works through the
+installed NVIDIA driver, does not depend on the EFI unlock, and does not use
+the Gen2 helper drivers described above.
+
 ## Recovery
 
 If the firmware entry hangs, boot a Windows installer or recovery USB, mount
