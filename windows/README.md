@@ -294,18 +294,20 @@ on enumerated buses below the GPU bus. A GPU at `10:00.0` can connect directly
 to a bus-0 CPU root port; the GPU's bus number alone does not describe the
 topology. A chipset slot may instead have a downstream port on another bus.
 The selected port must serve only the GPU and its own non-storage NVIDIA
-functions. Devices on later buses cannot be candidates under the required
-bridge bus ordering, so their configuration is not read. Failed reads of
-the GPU, its sibling functions or devices on possible parent buses still
-stop discovery, as do shared subtrees and ambiguous bridges. A chipset
-uplink is never substituted for the GPU's leaf port.
+functions. Before reading PCI configuration to look for a port, the tools
+skip devices on later buses and devices whose Windows PCI class IDs rule
+out a PCI-to-PCI bridge. Failed reads of a possible bridge, the GPU or its
+sibling functions stop discovery. Shared subtrees and ambiguous bridges
+also stop discovery. A chipset uplink cannot serve as the GPU's leaf port.
 
-The ordinary path checks Gen2 capability on both ends, preserves the initial
-link width (including x4), requests retraining on the upstream port and
-compares both link-status readings. Failed attempts restore the saved target
-fields when topology and configuration reads still permit it. Link Disable
-retains its separate restriction to an exclusive direct bus-0 root port;
-chipset downstream ports do not qualify for that fallback.
+The upstream port must advertise Gen2. After GPU register preparation, a
+CMP 40HX that still advertises only Gen1 can attempt Gen2 on a verified direct
+bus-0 root link. The GPU must have a live PCIe v2 or newer capability and both
+ends must accept the Gen2 target before the tool requests retraining on the
+upstream port. Success requires both link-status readings to agree on the
+negotiated speed and preserve the initial width (including x4). Failed
+attempts restore the saved targets when topology and configuration reads
+permit it. Link Disable requires an exclusive direct bus-0 root port.
 
 For a chipset-slot report, run `40HXInstaller.exe -gen2dry` as Administrator
 first and retain its log. It reads the GPU/port registers without issuing

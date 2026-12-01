@@ -69,14 +69,25 @@ func gen2TrainVerifiedPort(gpu, gpuCap uint32, port hxcore.PCIePort,
 			return 0, fmt.Errorf("PCIe identity/type changed at %04x", dev.bdf)
 		}
 		cap, err := rd(dev.bdf, dev.cap+0x0C)
-		if err != nil || !hxcore.Gen2Reached(cap&15) {
-			return 0, fmt.Errorf("%04x does not advertise Gen2", dev.bdf)
+		if err != nil {
+			return 0, err
 		}
 		cap2, err := rd(dev.bdf, dev.cap+0x2C)
-		// Older Gen2 components may leave the speed vector zero and use
-		// LNKCAP's maximum-speed field. A nonzero vector must include Gen2.
-		if err != nil || (cap2&0xFE != 0 && cap2&4 == 0) || (cap2&0xFE == 0 && cap&15 != 2) {
-			return 0, fmt.Errorf("%04x lacks the Gen2 supported-speed bit", dev.bdf)
+		if err != nil {
+			return 0, err
+		}
+		maxSpeed, speedVector := cap&15, cap2&0xFE
+		// After PL0 preparation the CMP40HX can still report its stock Gen1
+		// capabilities (issue #34). Allow the initial TLS attempt only on a
+		// verified direct root link. The root must advertise Gen2 normally.
+		switch {
+		case dev.bdf == gpu && port.Type == 4 && port.BDF>>8 == 0 && maxSpeed == 1 && speedVector == 2:
+			fmt.Printf("[Gen2] %04x still advertises stock Gen1 after PL0 (LNKCAP=%08x LNKCAP2=%08x); checking direct root link for Gen2\n", dev.bdf, cap, cap2)
+		case !hxcore.Gen2Reached(maxSpeed):
+			return 0, fmt.Errorf("%04x does not advertise Gen2 (LNKCAP=%08x LNKCAP2=%08x)", dev.bdf, cap, cap2)
+		case speedVector&4 == 0 && (speedVector != 0 || maxSpeed != 2):
+			// Older Gen2 components can leave the speed vector zero.
+			return 0, fmt.Errorf("%04x lacks the Gen2 supported-speed bit (LNKCAP2=%08x)", dev.bdf, cap2)
 		}
 		ctl2, err := rd(dev.bdf, dev.cap+0x30)
 		if err != nil || ctl2&0x410 != 0 || ctl2&15 == 0 || ctl2&15 > 6 {

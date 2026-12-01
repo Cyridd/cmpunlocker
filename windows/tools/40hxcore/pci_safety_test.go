@@ -117,10 +117,10 @@ func TestExclusiveRootRejectsStorageAndSwitches(t *testing.T) {
 				{8, 0x18}: 0x00010100, {8, 0x34}: 0x40, {8, 0x40}: 0x00420010,
 			}
 			tc.mutate(m)
-			var present []uint32
+			var present []pciDevice
 			for key := range m {
 				if key[1] == 0 {
-					present = append(present, key[0])
+					present = append(present, pciDevice{bdf: key[0]})
 				}
 			}
 			read := func(bdf, reg uint32) (uint32, error) {

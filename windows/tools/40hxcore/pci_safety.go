@@ -3,12 +3,10 @@ package hxcore
 import (
 	"errors"
 	"fmt"
+	"syscall"
 
 	"golang.org/x/sys/windows"
-	"syscall"
 )
-
-type pciReadFunc func(bdf, reg uint32) (uint32, error)
 
 // UpdatePCI16 requires a successful read and writes only the control word,
 // leaving the adjacent PCI status (often write-one-to-clear) untouched.
@@ -52,11 +50,19 @@ func gpuBar0(read pciReadFunc, bdf uint32) (uint64, error) {
 	return uint64(raw & 0xFFFFFFF0), nil
 }
 
+func FindGPUExclusivePort(wh syscall.Handle, gpuBDF uint32) (PCIePort, error) {
+	present, err := presentPCIDevices(gpuBDF >> 8)
+	if err != nil {
+		return PCIePort{}, fmt.Errorf("PCI inventory unavailable: %w", err)
+	}
+	return findGPUExclusivePort(func(b, r uint32) (uint32, error) { return PciRd(wh, b, r) }, gpuBDF, present)
+}
+
 // FindGPUExclusiveRoot permits mutations only on a direct bus-0 root port
 // serving this GPU alone. Never retrain/disable a shared downstream subtree:
 // it may contain a SATA/NVMe controller. Discovery for diagnostics is separate.
 func FindGPUExclusiveRoot(wh syscall.Handle, gpuBDF uint32) uint32 {
-	present, err := presentPCIBDFs()
+	present, err := presentPCIDevices(gpuBDF >> 8)
 	if err != nil {
 		return 0xFFFFFFFF
 	}
@@ -67,13 +73,13 @@ func FindGPUExclusiveRoot(wh syscall.Handle, gpuBDF uint32) uint32 {
 // all-ones read. Enumerate PRESENT PCI devices through Windows first so a
 // missing slot is not mistaken for a failed read of an existing controller.
 // Missing/incomplete inventory disables root-port mutations conservatively.
-func presentPCIBDFs() ([]uint32, error) {
+func presentPCIDevices(gpuBus uint32) ([]pciDevice, error) {
 	set, err := windows.SetupDiGetClassDevsEx(nil, "PCI", 0, windows.DIGCF_PRESENT|windows.DIGCF_ALLCLASSES, 0, "")
 	if err != nil {
 		return nil, err
 	}
 	defer windows.SetupDiDestroyDeviceInfoList(set)
-	var result []uint32
+	var result []pciDevice
 	seen := make(map[uint32]bool)
 	for i := 0; ; i++ {
 		info, err := windows.SetupDiEnumDeviceInfo(set, i)
@@ -101,18 +107,17 @@ func presentPCIBDFs() ([]uint32, error) {
 			return nil, fmt.Errorf("ambiguous/duplicate present PCI BDF %x", bdf)
 		}
 		seen[bdf] = true
-		result = append(result, bdf)
+		device := pciDevice{bdf: bdf}
+		if bus < gpuBus {
+			value, err := windows.SetupDiGetDeviceRegistryProperty(set, info, windows.SPDRP_COMPATIBLEIDS)
+			if ids, ok := value.([]string); err == nil && ok {
+				device.notPCIBridge = pciClassExcludesBridge(ids)
+			}
+		}
+		result = append(result, device)
 	}
 	if len(result) == 0 {
 		return nil, fmt.Errorf("present PCI inventory is empty")
 	}
 	return result, nil
-}
-
-func findGPUExclusiveRoot(read pciReadFunc, gpuBDF uint32, present []uint32) uint32 {
-	port, err := findGPUExclusivePort(read, gpuBDF, present)
-	if err != nil || port.Type != 4 || port.BDF>>8 != 0 {
-		return 0xFFFFFFFF
-	}
-	return port.BDF
 }

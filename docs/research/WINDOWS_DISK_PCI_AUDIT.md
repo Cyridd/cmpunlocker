@@ -43,22 +43,25 @@ Windows PCI inventory, matching live identities and an immediate PCIe Root
 Port or Downstream Port with secondary and subordinate bus numbers both
 equal to the GPU bus. The primary bus must match the port's bus and be below
 the GPU bus. Discovery checks the full address inventory and the GPU leaf
-bus, then reads candidate devices only on lower buses. Unreadable devices
-on later buses do not block discovery. Failed reads on possible parent
-buses still prevent port writes. Only the target GPU's non-storage,
-non-bridge NVIDIA functions may share its leaf bus.
+bus, then reads possible bridges on lower buses. Windows PCI class IDs
+can rule out non-bridges before any configuration reads on those devices.
+A failed read of a remaining candidate prevents port writes. Only the
+target GPU's non-storage, non-bridge NVIDIA functions may share its leaf bus.
 Storage on another chipset branch is outside the selected link. An ancestor
 uplink, shared subtree, ambiguous address, incomplete inventory or failed
 required read prevents port writes. GPU preparation remains separate from
 this port check.
 
 The ordinary retrain changes only the GPU/port target fields and the port's
-Retrain Link control using WORD writes. Both ends must advertise Gen2 and
-agree on a valid negotiated speed and unchanged width before success is
-reported. Failed attempts revalidate topology before restoring the original
-targets; inaccessible configuration or an externally changed target can
-prevent restoration. Extra reads do not lock out concurrent PnP or driver
-activity. Offline tests cover the port
+Retrain Link control using WORD writes. The upstream port must advertise
+Gen2. On a verified direct bus-0 root link, a CMP 40HX with a live PCIe v2+
+capability may still advertise only Gen1 after GPU preparation. In that
+case the tool checks that the Gen2 target reads back on both ends before
+requesting a retrain. Success requires both ends to report the same Gen2
+or higher speed at the original width. Failed attempts revalidate topology
+before restoring the original targets. An inaccessible device or an
+externally changed target can prevent restoration. Extra reads do not lock
+out concurrent PnP or driver activity. Offline tests cover the port
 selection and write boundaries, but the issue #24 chipset topology has not
 been tested on hardware.
 

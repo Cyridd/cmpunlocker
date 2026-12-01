@@ -2,8 +2,18 @@ package hxcore
 
 import (
 	"fmt"
-	"syscall"
+	"strconv"
+	"strings"
 )
+
+const pciToPCIBridgeClass = 0x0604
+
+type pciReadFunc func(bdf, reg uint32) (uint32, error)
+
+type pciDevice struct {
+	bdf          uint32
+	notPCIBridge bool
+}
 
 // PCIePort is the immediate downstream-facing port of a verified GPU-only
 // bus. A chipset downstream port is suitable for ordinary retraining, but
@@ -23,21 +33,38 @@ func (p PCIePort) String() string {
 	return fmt.Sprintf("%02x:%02x.%x (%s)", p.BDF>>8, (p.BDF>>3)&31, p.BDF&7, kind)
 }
 
-func FindGPUExclusivePort(wh syscall.Handle, gpuBDF uint32) (PCIePort, error) {
-	present, err := presentPCIBDFs()
-	if err != nil {
-		return PCIePort{}, fmt.Errorf("PCI inventory unavailable: %w", err)
+// PCI compatible IDs carry the class and subclass, optionally followed by
+// the programming interface. Missing or conflicting class IDs leave a candidate.
+func pciClassExcludesBridge(ids []string) bool {
+	var class uint64
+	for _, id := range ids {
+		code, ok := strings.CutPrefix(strings.ToUpper(id), `PCI\CC_`)
+		if !ok {
+			continue
+		}
+		if len(code) != 4 && len(code) != 6 {
+			return false
+		}
+		value, err := strconv.ParseUint(code, 16, 24)
+		if len(code) == 6 {
+			value >>= 8
+		}
+		if err != nil || value == 0 || value == 0xFFFF || (class != 0 && value != class) {
+			return false
+		}
+		class = value
 	}
-	return findGPUExclusivePort(func(b, r uint32) (uint32, error) { return PciRd(wh, b, r) }, gpuBDF, present)
+	return class != 0 && class != pciToPCIBridgeClass
 }
 
-func findGPUExclusivePort(read pciReadFunc, gpuBDF uint32, present []uint32) (PCIePort, error) {
+func findGPUExclusivePort(read pciReadFunc, gpuBDF uint32, present []pciDevice) (PCIePort, error) {
 	bus := gpuBDF >> 8
 	if bus == 0 || gpuBDF > 0xFFFF {
 		return PCIePort{}, fmt.Errorf("invalid GPU BDF %x", gpuBDF)
 	}
 	seen := make(map[uint32]bool)
-	for _, bdf := range present {
+	for _, device := range present {
+		bdf := device.bdf
 		if bdf > 0xFFFF || seen[bdf] {
 			return PCIePort{}, fmt.Errorf("ambiguous PCI inventory at BDF %x", bdf)
 		}
@@ -53,7 +80,8 @@ func findGPUExclusivePort(read pciReadFunc, gpuBDF uint32, present []uint32) (PC
 	// A port with secondary == subordinate == GPU bus must serve only the
 	// GPU and its non-storage, non-bridge NVIDIA functions. Other chipset
 	// branches are outside this link and do not make its leaf bus shared.
-	for _, bdf := range present {
+	for _, device := range present {
+		bdf := device.bdf
 		if bdf>>8 != bus {
 			continue
 		}
@@ -78,11 +106,11 @@ func findGPUExclusivePort(read pciReadFunc, gpuBDF uint32, present []uint32) (PC
 
 	var result PCIePort
 	found := false
-	for _, bdf := range present {
+	for _, device := range present {
+		bdf := device.bdf
 		// Accepted ports have primary < secondary == subordinate == GPU bus.
-		// Later buses cannot contain a candidate. The GPU bus was checked
-		// above; do not depend on reading unrelated devices beyond it.
-		if bdf>>8 >= bus {
+		// Windows PCI class IDs can also rule out a device as a candidate.
+		if bdf>>8 >= bus || device.notPCIBridge {
 			continue
 		}
 		id, err := read(bdf, 0)
@@ -93,7 +121,7 @@ func findGPUExclusivePort(read pciReadFunc, gpuBDF uint32, present []uint32) (PC
 		if err != nil || cls == 0xFFFFFFFF {
 			return PCIePort{}, fmt.Errorf("PCI class unavailable at %04x", bdf)
 		}
-		if (cls>>16)&0xFFFF != 0x0604 {
+		if cls>>16 != pciToPCIBridgeClass {
 			continue
 		}
 		buses, err := read(bdf, 0x18)
@@ -124,6 +152,14 @@ func findGPUExclusivePort(read pciReadFunc, gpuBDF uint32, present []uint32) (PC
 		return PCIePort{}, fmt.Errorf("no immediate PCIe port found for GPU bus %02x", bus)
 	}
 	return result, nil
+}
+
+func findGPUExclusiveRoot(read pciReadFunc, gpuBDF uint32, present []pciDevice) uint32 {
+	port, err := findGPUExclusivePort(read, gpuBDF, present)
+	if err != nil || port.Type != 4 || port.BDF>>8 != 0 {
+		return 0xFFFFFFFF
+	}
+	return port.BDF
 }
 
 func downstreamCapability(read pciReadFunc, bdf uint32) (uint32, uint32, error) {

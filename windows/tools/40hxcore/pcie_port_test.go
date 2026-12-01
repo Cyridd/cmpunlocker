@@ -39,10 +39,10 @@ func TestImmediatePortTopologies(t *testing.T) {
 				{8, 0x18}: 0x00101000, {8, 0x34}: 0x40, {8, 0x40}: 0x00420010,
 			}
 			tc.edit(m)
-			var inventory []uint32
+			var inventory []pciDevice
 			for key := range m {
 				if key[1] == 0 {
-					inventory = append(inventory, key[0])
+					inventory = append(inventory, pciDevice{bdf: key[0]})
 				}
 			}
 			read := func(b, r uint32) (uint32, error) {
@@ -73,7 +73,7 @@ func TestImmediatePortTopologies(t *testing.T) {
 					t.Fatalf("read failure at %x was accepted", key)
 				}
 			}
-			if _, err := findGPUExclusivePort(read, 0x1000, append(inventory, 0x1000)); err == nil {
+			if _, err := findGPUExclusivePort(read, 0x1000, append(inventory, pciDevice{bdf: 0x1000})); err == nil {
 				t.Fatal("duplicate inventory accepted")
 			}
 			if tc.want != 8 && findGPUExclusiveRoot(read, 0x1000, inventory) != 0xFFFFFFFF {
@@ -95,25 +95,29 @@ func chipsetPortFixture(m map[[2]uint32]uint32) {
 
 func TestImmediatePortUnreadableDevices(t *testing.T) {
 	for _, topology := range []struct {
-		name      string
-		port, typ uint32
+		name           string
+		gpu, port, typ uint32
 	}{
-		{"CPU root", 8, 4},
-		{"chipset downstream", 0x1008, 6},
+		{"CPU root", 0x0100, 8, 4},
+		{"chipset downstream", 0x1100, 0x1008, 6},
 	} {
 		t.Run(topology.name, func(t *testing.T) {
-			const gpu = uint32(0x1100)
+			gpu := topology.gpu
+			gpuBus := gpu >> 8
 			for _, tc := range []struct {
-				name string
-				bdf  uint32
-				fail bool
+				name     string
+				bdf      uint32
+				classIDs []string
+				fail     bool
 			}{
-				{"later bus 1b:00.0", 0x1B00, false},
-				{"possible parent bus", 0x0800, true},
-				{"selected port", topology.port, true},
-				{"GPU", gpu, true},
-				{"GPU sibling function", gpu + 1, true},
-				{"shared GPU bus", gpu + 8, true},
+				{"later bus 1b:00.0", 0x1B00, nil, false},
+				{"PnP USB controller at 00:0d.0", 0x0068, []string{`PCI\CC_0C0330`, `PCI\CC_0C03`}, false},
+				{"unknown class at 00:0d.0", 0x0068, nil, true},
+				{"possible bridge at 00:0d.0", 0x0068, []string{`PCI\CC_060400`}, true},
+				{"selected port", topology.port, []string{`PCI\CC_0604`}, true},
+				{"GPU", gpu, nil, true},
+				{"GPU sibling function", gpu + 1, []string{`PCI\CC_0403`}, true},
+				{"shared GPU bus", gpu + 8, []string{`PCI\CC_0108`}, true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					for _, mode := range []string{"IOCTL error", "all ones", "zero vendor"} {
@@ -122,15 +126,15 @@ func TestImmediatePortUnreadableDevices(t *testing.T) {
 								{gpu, 0}: 0x1F0B10DE, {gpu, 12}: 0,
 								{topology.port, 0}: 0x43F41022,
 								{topology.port, 8}: 0x06040000, {topology.port, 12}: 0x00010000,
-								{topology.port, 0x18}: 0x00111100 | topology.port>>8,
+								{topology.port, 0x18}: gpuBus<<16 | gpuBus<<8 | topology.port>>8,
 								{topology.port, 0x34}: 0x40,
 								{topology.port, 0x40}: topology.typ<<20 | 0x00020010,
 							}
-							inventory := []uint32{gpu, topology.port}
-							if tc.bdf != gpu && tc.bdf != topology.port {
-								// Place the unrelated device first so finding the port early
-								// cannot hide an overly broad scan.
-								inventory = append([]uint32{tc.bdf}, inventory...)
+							inventory := []pciDevice{{bdf: tc.bdf, notPCIBridge: pciClassExcludesBridge(tc.classIDs)}}
+							for _, bdf := range []uint32{gpu, topology.port} {
+								if bdf != tc.bdf {
+									inventory = append(inventory, pciDevice{bdf: bdf})
+								}
 							}
 							faultReads := 0
 							read := func(b, r uint32) (uint32, error) {
@@ -155,7 +159,7 @@ func TestImmediatePortUnreadableDevices(t *testing.T) {
 								t.Fatalf("port=%+v error=%v", port, err)
 							}
 							if !tc.fail && faultReads != 0 {
-								t.Fatal("read configuration on a bus beyond the GPU leaf")
+								t.Fatal("read configuration of an excluded device")
 							}
 							root := findGPUExclusiveRoot(read, gpu, inventory)
 							wantRoot := uint32(0xFFFFFFFF)
@@ -168,6 +172,27 @@ func TestImmediatePortUnreadableDevices(t *testing.T) {
 						})
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestPCIClassExcludesBridge(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		want bool
+	}{
+		{"generic class", []string{`PCI\CC_0C03`}, true},
+		{"lowercase with programming interface", []string{`pci\cc_0c0330`}, true},
+		{"bridge", []string{`PCI\CC_060400`, `PCI\CC_0604`}, false},
+		{"no class", []string{`PCI\VEN_8086&DEV_1234`}, false},
+		{"conflicting classes", []string{`PCI\CC_0C0330`, `PCI\CC_0604`}, false},
+		{"malformed class", []string{`PCI\CC_0C03`, `PCI\CC_0C03ZZ`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pciClassExcludesBridge(tc.ids); got != tc.want {
+				t.Fatalf("pciClassExcludesBridge(%q) = %t, want %t", tc.ids, got, tc.want)
 			}
 		})
 	}
