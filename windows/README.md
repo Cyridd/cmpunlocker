@@ -417,8 +417,8 @@ is pushed. It runs the CI workflow on the tagged commit, including the Go check
 of the complete embedded image and the comparison with a fresh Rust FULL
 build. Packaging and draft creation require that workflow to pass.
 
-For v2.2.0, the Go tools report `v2.2.0`, Windows file properties show
-`2.2.0.0`, and the Rust EFI workspace version is `2.2.0`. The version sources
+For v2.2.1, the Go tools report `v2.2.1`, Windows file properties show
+`2.2.1.0`, and the Rust EFI workspace version is `2.2.1`. The version sources
 are `tools/40hxcore/i18n.go`, `tools/winres_gen/main.go`, and
 `efi-rust/Cargo.toml`. The Windows CI checks the generated resource objects.
 Run the following loop from the repository root to regenerate them.
@@ -429,7 +429,7 @@ for module in inst40hx check40x uninstall40x winres_gen; do
 done
 ```
 
-After CI passes, the workflow attaches `CMP40HX-Windows-v2.2.0.zip` and its
+After CI passes, the workflow attaches `CMP40HX-Windows-v2.2.1.zip` and its
 archive checksum in `SHA256SUMS.txt` to the release draft. Review the notes
 and assets before publishing the release on GitHub.
 

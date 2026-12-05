@@ -36,7 +36,7 @@ unsafe Rust. It provides:
 - An optional Gen2 experiment with masked policy preparation, live capability
   checks, GPU-only leaf-bus validation and one immediate-port retrain.
 
-## Experimental FULL/ZERO images
+## FULL/ZERO images
 
 Build in this directory using the pinned inputs already used by the C loader:
 
@@ -87,6 +87,9 @@ cover delayed HALT, timeout and invalid FRTS/window results. Two subsequent FULL
 Both needed 99 ms of additional completion waiting. See the
 [acceptance record](tests/evidence/stage3e/README.md) for observations and limits.
 
+The Booter completion wait polls SEC2 CPUCTL and ends at HALT. The managed log
+records the poll count, first HALT time and total wait in `BOOTER_WAIT`.
+
 Each image requires a writable image volume. Optimization-r1 stores managed
 8.3 logs at `EFI/40HX/LOGS/L0000001.LOG` and subsequent generations, retaining
 up to 32 summaries and four diagnostics within an 8 MiB file-byte budget.
@@ -135,52 +138,6 @@ before GPU mutation. Failures perform no GPU cleanup or retry. Booter failures
 print `BOOTER_FAILURE` with the exact gate/register/observed/expected value,
 using existing reads. Incompatible handoff options are refused. Use the
 [physical test guide](tests/UNLOCK_HARDWARE.md) for changed GPU variants.
-
-## Experimental ReBAR
-
-FULL and ZERO cache `EFI/40HX/REBAR.CFG` from their own image volume before GPU
-mutation, using the same exact LF-terminated policy as the C EFI. A missing or
-invalid file supplies no opt-in. `--experimental-rebar` also enables the path;
-`norebar` overrides both sources. ReBAR starts only after native compute unlock
-completion and does not change the firmware transaction or BAR0.
-
-The allocator preserves the C sizing, 12-candidate placement and rollback
-sequence. It searches above the EFI memory-map top and excludes mapped ranges
-and other bridges' live prefetchable windows. RootBridge `Configuration()`
-apertures are diagnostic. Bridge discovery uses the GPU's encoding and PCI
-segment; CF8 remains segment zero. Malformed memory-map arithmetic refuses
-placement. These checks do not establish an ACPI `_CRS` grant or root routing
-on every topology. A failed ReBAR check attempts the C rollback and continues
-handoff; a failed compute unlock transaction never enters ReBAR.
-
-For a separate FULL/ZERO test USB, build and package an isolated variant:
-
-```bash
-cargo build --locked --offline --release --target x86_64-unknown-uefi --target-dir target/rebar-r1 -p cmp40-efi -p cmp40-efi-boot-fixture --features unlock,adapters
-python3 tests/qemu_smoke.py --image-dir target/rebar-r1/x86_64-unknown-uefi/release --unlock --adapters --raw --rebar
-python3 tests/package_unlock.py --rebar --image-dir target/rebar-r1/x86_64-unknown-uefi/release --output-dir target/rebar-r1
-```
-
-The archive contains both images, FULL at the USB fallback path, an enabled
-policy, checksums and the [physical test guide](tests/REBAR_HARDWARE.md).
-It preserves existing archives and excludes QEMU fixtures and the installer.
-Cold-boot with `norebar` first, then compare ZERO and FULL with relocation
-enabled. The [ReBAR-r1 acceptance record](tests/evidence/stage5/README.md)
-covers all four controls on the tested configuration: the supplied logs verify
-native completion and relocation, and my OS tests confirmed 8192 MB BAR1
-with `nvidia-smi -q`/GPU-Z and compute unlock in both FULL runs. I observed
-about 10% higher game FPS than with stock 64 MB BAR1. Physical rollback and
-ReBAR parent/Linux handoff remain untested; the FPS observation is specific
-to these tests.
-
-`core/tests/c_rebar_reference.py` compiles actual C placement, sizing and
-rollback functions against synthetic hardware boundaries. The two VRAM loads
-become model reads; diagnostic Print arguments still execute. Tests compare
-every PCI/MMIO read and write, including rollback order, and separately compare
-ACPI descriptors and policy bytes. QEMU exercises actual policy-file loading,
-literal opt-in, opt-out and unrelated-volume refusal without a GPU. ReBAR
-checkpoints and a separate buffered trace are appended to the managed log;
-a hard stall can leave only the pre-ReBAR checkpoint.
 
 ## Experimental pre-driver Gen2
 
@@ -294,12 +251,12 @@ also covers restoration after the manually tested value 1.
 
 The installer uses FULL with compute unlock, opt-in ReBAR and managed ESP logs.
 The release image omits the Gen2 experiment and the ZERO control payload.
-Build it on x86-64 Linux with Python 3 and Rust 1.100.0.
+Build it on x86-64 Linux with Python 3 and Rust 1.100.1.
 
 ```bash
-rustup toolchain install 1.100.0 --profile minimal --target x86_64-unknown-uefi
-cargo +1.100.0 fetch --locked --target x86_64-unknown-uefi
-RUSTUP_TOOLCHAIN=1.100.0 bash build_installer_efi.sh
+rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
+cargo +1.100.1 fetch --locked --target x86_64-unknown-uefi
+RUSTUP_TOOLCHAIN=1.100.1 bash build_installer_efi.sh
 python3 tests/compare_installer_efi.py \
   target/x86_64-unknown-uefi/release/cmp40-unlock-full.efi \
   ../tools/inst40hx/embed/40HXUNLK.EFI
@@ -327,7 +284,7 @@ python3 -m unittest discover -s tests -p 'test_trace_log.py' -v
 ```
 
 The Windows command checks the library; it does not run Windows test binaries
-or require a Windows linker. The CI job uses Rust 1.100.0. This dependency-free
+or require a Windows linker. The CI job uses Rust 1.100.1. This dependency-free
 core declares Rust 1.85 as its minimum supported compiler.
 
 ## Build and boot-check the read-only EFI

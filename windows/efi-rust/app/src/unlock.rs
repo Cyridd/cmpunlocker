@@ -45,6 +45,7 @@ struct Backend {
     mmio: Mmio,
     trace: Trace,
     booter_failure: Option<transaction::BooterFailure>,
+    booter_wait: Option<transaction::BooterWaitResult>,
     fwsec_result: Option<transaction::FwsecResult>,
 }
 impl Io for Backend {
@@ -67,6 +68,9 @@ impl Io for Backend {
     }
     fn booter_failure(&mut self, failure: transaction::BooterFailure) {
         self.booter_failure = Some(failure);
+    }
+    fn booter_wait(&mut self, result: transaction::BooterWaitResult) {
+        self.booter_wait = Some(result);
     }
     fn fwsec_result(&mut self, result: transaction::FwsecResult) {
         self.fwsec_result = Some(result);
@@ -280,6 +284,7 @@ fn run(
         mmio,
         trace,
         booter_failure: None,
+        booter_wait: None,
         fwsec_result: None,
     };
     let mut txn = Transaction::new();
@@ -290,6 +295,12 @@ fn run(
             output.checkpoint(format_args!(
                 "FWSEC_COMPLETION CPUCTL={:08x} waited_us={} registers={:08x?}\n",
                 fwsec.cpuctl, fwsec.waited_us, fwsec.registers
+            ))?;
+        }
+        if let Some(wait) = io.booter_wait {
+            output.checkpoint(format_args!(
+                "BOOTER_WAIT mode=PollHalt CPUCTL={:08x} waited_us={} polls={} first_halt_us={:?} saw_running={}\n",
+                wait.cpuctl, wait.waited_us, wait.polls, wait.first_halt_us, wait.saw_running
             ))?;
         }
         if let Some(failure) = io.booter_failure {

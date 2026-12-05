@@ -1,4 +1,4 @@
-// 40HX 一键安装工具 v2.2.0 (CMP 40HX Windows Unlock Installer)
+// 40HX 一键安装工具 v2.2.1 (CMP 40HX Windows Unlock Installer)
 // 功能:
 //
 //	Install: ESP 双路部署 40HXUNLK.EFI (V70)

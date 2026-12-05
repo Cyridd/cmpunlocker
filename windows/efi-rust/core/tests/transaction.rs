@@ -5,7 +5,8 @@ use std::process::{Command, Stdio};
 
 use cmp40_efi_core::state::Control;
 use cmp40_efi_core::transaction::{
-    self, reg::*, BooterCheck, Error, Fwsec, Phase, Prepared, Transaction, FWSEC_BYTES,
+    self, reg::*, BooterCheck, Error, Fwsec, Phase, Prepared, Transaction, BOOTER_POLL_US,
+    BOOTER_SAMPLE_US, BOOTER_SETTLE_US, BOOTER_SPACING_US, FWSEC_BYTES,
 };
 
 mod support;
@@ -204,6 +205,108 @@ fn each_booter_failure_reports_the_already_observed_gate_without_retry() {
 }
 
 #[test]
+fn poll_halt_stops_at_halt_and_reads_only_cpuctl() {
+    let (_, _, booter) = assets();
+    let mut model = Model::new(33, Control::Full);
+    transaction::boot_sec2_polling(&mut model, &booter, 0x117000000)
+        .expect("delayed HALT succeeds");
+    let wait = model.booter_waits[0];
+    assert_eq!(wait.polls, 3);
+    assert_eq!(
+        wait.first_halt_us,
+        Some(BOOTER_SETTLE_US + 2 * BOOTER_POLL_US)
+    );
+    assert_eq!(wait.waited_us, wait.first_halt_us.unwrap());
+    assert_eq!(wait.cpuctl, 0x10);
+    assert!(wait.saw_running);
+    assert!(!model.events.contains(&[2, BOOTER_SAMPLE_US, 0]));
+    assert!(!model.events.contains(&[2, BOOTER_SPACING_US, 0]));
+
+    let start = model
+        .events
+        .iter()
+        .position(|event| *event == [1, SEC2 + CPU, 2])
+        .unwrap();
+    let first_other = model.events[start + 1..]
+        .iter()
+        .position(|event| event[0] == 0 && event[1] != SEC2 + CPU)
+        .map(|index| start + 1 + index)
+        .unwrap();
+    for event in &model.events[start + 1..first_other] {
+        match event[0] {
+            0 => assert_eq!(event[1], SEC2 + CPU, "{event:?}"),
+            2 => {}
+            _ => panic!("unexpected event {event:?} during the polling wait"),
+        }
+    }
+}
+
+#[test]
+fn poll_halt_timeout_keeps_reference_failure_path() {
+    let (_, _, booter) = assets();
+    let mut model = Model::new(13, Control::Zero);
+    assert_eq!(
+        transaction::boot_sec2_polling(&mut model, &booter, 0x117000000),
+        Err(Error::NotReady)
+    );
+    let wait = model.booter_waits[0];
+    assert_eq!(wait.waited_us, BOOTER_SAMPLE_US + BOOTER_SPACING_US);
+    assert_eq!(wait.first_halt_us, None);
+    assert_eq!(wait.polls, BOOTER_SAMPLE_US / BOOTER_POLL_US);
+    assert!(wait.saw_running);
+    assert!(model.events.contains(&[2, BOOTER_SPACING_US, 0]));
+    assert_eq!(model.failures[0].check, BooterCheck::CompletionHalt);
+}
+
+#[test]
+fn poll_halt_stops_on_unreadable_cpuctl() {
+    let (_, _, booter) = assets();
+    let mut model = Model::new(35, Control::Full);
+    assert_eq!(
+        transaction::boot_sec2_polling(&mut model, &booter, 0x117000000),
+        Err(Error::NotReady)
+    );
+    let wait = model.booter_waits[0];
+    assert_eq!(wait.polls, 1);
+    assert_eq!(wait.waited_us, BOOTER_SAMPLE_US + BOOTER_SPACING_US);
+    assert_eq!(wait.first_halt_us, None);
+    assert_eq!(model.failures[0].check, BooterCheck::CompletionHalt);
+}
+
+#[test]
+fn poll_halt_preserves_mailbox_failure_precedence() {
+    let (_, _, booter) = assets();
+    let mut model = Model::new(12, Control::Zero);
+    assert_eq!(
+        transaction::boot_sec2_polling(&mut model, &booter, 0x117000000),
+        Err(Error::Device)
+    );
+    let wait = model.booter_waits[0];
+    assert_eq!(wait.waited_us, BOOTER_SETTLE_US);
+    assert_eq!(model.failures[0].check, BooterCheck::MailboxStatus);
+}
+
+#[test]
+fn production_entry_uses_the_polling_wait() {
+    let (mut fwsec, loader, booter) = assets();
+    let mut prepared = Prepared {
+        fwsec: &mut fwsec,
+        fwsec_dma: 0x118000000,
+        loader: &loader,
+        booter: &booter,
+        metadata_dma: 0x117000000,
+    };
+    let mut model = Model::new(0, Control::Full);
+    let mut tx = Transaction::new();
+    tx.run_prepared(&mut model, &mut prepared, Control::Full)
+        .expect("a halted Booter succeeds");
+    let wait = model.booter_waits[0];
+    assert_eq!(wait.waited_us, BOOTER_SETTLE_US);
+    assert_eq!(wait.polls, 1);
+    assert_eq!(wait.cpuctl, 0x10);
+}
+
+#[test]
 fn native_finish_matches_c_for_full_and_zero_under_faults() {
     for control in [Control::Full, Control::Zero] {
         compare(
@@ -275,9 +378,21 @@ fn whole_prepared_transaction_orders_fwsec_booter_and_native_finish_without_retr
             if let Some(&start) = sec_starts.first() {
                 assert_eq!(gsp_starts.len(), 1);
                 assert!(gsp_starts[0] < start);
-                assert_eq!(model.events[start + 1], [2, 3_000_000, 0]);
-                assert_eq!(model.events[start + 2][..2], [0, SEC2 + CPU]);
-                assert_eq!(model.events[start + 3], [2, 1_000_000, 0]);
+                let wait = model.booter_waits[0];
+                if fault == 13 {
+                    // No HALT: the reference sample window and spacing remain.
+                    assert_eq!(wait.first_halt_us, None);
+                    assert_eq!(wait.waited_us, BOOTER_SAMPLE_US + BOOTER_SPACING_US);
+                    assert!(model.events.contains(&[2, BOOTER_SPACING_US, 0]));
+                } else {
+                    // Immediate HALT: the wait ends at the first CPUCTL poll.
+                    assert_eq!(wait.first_halt_us, Some(BOOTER_SETTLE_US));
+                    assert_eq!(wait.waited_us, BOOTER_SETTLE_US);
+                    assert_eq!(model.events[start + 1], [2, BOOTER_SETTLE_US, 0]);
+                    assert_eq!(model.events[start + 2][..2], [0, SEC2 + CPU]);
+                    assert!(!model.events.contains(&[2, BOOTER_SAMPLE_US, 0]));
+                    assert!(!model.events.contains(&[2, BOOTER_SPACING_US, 0]));
+                }
                 assert!(model.events[start + 1..].iter().all(|e| e[0] != 1));
                 assert!(model.events[start + 1..].iter().all(|e| e[0] != 3));
             }

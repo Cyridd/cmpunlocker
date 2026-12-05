@@ -54,6 +54,8 @@ pub trait Io {
     fn booter_failure(&mut self, _failure: BooterFailure) {}
     /// Observe FWSEC completion without filesystem calls or additional IO.
     fn fwsec_result(&mut self, _result: FwsecResult) {}
+    /// Report how the Booter completion wait ended, without additional IO.
+    fn booter_wait(&mut self, _result: BooterWaitResult) {}
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,6 +94,29 @@ pub struct BooterFailure {
     pub observed: u32,
     pub expected: u32,
 }
+
+/// Outcome of one Booter completion wait. `first_halt_us` is the first poll
+/// that observed HALT, or `None` when no poll saw it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BooterWaitResult {
+    pub cpuctl: u32,
+    pub waited_us: u32,
+    pub polls: u32,
+    pub first_halt_us: Option<u32>,
+    pub saw_running: bool,
+}
+
+/// The C reference samples CPUCTL here; a failure beyond this point already
+/// failed in the original sequence because CPUCTL is not sampled again.
+pub const BOOTER_SAMPLE_US: u32 = 3_000_000;
+/// The C reference waits this long after its single CPUCTL sample. A polling
+/// timeout keeps this spacing to preserve the failure path.
+pub const BOOTER_SPACING_US: u32 = 1_000_000;
+/// Initial delay before the first poll, so STARTCPU has taken effect and the
+/// pre-start HALT value is not mistaken for completion.
+pub const BOOTER_SETTLE_US: u32 = 1_000;
+/// Poll interval for the Booter completion wait.
+pub const BOOTER_POLL_US: u32 = 1_000;
 
 fn failed_booter(
     io: &mut impl Io,
@@ -286,7 +311,7 @@ impl Transaction {
             sec2_health(io);
             self.phase = Phase::Booter;
             let booter = prepare_booter(io)?;
-            boot_sec2(io, booter, metadata_dma)?;
+            boot_sec2_polling(io, booter, metadata_dma)?;
             self.phase = Phase::Completion;
             check_completion(io, control)?;
             self.phase = Phase::Ready;
@@ -579,131 +604,198 @@ pub fn sec2_health(io: &mut impl Io) {
     );
 }
 
+fn halted(cpu: u32) -> bool {
+    !unavailable(cpu) && cpu & HALT != 0
+}
+
+/// Poll SEC2 CPUCTL until HALT. Other completion registers stay unread until
+/// the wait ends, matching the C hold constraint and the Linux pre-driver
+/// completion loop. A timeout keeps the reference sample window and spacing,
+/// so an unreadable or unhalted engine still follows the original failure path.
+fn wait_booter_halt(io: &mut impl Io) -> u32 {
+    io.stall(BOOTER_SETTLE_US);
+    let mut waited_us = BOOTER_SETTLE_US;
+    let mut polls = 0;
+    let mut first_halt_us = None;
+    let mut saw_running = false;
+    let (cpu, polls, first_halt_us, saw_running) = loop {
+        let value = io.read32(SEC2 + CPU);
+        polls += 1;
+        if !unavailable(value) && value & HALT == 0 {
+            saw_running = true;
+        }
+        if first_halt_us.is_none() && halted(value) {
+            first_halt_us = Some(waited_us);
+        }
+        if unavailable(value) || first_halt_us.is_some() || waited_us >= BOOTER_SAMPLE_US {
+            break (value, polls, first_halt_us, saw_running);
+        }
+        io.stall(BOOTER_POLL_US);
+        waited_us += BOOTER_POLL_US;
+    };
+    let mut total_us = waited_us;
+    if first_halt_us.is_none() {
+        let remaining = BOOTER_SAMPLE_US.saturating_sub(waited_us);
+        if remaining > 0 {
+            io.stall(remaining);
+        }
+        io.stall(BOOTER_SPACING_US);
+        total_us = BOOTER_SAMPLE_US + BOOTER_SPACING_US;
+    }
+    io.booter_wait(BooterWaitResult {
+        cpuctl: cpu,
+        waited_us: total_us,
+        polls,
+        first_halt_us,
+        saw_running,
+    });
+    cpu
+}
+
+macro_rules! boot_sec2_body {
+    ($io:ident, $image:ident, $metadata_dma:ident, $wait:block) => {{
+        if $image.len() != BOOTER_BYTES || !valid_dma_region($metadata_dma, 256) {
+            return Err(Error::InvalidInput);
+        }
+        observe(
+            $io,
+            &[SEC2 + HWCFG2, SEC2 + CPU, SEC2 + 0x118, WPR_HI, WPR_LO],
+        );
+        // Preserve the existing host WPR writes and readback; these do not prove
+        // that FWSEC established protection and do not replace its success gate.
+        $io.write32(WPR_LO, WPR2_LO_UP);
+        $io.write32(WPR_HI, WPR2_HI_UP);
+        $io.flush();
+        $io.stall(5000);
+        observe($io, &[WPR_HI, WPR_LO, SEC2 + 0x3c4]);
+        let cpu = $io.read32(SEC2 + CPU);
+        if unavailable(cpu) || cpu & HALT == 0 {
+            return Err(failed_booter(
+                $io,
+                BooterCheck::PreloadHalt,
+                SEC2 + CPU,
+                cpu,
+                HALT,
+                Error::NotReady,
+            ));
+        }
+        let fbif = $io.read32(SEC2 + FBIF_CTL);
+        $io.write32(SEC2 + FBIF_CTL, fbif | (1 << 7));
+        $io.write32(SEC2 + DMA, 0);
+        imem($io, SEC2, 0, false, &$image[..0x100], 0);
+        imem($io, SEC2, 0x100, true, &$image[0x100..0x8500], 1);
+        dmem($io, SEC2, 0, &$image[0x8500..]);
+        $io.flush();
+        $io.write32(SEC2 + IMEMC, 0);
+        let ns = $io.read32(SEC2 + IMEMD);
+        $io.write32(SEC2 + IMEMC, 0x100 | SECURE);
+        $io.read32(SEC2 + IMEMD); // Secure readback can be DEAD5EC1; C does not gate it.
+        $io.write32(SEC2 + DMEMC, 0x200);
+        $io.read32(SEC2 + DMEMD);
+        if ns != word($image, 0) {
+            return Err(failed_booter(
+                $io,
+                BooterCheck::NonSecureCode,
+                SEC2 + IMEMD,
+                ns,
+                word($image, 0),
+                Error::Device,
+            ));
+        }
+        let signature = $io.read32(SEC2 + DMEMD);
+        if signature != word($image, BOOTER_SIGNATURE_OFFSET) {
+            return Err(failed_booter(
+                $io,
+                BooterCheck::ProductionSignature,
+                SEC2 + DMEMD,
+                signature,
+                word($image, BOOTER_SIGNATURE_OFFSET),
+                Error::Device,
+            ));
+        }
+        $io.write32(SEC2 + BOOTVEC, 0);
+        $io.write32(SEC2 + MBOX0, $metadata_dma as u32);
+        $io.write32(SEC2 + MBOX1, ($metadata_dma >> 32) as u32);
+        $io.flush();
+        let vector = $io.read32(SEC2 + BOOTVEC);
+        if vector != 0 {
+            return Err(failed_booter(
+                $io,
+                BooterCheck::BootVector,
+                SEC2 + BOOTVEC,
+                vector,
+                0,
+                Error::Device,
+            ));
+        }
+        let low = $io.read32(SEC2 + MBOX0);
+        if low != $metadata_dma as u32 {
+            return Err(failed_booter(
+                $io,
+                BooterCheck::MetadataLow,
+                SEC2 + MBOX0,
+                low,
+                $metadata_dma as u32,
+                Error::Device,
+            ));
+        }
+        let high = $io.read32(SEC2 + MBOX1);
+        if high != ($metadata_dma >> 32) as u32 {
+            return Err(failed_booter(
+                $io,
+                BooterCheck::MetadataHigh,
+                SEC2 + MBOX1,
+                high,
+                ($metadata_dma >> 32) as u32,
+                Error::Device,
+            ));
+        }
+        $io.write32(SEC2 + CPU, START);
+        let cpu = $wait;
+        observe($io, &[SEC2 + 8, SEC2 + 0x94]);
+        let mailbox = $io.read32(SEC2 + MBOX0);
+        observe($io, &[SEC2 + MBOX1, FEAT_PLM, SS0, SS1, WPR_HI, WPR_LO]);
+        if mailbox != 0 {
+            return Err(failed_booter(
+                $io,
+                BooterCheck::MailboxStatus,
+                SEC2 + MBOX0,
+                mailbox,
+                0,
+                Error::Device,
+            ));
+        }
+        if unavailable(cpu) || cpu & HALT == 0 {
+            return Err(failed_booter(
+                $io,
+                BooterCheck::CompletionHalt,
+                SEC2 + CPU,
+                cpu,
+                HALT,
+                Error::NotReady,
+            ));
+        }
+        Ok(())
+    }};
+}
+
+/// C-reference Booter launch: load, verify, start, and use the original
+/// three-second hold plus one-second spacing. This function is the parity
+/// baseline and is not the production wait strategy.
 pub fn boot_sec2(io: &mut impl Io, image: &[u8], metadata_dma: u64) -> Result<(), Error> {
-    if image.len() != BOOTER_BYTES || !valid_dma_region(metadata_dma, 256) {
-        return Err(Error::InvalidInput);
-    }
-    observe(
-        io,
-        &[SEC2 + HWCFG2, SEC2 + CPU, SEC2 + 0x118, WPR_HI, WPR_LO],
-    );
-    // Preserve the existing host WPR writes and readback; these do not prove
-    // that FWSEC established protection and do not replace its success gate.
-    io.write32(WPR_LO, WPR2_LO_UP);
-    io.write32(WPR_HI, WPR2_HI_UP);
-    io.flush();
-    io.stall(5000);
-    observe(io, &[WPR_HI, WPR_LO, SEC2 + 0x3c4]);
-    let cpu = io.read32(SEC2 + CPU);
-    if unavailable(cpu) || cpu & HALT == 0 {
-        return Err(failed_booter(
-            io,
-            BooterCheck::PreloadHalt,
-            SEC2 + CPU,
-            cpu,
-            HALT,
-            Error::NotReady,
-        ));
-    }
-    let fbif = io.read32(SEC2 + FBIF_CTL);
-    io.write32(SEC2 + FBIF_CTL, fbif | (1 << 7));
-    io.write32(SEC2 + DMA, 0);
-    imem(io, SEC2, 0, false, &image[..0x100], 0);
-    imem(io, SEC2, 0x100, true, &image[0x100..0x8500], 1);
-    dmem(io, SEC2, 0, &image[0x8500..]);
-    io.flush();
-    io.write32(SEC2 + IMEMC, 0);
-    let ns = io.read32(SEC2 + IMEMD);
-    io.write32(SEC2 + IMEMC, 0x100 | SECURE);
-    io.read32(SEC2 + IMEMD); // Secure readback can be DEAD5EC1; C does not gate it.
-    io.write32(SEC2 + DMEMC, 0x200);
-    io.read32(SEC2 + DMEMD);
-    if ns != word(image, 0) {
-        return Err(failed_booter(
-            io,
-            BooterCheck::NonSecureCode,
-            SEC2 + IMEMD,
-            ns,
-            word(image, 0),
-            Error::Device,
-        ));
-    }
-    let signature = io.read32(SEC2 + DMEMD);
-    if signature != word(image, BOOTER_SIGNATURE_OFFSET) {
-        return Err(failed_booter(
-            io,
-            BooterCheck::ProductionSignature,
-            SEC2 + DMEMD,
-            signature,
-            word(image, BOOTER_SIGNATURE_OFFSET),
-            Error::Device,
-        ));
-    }
-    io.write32(SEC2 + BOOTVEC, 0);
-    io.write32(SEC2 + MBOX0, metadata_dma as u32);
-    io.write32(SEC2 + MBOX1, (metadata_dma >> 32) as u32);
-    io.flush();
-    let vector = io.read32(SEC2 + BOOTVEC);
-    if vector != 0 {
-        return Err(failed_booter(
-            io,
-            BooterCheck::BootVector,
-            SEC2 + BOOTVEC,
-            vector,
-            0,
-            Error::Device,
-        ));
-    }
-    let low = io.read32(SEC2 + MBOX0);
-    if low != metadata_dma as u32 {
-        return Err(failed_booter(
-            io,
-            BooterCheck::MetadataLow,
-            SEC2 + MBOX0,
-            low,
-            metadata_dma as u32,
-            Error::Device,
-        ));
-    }
-    let high = io.read32(SEC2 + MBOX1);
-    if high != (metadata_dma >> 32) as u32 {
-        return Err(failed_booter(
-            io,
-            BooterCheck::MetadataHigh,
-            SEC2 + MBOX1,
-            high,
-            (metadata_dma >> 32) as u32,
-            Error::Device,
-        ));
-    }
-    io.write32(SEC2 + CPU, START);
-    io.stall(3_000_000); // No reads during this hold.
-    let cpu = io.read32(SEC2 + CPU);
-    io.stall(1_000_000);
-    observe(io, &[SEC2 + 8, SEC2 + 0x94]);
-    let mailbox = io.read32(SEC2 + MBOX0);
-    observe(io, &[SEC2 + MBOX1, FEAT_PLM, SS0, SS1, WPR_HI, WPR_LO]);
-    if mailbox != 0 {
-        return Err(failed_booter(
-            io,
-            BooterCheck::MailboxStatus,
-            SEC2 + MBOX0,
-            mailbox,
-            0,
-            Error::Device,
-        ));
-    }
-    if unavailable(cpu) || cpu & HALT == 0 {
-        return Err(failed_booter(
-            io,
-            BooterCheck::CompletionHalt,
-            SEC2 + CPU,
-            cpu,
-            HALT,
-            Error::NotReady,
-        ));
-    }
-    Ok(())
+    boot_sec2_body!(io, image, metadata_dma, {
+        io.stall(3_000_000); // No reads during this hold.
+        let cpu = io.read32(SEC2 + CPU);
+        io.stall(1_000_000);
+        cpu
+    })
+}
+
+/// Production Booter launch: poll SEC2 CPUCTL until HALT instead of waiting
+/// the reference hold. All port loads, readbacks and gates are shared with
+/// the C reference.
+pub fn boot_sec2_polling(io: &mut impl Io, image: &[u8], metadata_dma: u64) -> Result<(), Error> {
+    boot_sec2_body!(io, image, metadata_dma, { wait_booter_halt(io) })
 }
 
 pub fn wait_fwsec_halt(io: &mut impl Io) -> Result<(), Error> {

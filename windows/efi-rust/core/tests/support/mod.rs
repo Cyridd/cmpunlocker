@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use cmp40_efi_core::state::{Control, STOCK_PLM, WPR2_HI_UP, WPR2_LO_DOWN, WPR2_LO_UP};
 use cmp40_efi_core::transaction::{
-    reg::*, BooterFailure, Io, BOOTER_BYTES, FWSEC_BYTES, LOADER_BYTES,
+    reg::*, BooterFailure, BooterWaitResult, Io, BOOTER_BYTES, FWSEC_BYTES, LOADER_BYTES,
 };
 
 pub type Event = [u32; 3];
@@ -29,8 +29,10 @@ pub struct Model {
     pub fault: u32,
     pub control: Control,
     pub failures: Vec<BooterFailure>,
+    pub booter_waits: Vec<BooterWaitResult>,
     gsp_started: bool,
     sec_started: bool,
+    sec_halt_pending: u32,
     ticks: u32,
 }
 
@@ -44,8 +46,10 @@ impl Model {
             fault,
             control,
             failures: Vec::new(),
+            booter_waits: Vec::new(),
             gsp_started: false,
             sec_started: false,
+            sec_halt_pending: 0,
             ticks: 0,
         };
         for (offset, value) in [
@@ -150,6 +154,24 @@ impl Io for Model {
         if self.fault == 7 && offset == SEC2 + CPU && !self.sec_started {
             value = 0;
         }
+        // Post-start completion scenarios: a delayed HALT, a never-halting
+        // engine and an unreadable CPUCTL. Only CPUCTL changes.
+        if self.sec_started && offset == SEC2 + CPU {
+            match self.fault {
+                33 if self.sec_halt_pending > 0 => {
+                    self.sec_halt_pending -= 1;
+                    value = if self.sec_halt_pending == 0 {
+                        0x10
+                    } else {
+                        0x20
+                    };
+                    self.regs.insert(SEC2 + CPU, value);
+                }
+                34 => value = 0x20,
+                35 => value = 0xbadf_5040,
+                _ => {}
+            }
+        }
         self.events.push([0, offset, value]);
         value
     }
@@ -205,6 +227,19 @@ impl Io for Model {
                 .insert(SEC2 + CPU, if self.fault == 13 { 0 } else { 0x10 });
             self.regs
                 .insert(SEC2 + MBOX0, if self.fault == 12 { 0x31 } else { 0 });
+            match self.fault {
+                33 => {
+                    self.sec_halt_pending = 3;
+                    self.regs.insert(SEC2 + CPU, 0x20);
+                }
+                34 => {
+                    self.regs.insert(SEC2 + CPU, 0x20);
+                }
+                35 => {
+                    self.regs.insert(SEC2 + CPU, 0xbadf_5040);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -212,7 +247,7 @@ impl Io for Model {
         self.events.push([2, us, 0]);
         if self.gsp_started && us == 1000 {
             self.ticks += 1;
-            if self.fault == 1 && self.ticks >= 2 {
+            if self.fault == 1 && !self.sec_started && self.ticks >= 2 {
                 self.regs.insert(WPR_LO, WPR2_LO_UP);
                 self.regs.insert(WPR_HI, WPR2_HI_UP);
             }
@@ -227,6 +262,9 @@ impl Io for Model {
     }
     fn booter_failure(&mut self, failure: BooterFailure) {
         self.failures.push(failure);
+    }
+    fn booter_wait(&mut self, result: BooterWaitResult) {
+        self.booter_waits.push(result);
     }
 }
 

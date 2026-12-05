@@ -10,7 +10,7 @@ import (
 	"github.com/tc-hib/winres/version"
 )
 
-const windowsVersion = "2.2.0.0"
+const windowsVersion = "2.2.1.0"
 
 func main() {
 	tool := flag.String("tool", "inst40hx", "Go module name of the Windows tool")

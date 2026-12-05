@@ -387,39 +387,3 @@ configuration. The delivered archive and pair were preserved locally with
 their original hashes, without rebuilding or changing runtime code. Physical
 rollback and ReBAR parent/Linux handoff are outside these four runs; the FPS
 observation does not establish a general performance gain.
-
-## Remaining work and validation
-
-1. **Experimental ReBAR:** the [ReBAR-r1 C allocator port](../../windows/efi-rust/README.md#experimental-rebar)
-   has FULL/ZERO OS acceptance with explicit opt-in/`norebar`. Physical
-   rollback and parent/Linux handoff with ReBAR still need validation.
-   A resource planner and EFI backend with real routing, GCD reservation,
-   decode-off extended configuration and consistent firmware/OS resource
-   descriptions remain later work. Preserve the accepted carrier-r1 and memory-r1 pairs.
-2. **Production logging:** replace unbounded per-boot diagnostic files with
-   compact success summaries, failure/opt-in traces and a bounded retention
-   budget. The [proposal](../../windows/efi-rust/LOGGING_POLICY.md) targets 8 MiB
-   and at most four full traces, subject to the byte limit; existing logs remain
-   intact during these milestones. This is a release gate for default Rust
-   distribution on small Windows ESPs, with checker/uninstaller format support.
-3. **Go distribution integration:** update the embedded Rust image, deployment
-   checks and log support in the existing Go tools after carrier/ReBAR parity
-   and bounded logging. C remains the installer default until those requirements
-   are complete; a Go rewrite is not required.
-
-Mapped DMA, map-based placement and explicit releases remain separate later
-changes; none is required to accept the completed memory optimization.
-
-The host tests do not model firmware scheduling, DMA coherency/reachability,
-PCI routing, device reset propagation or driver initialization. QEMU without
-GPU passthrough checks the EFI carrier and negative path; it does not validate
-the NVIDIA transaction. The accepted Rust pair now provides a physical baseline
-on this board; C remains the shipped image until carrier/distribution parity.
-
-The Windows Go applications remain in place during EFI porting. They already
-share `40hxcore` for diagnostics, configuration and uninstall operations. Rust
-EFI integration should update their embedded image, deployment checks and log
-support after carrier parity. A full Go rewrite is not a prerequisite and has
-no established unlock/Gen2 performance benefit. Reassess a shared Rust library
-or GUI replacement only when a concrete maintenance or product need warrants
-the Windows API, localization, installation and recovery regression work.

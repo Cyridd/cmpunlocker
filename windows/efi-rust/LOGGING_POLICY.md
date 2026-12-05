@@ -120,9 +120,12 @@ runs, preserving fragmentation, partial tails and error handling. Console
 `RAW_FILE_READ` records report firmware calls and blocks read.
 
 These changes reduce initialization work and filesystem calls. Physical boot
-time has not been measured for optimization-r1. The accepted Booter holds of
-three seconds and one second, firmware callbacks and GPU operation order
-remain unchanged.
+time has not been measured for optimization-r1. That frozen variant keeps the
+Booter holds of three seconds and one second. The current build polls SEC2
+CPUCTL and ends the wait at HALT, and writes a `BOOTER_WAIT` record. A timeout
+keeps the reference sample window and spacing. The reference function and C
+comparison are unchanged. Firmware callbacks and GPU operation order remain
+unchanged.
 
 ## Trace format version 2
 
