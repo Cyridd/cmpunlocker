@@ -28,6 +28,10 @@ on:
       - 'install.sh'
       - 'tools/**'
       - 'cmp_glcore_patch/**'
+      - 'linux/rm_pipeline_shim/**'
+      - 'linux/preboot/dracut/**'
+      - 'linux/preboot/initramfs-tools/**'
+      - 'linux/preboot/systemd/**'
       - '.github/workflows/linux.yml'
   pull_request:
     paths:
@@ -36,6 +40,10 @@ on:
       - 'install.sh'
       - 'tools/**'
       - 'cmp_glcore_patch/**'
+      - 'linux/rm_pipeline_shim/**'
+      - 'linux/preboot/dracut/**'
+      - 'linux/preboot/initramfs-tools/**'
+      - 'linux/preboot/systemd/**'
       - '.github/workflows/linux.yml'
   workflow_dispatch:
 
@@ -48,10 +56,12 @@ concurrency:
 
 jobs:
   glcore:
-    name: glcore patcher checks
+    name: Pipeline throttle checks (RM shim and glcore patcher)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check RM 0x20810107 LD_PRELOAD shim
+        run: python3 linux/rm_pipeline_shim/test_shim.py
       - name: Check binary patching and rejection paths
         run: python3 cmp_glcore_patch/test_patch_glcore.py
 
@@ -130,7 +140,13 @@ jobs:
           set -euo pipefail
           mapfile -t scripts < <(
             printf '%s\n' install.sh
-            find tools cmp_glcore_patch -maxdepth 1 -name '*.sh' -print
+            find tools cmp_glcore_patch linux/rm_pipeline_shim -maxdepth 1 -name '*.sh' -print
+            printf '%s\n' \
+              linux/preboot/dracut/90cmp40-unlock/module-setup.sh \
+              linux/preboot/dracut/90cmp40-unlock/cmp40-initrd-unlock \
+              linux/preboot/initramfs-tools/hooks/cmp40-unlock \
+              linux/preboot/initramfs-tools/scripts/init-top/cmp40-unlock \
+              linux/preboot/systemd/cmp40-gen2-boot.sh
             find windows/tools -name '*.sh' -print
           )
           printf 'linting %d script(s)\n' "${#scripts[@]}"

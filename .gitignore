@@ -13,6 +13,7 @@ artifacts/
 .codex/
 .aws/
 
+linux/rm_pipeline_shim/build/
 linux/preboot/build/
 linux/preboot/kernel/*.o
 linux/preboot/kernel/*.ko
