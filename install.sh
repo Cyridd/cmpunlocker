@@ -12,6 +12,7 @@
 #   - Installs them into /lib/modules/<kernel>/updates/cmpunlocker
 #   - Supports the optional PCIe diagnostic patch
 #   - Supports optional CMP SKU profiling on 615.71.09, 615.78.08 and 620.70.06
+#   - Supports optional RM 0x20810107 Vulkan pipeline-throttle unlock (--pipeline-unlock)
 #
 # Usage:
 #   sudo ./install.sh
@@ -67,6 +68,7 @@ PATCH_PCIE=""
 PATCH_PCIE_DIAG=""
 PATCH_REBAR=""
 PATCH_PROFILING=""
+PATCH_PIPELINE=""
 
 # Set when a local archive was used; stays empty for --source-dir installs.
 TARBALL=""
@@ -119,6 +121,7 @@ die() {
 USE_LOCAL_SRC=0
 USE_PCIE_DIAGNOSTIC=0
 USE_PROFILING=0
+USE_PIPELINE=0
 SOURCE_DIR_EXPLICIT=0
 DKMS_SOURCE=""
 ASSUME_YES=0
@@ -152,6 +155,9 @@ for arg in "$@"; do
             ;;
         --profiling)
             USE_PROFILING=1
+            ;;
+        --pipeline-unlock)
+            USE_PIPELINE=1
             ;;
         -y|--yes)
             ASSUME_YES=1
@@ -195,6 +201,9 @@ Options:
   --profiling            Apply the CMP SKU profiling unlock (615.71.09/615.78.08/620.70.06;
                          CUPTI support gate confirmed; a range-profiling
                          hardware counter verified on 620.70.06)
+  --pipeline-unlock      Clear CMP 40HX RM 0x20810107 response byte 1 in
+                         binapiControl_IMPL so glcore skips the Vulkan
+                         pipeline-bind MME delay without patching glcore
   -y, --yes              Do not ask questions; use the default answer. Also
                          implied when stdin is not a terminal. Questions
                          default to "no", so --yes alone never removes files
@@ -222,6 +231,7 @@ Examples:
   sudo ./install.sh --dry-run
   sudo ./install.sh --pcie-diagnostic
   sudo ./install.sh --profiling
+  sudo ./install.sh --pipeline-unlock
   sudo ./install.sh --source-dir=/path/to/open-gpu-kernel-modules-${DRIVER_VERSION}
   sudo ./install.sh --verify
   sudo ./install.sh --uninstall --yes
@@ -256,6 +266,7 @@ PATCH_PCIE="${PATCH_DIR}/0002-cmp40hx-pcie2-unlock.patch"
 PATCH_PCIE_DIAG="${PATCH_DIR}/0002-cmp40hx-pcie2-diagnostic.patch"
 PATCH_REBAR="${PATCH_DIR}/0003-cmp40hx-rebar-unlock.patch"
 PATCH_PROFILING="${PATCH_DIR}/0004-cmp40hx-profiling-unlock.patch"
+PATCH_PIPELINE="${PATCH_DIR}/0005-cmp40hx-pipeline-unlock.patch"
 SRC_SHA256="$(sha256_for "${DRIVER_VERSION}")"
 DOWNLOAD_URL="https://github.com/NVIDIA/open-gpu-kernel-modules/archive/refs/tags/${DRIVER_VERSION}.tar.gz"
 
@@ -278,6 +289,10 @@ fi
 # Profiling remains independently selectable; CUPTI support gate is confirmed.
 if [[ "${USE_PROFILING}" -eq 1 && ! -f "${PATCH_PROFILING}" ]]; then
     die "--profiling is not available for ${DRIVER_VERSION} (no profiling patch in patches/${DRIVER_VERSION}/)."
+fi
+
+if [[ "${USE_PIPELINE}" -eq 1 && ! -f "${PATCH_PIPELINE}" ]]; then
+    die "--pipeline-unlock is not available for ${DRIVER_VERSION} (no pipeline patch in patches/${DRIVER_VERSION}/)."
 fi
 
 DKMS_PATCHES=()
@@ -585,6 +600,9 @@ fi
 if [[ "${USE_PROFILING}" -eq 1 ]]; then
     info "Profiling patch: CMP SKU query mask enabled"
 fi
+if [[ "${USE_PIPELINE}" -eq 1 ]]; then
+    info "Pipeline patch: RM 0x20810107 throttle override enabled"
+fi
 
 if [[ "${USE_PCIE_DIAGNOSTIC}" -eq 1 ]]; then
     [[ -f "${PATCH_PCIE_DIAG}" ]] || die "Missing diagnostic patch: ${PATCH_PCIE_DIAG}"
@@ -845,6 +863,9 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     if [[ "${USE_PROFILING}" -eq 1 ]]; then
         dry_patches+=("${PATCH_PROFILING}")
     fi
+    if [[ "${USE_PIPELINE}" -eq 1 ]]; then
+        dry_patches+=("${PATCH_PIPELINE}")
+    fi
     dry_apply() {
         patch --dry-run -d "$1" -p1 < "$2" >/dev/null 2>&1 \
             || die "$(basename "$2"): does not apply to this source tree."
@@ -881,6 +902,12 @@ if [[ "${USE_PROFILING}" -eq 1 ]]; then
     grep -Fqs 'CMP170HX profiling unlock, scoped to CMP 40HX only.' \
         src/nvidia/src/kernel/gpu/subdevice/subdevice_ctrl_gpu_kernel.c \
         || die "Profiling query mask missing after applying the profiling patch."
+fi
+if [[ "${USE_PIPELINE}" -eq 1 ]]; then
+    apply_patch "${PATCH_PIPELINE}"
+    grep -Fqs 'Vulkan pipeline-bind throttle unlock, scoped to CMP 40HX only.' \
+        src/nvidia/src/kernel/rmapi/binary_api.c \
+        || die "Pipeline throttle override missing after applying the pipeline patch."
 fi
 
 # Hard verification: make sure the source tree contains the expected patched
@@ -1019,6 +1046,7 @@ mkdir -p "${MANIFEST_DIR}"
     printf 'installed_at\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'pcie_mode\t%s\n' "$( [[ "${USE_PCIE_DIAGNOSTIC}" -eq 1 ]] && echo diagnostic || echo normal )"
     printf 'profiling\t%s\n' "$( [[ "${USE_PROFILING}" -eq 1 ]] && echo enabled || echo disabled )"
+    printf 'pipeline_unlock\t%s\n' "$( [[ "${USE_PIPELINE}" -eq 1 ]] && echo enabled || echo disabled )"
     for patch_name in "${DKMS_PATCHES[@]}"; do
         printf 'patch\t%s\t%s\n' "${patch_name}" "$(sha256sum "${DKMS_SOURCE}/patches/${patch_name}" | awk '{print $1}')"
     done
@@ -1031,6 +1059,9 @@ mkdir -p "${MANIFEST_DIR}"
     printf 'patch\t%s\t%s\n' "$(basename "${PATCH_REBAR}")" "$(sha256sum "${PATCH_REBAR}" | awk '{print $1}')"
     if [[ "${USE_PROFILING}" -eq 1 ]]; then
         printf 'patch\t%s\t%s\n' "$(basename "${PATCH_PROFILING}")" "$(sha256sum "${PATCH_PROFILING}" | awk '{print $1}')"
+    fi
+    if [[ "${USE_PIPELINE}" -eq 1 ]]; then
+        printf 'patch\t%s\t%s\n' "$(basename "${PATCH_PIPELINE}")" "$(sha256sum "${PATCH_PIPELINE}" | awk '{print $1}')"
     fi
     for module in "${INSTALL_DIR}"/*.ko; do
         [[ -e "${module}" ]] || continue

@@ -152,6 +152,7 @@ apply_and_check() { # <version> <source> <label> <pcie patch> <marker>
     local compute="${SCRIPT_DIR}/patches/${version}/0001-cmp40hx-unlock.patch"
     local rebar="${SCRIPT_DIR}/patches/${version}/0003-cmp40hx-rebar-unlock.patch"
     local profiling="${SCRIPT_DIR}/patches/${version}/0004-cmp40hx-profiling-unlock.patch"
+    local pipeline="${SCRIPT_DIR}/patches/${version}/0005-cmp40hx-pipeline-unlock.patch"
 
     [[ -f "${compute}" && -f "${pcie_patch}" && -f "${rebar}" ]] \
         || die "missing patch set for ${version} (${label})"
@@ -204,6 +205,16 @@ apply_and_check() { # <version> <source> <label> <pcie patch> <marker>
                 src/nvidia/src/kernel/gpu/subdevice/subdevice_ctrl_gpu_kernel.c \
                 || die "profiling query mask missing after ${version}/${label}"
             printf '  optional %s: applied\n' "$(basename "${profiling}")" >&2
+        fi
+        # Check the optional RM 0x20810107 pipeline-throttle override.
+        if [[ -f "${pipeline}" ]]; then
+            patch --dry-run -p1 -F0 < "${pipeline}" >/dev/null 2>&1 \
+                || die "pipeline patch does not apply to ${version}/${label} at fuzz 0"
+            patch --silent -p1 -F0 < "${pipeline}"
+            grep -Fqs 'CMP40HX Vulkan pipeline-bind throttle unlock, scoped to CMP 40HX only.' \
+                src/nvidia/src/kernel/rmapi/binary_api.c \
+                || die "pipeline throttle override missing after ${version}/${label}"
+            printf '  optional %s: applied\n' "$(basename "${pipeline}")" >&2
         fi
     )
     printf '  markers present\n' >&2

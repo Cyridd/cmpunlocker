@@ -1,0 +1,22 @@
+diff --git a/src/nvidia/src/kernel/rmapi/binary_api.c b/src/nvidia/src/kernel/rmapi/binary_api.c
+--- a/src/nvidia/src/kernel/rmapi/binary_api.c
++++ b/src/nvidia/src/kernel/rmapi/binary_api.c
+@@ -123,6 +123,18 @@
+         }
+     }
+ 
++    // Vulkan pipeline-bind throttle unlock, scoped to CMP 40HX only.
++    // Clear response byte 1 of NV2081_BINAPI command 0x20810107 so glcore
++    // skips the MME delay macro, leaving byte 0 and other GPUs intact.
++    if ((status == NV_OK) &&
++        ((pGpu->idInfo.PCIDeviceID >> 16) == 0x1F0BU) &&
++        (pParams->cmd == 0x20810107U) &&
++        (pParams->paramsSize == 2U) &&
++        (pParams->pParams != NULL))
++    {
++        ((NvU8 *)pParams->pParams)[1] = 0U;
++    }
++
+     return status;
+ }
+ 
