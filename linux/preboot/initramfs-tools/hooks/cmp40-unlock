@@ -1,0 +1,71 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# initramfs-tools hook for CMP 40HX pre-driver compute unlock.
+set -eu
+
+PREREQ=""
+prereqs() {
+    echo "$PREREQ"
+}
+case "${1:-}" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+# shellcheck source=/dev/null
+. /usr/share/initramfs-tools/hook-functions
+
+warn() {
+    printf 'W: cmp40-unlock: %s\n' "$*" >&2
+}
+
+find_fw_root() {
+    if [ -s "/lib/firmware/$1" ]; then
+        printf '/lib/firmware\n'
+    elif [ -s "/usr/lib/firmware/$1" ]; then
+        printf '/usr/lib/firmware\n'
+    else
+        return 1
+    fi
+}
+
+kver=${version:?initramfs-tools must set version}
+destdir=${DESTDIR:?initramfs-tools must set DESTDIR}
+
+# Preserve a bootable image when the per-kernel module or firmware is missing.
+if ! modinfo -k "$kver" cmp40_preboot >/dev/null 2>&1; then
+    warn "cmp40_preboot is missing for $kver; unlock skipped (rebuild and install the module, then rerun update-initramfs)"
+    exit 0
+fi
+
+firmware=$(modinfo -k "$kver" -F firmware cmp40_preboot 2>/dev/null || true)
+if [ -z "$firmware" ]; then
+    warn "cannot read cmp40_preboot firmware list for $kver; unlock skipped"
+    exit 0
+fi
+
+fwdir=""
+OLD_IFS=$IFS
+IFS='
+'
+for rel in $firmware; do
+    [ -n "$rel" ] || continue
+    if ! root=$(find_fw_root "$rel"); then
+        warn "firmware $rel is missing or empty; unlock skipped"
+        exit 0
+    fi
+    fwdir="$root/${rel%/*}"
+done
+IFS=$OLD_IFS
+
+manual_add_modules cmp40_preboot
+
+if [ -n "$fwdir" ] && [ -d "$fwdir" ]; then
+    mkdir -p "${destdir}/lib/firmware/cmp40-preboot/610.43.03"
+    for f in "$fwdir"/*; do
+        [ -f "$f" ] || continue
+        cp -L -- "$f" "${destdir}/lib/firmware/cmp40-preboot/610.43.03/"
+    done
+fi

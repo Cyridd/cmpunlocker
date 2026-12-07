@@ -36,8 +36,10 @@ Requirements: x86-64 Linux, matching kernel headers and compiler, Make,
 Python **3.11+**, `zstd`, and a separately installed matching proprietary NVIDIA
 driver/userspace stack. Secure Boot requires signing `cmp40_preboot.ko` using
 your distribution's trusted module-signing process, or disabling Secure Boot.
-The module has been built on kernels `7.2.9-2-cachyos` and `7.3.3-1-cachyos`; CI also builds against
-Ubuntu's distribution headers. Rebuild and reinstall after kernel updates.
+The module builds on Linux 6.12 LTS (`6.12.69-2-cachyos-lts-lto`) and current
+7.x kernels (`7.2.9-2-cachyos`, `7.3.3-1-cachyos`, `7.3.6-3-cachyos`); CI also
+builds against Ubuntu's distribution headers. Rebuild and reinstall after
+kernel updates, or register the module with DKMS below.
 
 From the repository root, as a normal user:
 
@@ -84,6 +86,25 @@ sudo install -d /lib/modules/"$(uname -r)"/extra
 sudo install -m 0644 linux/preboot/kernel/cmp40_preboot.ko /lib/modules/"$(uname -r)"/extra/
 sudo depmod -a
 ```
+
+### Automatic rebuilds with DKMS
+
+`linux/preboot/kernel/dkms.conf` lets DKMS rebuild `cmp40_preboot.ko`
+automatically when a new kernel is installed. Keep the firmware files under
+`/lib/firmware/cmp40-preboot/610.43.03/` as shown above, then register the
+module source:
+
+```bash
+sudo install -d /usr/src/cmp40-preboot-0.17.0
+sudo cp -a linux/preboot/kernel/. /usr/src/cmp40-preboot-0.17.0/
+sudo dkms add -m cmp40-preboot -v 0.17.0
+sudo dkms build -m cmp40-preboot -v 0.17.0
+sudo dkms install -m cmp40-preboot -v 0.17.0
+```
+
+To remove it later, run `sudo dkms remove -m cmp40-preboot -v 0.17.0 --all` and
+delete `/usr/src/cmp40-preboot-0.17.0`. Isolated `dkms build` checks passed on
+`6.12.69-2-cachyos-lts-lto` and `7.3.6-3-cachyos`.
 
 ## Run before NVIDIA loads
 
@@ -239,6 +260,48 @@ the integration, remove the `cmp40-unlock` HOOKS entry or its
 `20-cmp40-unlock.conf` drop-in and `/etc/initcpio/install/cmp40-unlock`, then
 regenerate the initramfs.
 
+### Automatic unlock with dracut
+
+Systems using a systemd-based `dracut` initramfs (Fedora, openSUSE, RHEL,
+dracut-based Arch/CachyOS) can install the opt-in module in
+[`dracut/90cmp40-unlock/`](dracut/90cmp40-unlock/):
+
+```bash
+sudo install -d /usr/lib/dracut/modules.d/90cmp40-unlock
+sudo install -m 0755 linux/preboot/dracut/90cmp40-unlock/module-setup.sh \
+  linux/preboot/dracut/90cmp40-unlock/cmp40-initrd-unlock \
+  /usr/lib/dracut/modules.d/90cmp40-unlock/
+sudo install -m 0644 linux/preboot/dracut/90cmp40-unlock/cmp40-unlock.service \
+  /usr/lib/dracut/modules.d/90cmp40-unlock/
+echo 'add_dracutmodules+=" cmp40-unlock "' | sudo tee /etc/dracut.conf.d/20-cmp40-unlock.conf
+sudo dracut --regenerate-all --force
+```
+
+This module enforces the same guards as the `mkinitcpio` hook: it skips missing
+modules or firmware with a build warning, supports `cmp40.skip`, and leaves
+`/run/modprobe.d/cmp40-block-nvidia.conf` in place if unlock fails. Offline
+build and runtime tests cover these paths; live boot on a dracut host still
+needs validation.
+
+### Automatic unlock with initramfs-tools
+
+Debian, Ubuntu, and Proxmox hosts using `initramfs-tools` can install the hook
+and `init-top` script from [`initramfs-tools/`](initramfs-tools/):
+
+```bash
+sudo install -Dm755 linux/preboot/initramfs-tools/hooks/cmp40-unlock \
+  /etc/initramfs-tools/hooks/cmp40-unlock
+sudo install -Dm755 linux/preboot/initramfs-tools/scripts/init-top/cmp40-unlock \
+  /etc/initramfs-tools/scripts/init-top/cmp40-unlock
+sudo update-initramfs -u -k all
+```
+
+The `init-top` script runs before `udev` using POSIX `sh`, honors `cmp40.skip`
+on `/proc/cmdline`, and persists `/run/modprobe.d/cmp40-block-nvidia.conf` into
+the booted system on failure. Keep NVIDIA modules out of the initramfs image.
+Offline build and runtime tests cover these paths; live boot on an
+`initramfs-tools` host still needs validation.
+
 ## PCIe Gen2 with the proprietary driver
 
 Module **0.17.0** updates the Gen2 policy and training logic from the current
@@ -286,9 +349,30 @@ capability changes: the test retained a sysfs `max_link_speed` of 2.5 GT/s even
 while actual transfers used Gen2 x16 at about 6.8 GB/s.
 
 The helper is explicit and one-shot; no automatic service is installed or
-enabled. Other cards, driver versions, NVIDIA reinitialization and
+enabled by default. Other cards, driver versions, NVIDIA reinitialization and
 suspend/resume need separate validation. Automatic integration must apply
 Gen2 after the first native NVIDIA initialization, before GPU clients start.
+
+An optional systemd unit and boot wrapper live in [`systemd/`](systemd/). The
+wrapper checks that no failure guard exists, unloads `cmp40_preboot` only when
+it is already loaded in `mode=unlock` with `unlock_error=0` and
+`resources_retained=N`, and runs `gen2.sh` before display managers,
+`nvidia-persistenced`, container runtimes, and `pve-guests`. Add `cmp40.nogen2`
+or `cmp40.skip` to the kernel command line to skip it for one boot. To install
+and enable it after confirming manual `gen2.sh` works on your system:
+
+```bash
+sudo install -Dm755 linux/preboot/gen2.sh /usr/lib/cmp40-unlock/gen2.sh
+sudo install -Dm755 linux/preboot/systemd/cmp40-gen2-boot.sh /usr/lib/cmp40-unlock/cmp40-gen2-boot.sh
+sudo install -Dm644 linux/preboot/systemd/cmp40-gen2.service /etc/systemd/system/cmp40-gen2.service
+sudo systemctl daemon-reload
+sudo systemctl enable cmp40-gen2.service
+```
+
+If more than one `10de:1f0b` GPU is present, set `CMP40_GPU=0000:xx:xx.0` in
+`/etc/default/cmp40-gen2`. Offline wrapper tests pass, and live boot with
+`cmp40_preboot` and proprietary NVIDIA `620.70.06` confirmed
+`cmp40-gen2.service`.
 
 ### Pre-driver research controls
 

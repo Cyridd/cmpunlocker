@@ -1,0 +1,15 @@
+[Unit]
+Description=CMP 40HX runtime PCIe Gen2 training (proprietary NVIDIA driver)
+ConditionKernelCommandLine=!cmp40.skip
+ConditionKernelCommandLine=!cmp40.nogen2
+After=systemd-modules-load.service systemd-udev-settle.service
+Before=display-manager.service nvidia-persistenced.service docker.service containerd.service pve-guests.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/default/cmp40-gen2
+ExecStart=/usr/lib/cmp40-unlock/cmp40-gen2-boot.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -126,7 +126,8 @@ jobs:
           python3 -m unittest discover -s linux/preboot/firmware -p 'test_*.py' -v
           python3 linux/preboot/firmware/prepare.py
           make -C linux/preboot offline-test
-          bash -n linux/preboot/unlock.sh linux/preboot/gen2.sh linux/preboot/common.sh linux/preboot/mkinitcpio/cmp40-unlock
+          bash -n linux/preboot/unlock.sh linux/preboot/gen2.sh linux/preboot/common.sh linux/preboot/mkinitcpio/cmp40-unlock linux/preboot/dracut/90cmp40-unlock/module-setup.sh linux/preboot/dracut/90cmp40-unlock/cmp40-initrd-unlock linux/preboot/systemd/cmp40-gen2-boot.sh
+          sh -n linux/preboot/initramfs-tools/hooks/cmp40-unlock linux/preboot/initramfs-tools/scripts/init-top/cmp40-unlock
 
   go-tools:
     name: Go tools (${{ matrix.name }})

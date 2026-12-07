@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-.PHONY: all firmware offline-test gen2-test mkinitcpio-test clean
+.PHONY: all firmware offline-test gen2-test mkinitcpio-test packaging-test clean
 all:
 	$(MAKE) -C kernel
 firmware:
@@ -12,7 +12,9 @@ gen2-test:
 	python3 tests/run_helpers.py
 mkinitcpio-test:
 	python3 tests/run_mkinitcpio.py
-offline-test: build/test_offline gen2-test mkinitcpio-test
+packaging-test:
+	python3 tests/run_packaging.py
+offline-test: build/test_offline gen2-test mkinitcpio-test packaging-test
 	cd build && ./test_offline $(if $(ROM),"$(abspath $(ROM))")
 clean:
 	$(MAKE) -C kernel clean

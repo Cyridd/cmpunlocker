@@ -1,0 +1,13 @@
+[Unit]
+Description=CMP 40HX pre-driver unlock
+DefaultDependencies=no
+ConditionKernelCommandLine=!cmp40.skip
+Before=systemd-modules-load.service systemd-udevd.service systemd-udev-trigger.service sysinit.target
+Before=systemd-udevd-control.socket systemd-udevd-kernel.socket
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+SyslogIdentifier=cmp40-unlock
+TimeoutStartSec=120
+ExecStart=/usr/lib/cmp40-unlock/cmp40-initrd-unlock
