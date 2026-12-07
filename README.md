@@ -12,15 +12,16 @@ Choose the path matching your driver and OS. The Linux pre-driver module and Win
 - **Compute / SM configuration unlock** — changes the protected GSP/SEC2 initialization state used by the tested compute paths.
 - **PCIe Gen2 x16 unlock** — raises the link from the stock PCIe Gen1 x16 (2.5 GT/s) to Gen2 x16 (5 GT/s) using the GSP/RM policy path plus a real link retrain.
 - **Resizable BAR unlock** — enables an 8 GiB BAR1 aperture.
-- **Pipeline bind / MME throttle unlock** (Linux, optional) — removes the artificial delay executed on classic `vkCmdBindPipeline` paths by patching the NVIDIA userspace `libnvidia-glcore.so` emitter.
+- **Pipeline bind / MME throttle unlock** (Linux, optional) — removes the artificial delay executed on classic `vkCmdBindPipeline` paths by clearing RM `0x20810107` response byte 1 (either in the open kernel module with `install.sh --pipeline-unlock`, or via the [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) `LD_PRELOAD` shim for proprietary drivers). The older local `libnvidia-glcore.so` binary patcher remains in [`cmp_glcore_patch/`](cmp_glcore_patch/README.md).
 
 None of these modifications flashes the VBIOS. Compute can be unlocked by
 patched open modules, the Linux pre-driver module, or the Windows EFI.
 The proprietary Linux path covers compute and an optional runtime Gen2
 helper. ReBAR and the profiling patch require the open-module path on Linux.
-The pipeline unlock patches a local copy
-of a proprietary userspace library. Hardware unlocks are volatile and must be
-reapplied after a full GPU reset or power cycle.
+The optional pipeline unlock clears RM `0x20810107` response byte 1 in the open
+kernel module or through an `LD_PRELOAD` shim, while the older `cmp_glcore_patch`
+tool patches a local copy of `libnvidia-glcore.so`. Hardware unlocks are
+volatile and must be reapplied after a full GPU reset or power cycle.
 
 ## Results
 
@@ -78,8 +79,15 @@ sudo shutdown -h now         # full cold power-off, not a warm reboot
 sudo dmesg | grep CMP40      # expect SS0=0x88888888 SS1=0x00000008 FECS_PLM=0xffffff8f
 ```
 
-The optional pipeline unlock is separate, selects the library version automatically,
-and has runtime confirmation on 610.57.04, 615.78.08 and 620.70.06. See
+The optional pipeline-bind throttle unlock works at the RM `0x20810107`
+boundary without patching `libnvidia-glcore.so`: pass `--pipeline-unlock` to
+`install.sh` on open kernel modules (`0005-cmp40hx-pipeline-unlock.patch`,
+fuzz-0 checked on all five releases and confirmed on `620.70.06` with response
+`01 00`), or preload [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md)
+on the proprietary driver (confirmed on proprietary and open `620.70.06`,
+reducing 1000 pipeline binds from `138.73 ms` to `0.0000 ms` and 200
+`bind_draw` calls from `28.61 ms` to `0.57 ms`, with `--32bit` builds also
+confirmed). The older binary glcore patcher remains in
 [`cmp_glcore_patch/README.md`](cmp_glcore_patch/README.md).
 
 An optional profiling unlock for 615.71.09, 615.78.08 and 620.70.06 is available with
@@ -130,7 +138,8 @@ Full list: [`docs/compatibility.md`](docs/compatibility.md).
 | [`docs/compatibility.md`](docs/compatibility.md) | Supported versions, platform notes, known issues |
 | [`docs/file-structure.md`](docs/file-structure.md) | What each file and directory is |
 | [`docs/licensing.md`](docs/licensing.md) | Per-component licenses and attribution |
-| [`cmp_glcore_patch/README.md`](cmp_glcore_patch/README.md) | Userspace pipeline-throttle patch usage and rollback |
+| [`linux/rm_pipeline_shim/README.md`](linux/rm_pipeline_shim/README.md) | `LD_PRELOAD` RM `0x20810107` pipeline-throttle shim (x86-64 and optional 32-bit) |
+| [`cmp_glcore_patch/README.md`](cmp_glcore_patch/README.md) | Legacy userspace `libnvidia-glcore.so` binary patcher and rollback |
 | [`docs/research/`](docs/research/README.md) | Research conclusions and validation: Booter compatibility, PCIe Gen2/Gen3, profiling and pipeline throttle |
 | [`ROADMAP.md`](ROADMAP.md) | Research directions and plans |
 | [cmp-voltage](https://github.com/Cyridd/cmp-voltage) | Separate tool: power limit, offsets, voltage readout and V/F curve (independent of the unlock) |
@@ -154,7 +163,7 @@ are documented in
 - This project is intended for hardware research and experimentation.
 - Use it at your own risk.
 - Modified kernel modules or NVIDIA userspace libraries may cause driver initialization failures, application crashes, or system instability.
-- The pipeline throttle unlock creates a modified local copy of the matching `libnvidia-glcore.so.<version>`; never overwrite the original system library, so rollback stays trivial.
+- The legacy `cmp_glcore_patch` tool creates a modified local copy of the matching `libnvidia-glcore.so.<version>`; never overwrite the original system library, so rollback stays trivial.
 - NVIDIA licensing, warranty, and support terms may be affected.
 - Keep a way to boot without the patched modules so the official driver can be restored.
 - On Windows, the unlock runs from a UEFI application and the Gen2 helper loads

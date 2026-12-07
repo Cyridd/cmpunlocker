@@ -11,6 +11,8 @@
 | `patches/620.70.06/` | Default patch set: native KernelVbios FWSEC/FRTS commands, normal/diagnostic Gen2, ReBAR and optional profiling; manual runtime checks passed, with first-boot Gen2 validation pending |
 | `docs/research/PCIE_GEN2_DIAGNOSTIC.md` | Diagnostic installation, collection and interpretation guide |
 | `patches/{615.71.09,615.78.08,620.70.06}/0004-cmp40hx-profiling-unlock.patch` | Optional CMP SKU profiling query mask, selected by `--profiling` |
+| `patches/*/0005-cmp40hx-pipeline-unlock.patch` | Optional RM `0x20810107` pipeline-throttle override in `binapiControl_IMPL`, selected by `--pipeline-unlock` |
+| `linux/rm_pipeline_shim/` | Userspace `LD_PRELOAD` RM `0x20810107` pipeline-throttle shim (x86-64 and optional 32-bit), build script and offline tests |
 | `tools/check-cmp40-booters.py` | Verifies the signed 610 Booter embedded by the 615/620 compute patches, header reproducibility, native Booter preservation and stock signature cleanup; used by CI |
 | `tools/cmp40-profiling-support.cpp` | CUPTI range-profiling support query for before/after hardware validation |
 | `docs/research/CMP40_PROFILING.md` | Profiling patch, CUPTI support validation and counter-collection checks |
@@ -29,10 +31,12 @@
 ## Windows / UEFI (`windows/`)
 
 The separate proprietary Linux path is [`linux/preboot/`](../linux/preboot/README.md):
-`kernel/` contains the pre-driver module, `firmware/` prepares pinned assets,
-`unlock.sh` checks completion before loading NVIDIA, and `test_offline.c`
-checks the firmware parsers and WPR layout. `build/` and compiled modules are
-local outputs and are not committed.
+`kernel/` contains the pre-driver module and `dkms.conf`, `firmware/` prepares
+pinned assets, `unlock.sh` and `gen2.sh` handle manual unlock and runtime Gen2,
+`mkinitcpio/`, `dracut/`, `initramfs-tools/`, and `systemd/` provide optional
+boot-time hooks and the `cmp40-gen2.service` unit, and `test_offline.c` plus
+`tests/` verify the firmware parsers, WPR layout, Gen2 engine, and packaging
+helpers. `build/` and compiled modules are local outputs and are not committed.
 
 | Path | Description |
 |---|---|
@@ -57,6 +61,8 @@ Prebuilt Windows executables (`40HXInstaller.exe`, `40HXUninstaller.exe`,
 GitHub Releases publishes the complete Windows ZIP together with
 `SHA256SUMS.txt` for the archive; the ZIP also includes a per-file checksum
 manifest.
-The patched `libnvidia-glcore.so` and the compiled `patch_glcore` are generated
-locally (see [`cmp_glcore_patch/README.md`](../cmp_glcore_patch/README.md)).
+The patched `libnvidia-glcore.so`, the compiled `patch_glcore`, and
+`linux/rm_pipeline_shim/build/` are generated locally (see
+[`linux/rm_pipeline_shim/README.md`](../linux/rm_pipeline_shim/README.md) and
+[`cmp_glcore_patch/README.md`](../cmp_glcore_patch/README.md)).
 None of these are tracked in git.

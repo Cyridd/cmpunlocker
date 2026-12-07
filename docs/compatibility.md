@@ -20,6 +20,11 @@ were taken with the earlier implementation. See
   A local GRID `580.178.05` control also passed unlock completion, native
   NVIDIA-SMI initialization and runtime Gen2 x16 on `6.12.69-2-cachyos-lts-lto`,
   using an experimental LTS module copy with the previous 0.16.0 Gen2 code.
+  `cmp40_preboot` now builds cleanly on both `6.12.69-2-cachyos-lts-lto` and
+  `7.3.6-3-cachyos` (including isolated DKMS builds). Live boot with
+  `cmp40_preboot` and `cmp40-gen2.service` is confirmed on proprietary
+  `620.70.06`; `dracut` and `initramfs-tools` integrations pass offline tests
+  and still need live boot validation on target distributions.
   Validation covers the driver releases and configurations listed here.
   This path does not apply the open-module PCIe/ReBAR/profiling patches.
   A [community GRID 19.6 / 580.178.05 report](research/GRID_CPU_RM_REPORT.md)
@@ -55,7 +60,15 @@ and `LnkSta: Speed 5GT/s, Width x16`. See
 [`615_BOOTER_COMPATIBILITY.md`](research/615_BOOTER_COMPATIBILITY.md) for the
 failure analysis and validation procedure.
 
-- The optional glcore pipeline patch has runtime confirmation on `610.57.04`,
+- The optional `--pipeline-unlock` patch (`0005-cmp40hx-pipeline-unlock.patch`)
+  is available for all five open-module versions (`580.173.02` through
+  `620.70.06`). It clears CMP 40HX RM `0x20810107` response byte 1 in
+  `binapiControl_IMPL` and was confirmed on `620.70.06` (`01 00` response).
+- The userspace [`linux/rm_pipeline_shim/`](../linux/rm_pipeline_shim/README.md)
+  `LD_PRELOAD` shim applies the same `0x20810107` override without modifying
+  `libnvidia-glcore.so`. It is confirmed on both open and proprietary
+  `620.70.06`, and both 64-bit and `--32bit` builds succeed.
+- The legacy glcore binary pipeline patch has runtime confirmation on `610.57.04`,
   `615.78.08` and `620.70.06`, plus offline signature validation on `580.173.02`. The
   620 comparison used nvidia-open with GSP ON and original versus patched glcore.
   Its helper selects the matching version automatically; unknown binary layouts

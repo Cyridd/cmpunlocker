@@ -1,4 +1,13 @@
-# NVIDIA glcore MME pipeline throttle unlock
+# NVIDIA glcore MME pipeline throttle unlock (legacy binary patcher)
+
+> **Recommended alternatives:** the Vulkan pipeline-bind throttle can now be
+> disabled at the RM `0x20810107` boundary without modifying
+> `libnvidia-glcore.so` or depending on per-release byte offsets:
+>
+> - On open kernel modules, pass `--pipeline-unlock` to `install.sh` (applies `0005-cmp40hx-pipeline-unlock.patch` in `binapiControl_IMPL`).
+> - On the proprietary Linux driver (or open modules built without `--pipeline-unlock`), use the `LD_PRELOAD` shim in [`linux/rm_pipeline_shim/`](../linux/rm_pipeline_shim/README.md).
+>
+> The binary patcher below remains available for offline comparisons and older workflows.
 
 This is an optional 64-bit userspace patch for the classic Vulkan pipeline-bind throttle. It is independent of the compute, PCIe and ReBAR kernel-module patches installed by the repository's `install.sh`.
 

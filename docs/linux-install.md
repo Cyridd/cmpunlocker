@@ -183,11 +183,18 @@ The installer applies the patch set for the selected version from
 - Optional `0004-cmp40hx-profiling-unlock.patch` with `--profiling` (615.71.09,
   615.78.08 and 620.70.06; CUPTI support was confirmed on both, and a range-profiling
   hardware counter was verified on 620).
+- Optional `0005-cmp40hx-pipeline-unlock.patch` with `--pipeline-unlock` (all
+  five supported versions; clears RM `0x20810107` response byte 1 for CMP 40HX
+  in `binapiControl_IMPL`, confirmed on `620.70.06` with response `01 00`).
 
 The diagnostic PCIe patch is available for `610.57.04`, `615.71.09`, `615.78.08` and `620.70.06`; the
 `580.173.02` set has no diagnostic variant.
 
-This installs only the kernel-module patches. It does not apply the optional `cmp_glcore_patch` userspace modification.
+This installs only the kernel-module patches. With `--pipeline-unlock`, no
+userspace `LD_PRELOAD` shim or `cmp_glcore_patch` copy is needed on open
+modules. Without `--pipeline-unlock` (or on the proprietary driver), use
+[`linux/rm_pipeline_shim/`](../linux/rm_pipeline_shim/README.md) or the legacy
+[`cmp_glcore_patch/`](../cmp_glcore_patch/README.md).
 For the optional profiling patch and CUPTI checks, see
 [`CMP40_PROFILING.md`](research/CMP40_PROFILING.md).
 It also does not install or replace the NVIDIA userspace driver or firmware;
@@ -199,6 +206,7 @@ Useful options and environment overrides:
 sudo ./install.sh --driver-version=620.70.06
 sudo ./install.sh --pcie-diagnostic
 sudo ./install.sh --profiling
+sudo ./install.sh --pipeline-unlock
 sudo ./install.sh --source-dir=/absolute/path/to/open-gpu-kernel-modules-620.70.06
 sudo ./install.sh --no-download
 sudo env KERNEL_UNAME=6.12.1-custom KERNEL_HDRS=/path/to/kernel/build ./install.sh
