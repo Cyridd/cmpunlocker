@@ -18,8 +18,7 @@ static char *timeline_log;
 static size_t timeline_length;
 static bool timeline_published;
 
-static ssize_t timeline_read(struct file *file, struct kobject *kobj,
-		const struct bin_attribute *attr, char *buf, loff_t off, size_t count)
+static ssize_t timeline_read_common(char *buf, loff_t off, size_t count)
 {
 	if (off < 0)
 		return -EINVAL;
@@ -30,9 +29,29 @@ static ssize_t timeline_read(struct file *file, struct kobject *kobj,
 	return count;
 }
 
+/* Match struct bin_attribute.read across both pre-const (e.g. 6.12 LTS) and const kernels. */
+static __maybe_unused ssize_t timeline_read_const(struct file *file,
+		struct kobject *kobj, const struct bin_attribute *attr,
+		char *buf, loff_t off, size_t count)
+{
+	return timeline_read_common(buf, off, count);
+}
+
+static __maybe_unused ssize_t timeline_read_mut(struct file *file,
+		struct kobject *kobj, struct bin_attribute *attr,
+		char *buf, loff_t off, size_t count)
+{
+	return timeline_read_common(buf, off, count);
+}
+
+typedef ssize_t (*cmp40_bin_read_const_t)(struct file *, struct kobject *,
+		const struct bin_attribute *, char *, loff_t, size_t);
+
 static struct bin_attribute timeline_attr = {
 	.attr = { .name = "sec2_timeline", .mode = 0400 },
-	.read = timeline_read,
+	.read = _Generic(((struct bin_attribute *)0)->read,
+		cmp40_bin_read_const_t: timeline_read_const,
+		default: timeline_read_mut),
 };
 
 void cmp40_sec2_timeline_release(void)
