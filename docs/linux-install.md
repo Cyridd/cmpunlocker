@@ -9,7 +9,7 @@ The earlier 620.70.06 patch series passed build/offline checks and manual
 runtime tests for compute, Gen2 x16, 8 GiB BAR1 and a CUPTI hardware counter.
 The Gen2 engine updated on 2026-11-08 passed hardware validation. Its
 [shared implementation](research/CPU_RM_PCIE_GEN2.md#shared-gen2-engine-0170)
-is used by all four open patch sets and the pre-driver module.
+is used by all five open patch sets and the pre-driver module.
 The first normal Gen2 pass failed in that session; subsequent initializations
 passed. Automatic cold-boot startup remains unverified. See
 [the Booter report](research/615_BOOTER_COMPATIBILITY.md).
@@ -299,18 +299,30 @@ experimental systemd unit is provided separately; neither the helper nor the
 unit is installed by `install.sh`. Review the warnings and full procedure in
 [`research/PCIE_GEN2_DIAGNOSTIC.md`](research/PCIE_GEN2_DIAGNOSTIC.md) before use.
 
-## Optional: pipeline throttle unlock (userspace)
+## Optional: pipeline throttle unlock
 
-`install.sh` does **not** touch the userspace driver. If games on the GSP-enabled
-stack are slow, generate the local patched `libnvidia-glcore.so` as described in
-[`cmp_glcore_patch/README.md`](../cmp_glcore_patch/README.md); it is loaded per
-application through `LD_LIBRARY_PATH` and never replaces the system library.
-The 620.70.06 comparison confirmed removal of the pipeline-bind delay on
-nvidia-open with GSP ON. Build the matching local copy with:
+For open kernel modules, pass `--pipeline-unlock` when running `install.sh`:
 
 ```bash
-bash cmp_glcore_patch/build_patched_lib.sh --driver-version=620.70.06
+sudo ./install.sh --pipeline-unlock
 ```
+
+That applies `0005-cmp40hx-pipeline-unlock.patch` in `binapiControl_IMPL` and
+clears CMP 40HX RM `0x20810107` response byte 1 in the kernel driver, so no
+`LD_PRELOAD` wrapper or modified `libnvidia-glcore.so` is required.
+
+If you installed the open modules without `--pipeline-unlock` (or run the
+proprietary Linux driver), build and preload the version-independent RM shim in
+[`linux/rm_pipeline_shim/README.md`](../linux/rm_pipeline_shim/README.md):
+
+```bash
+./linux/rm_pipeline_shim/build.sh
+LD_PRELOAD="$PWD/linux/rm_pipeline_shim/build/libcmp40_rm_pipeline_shim.so" program args...
+```
+
+The older local `libnvidia-glcore.so` binary patcher remains available in
+[`cmp_glcore_patch/README.md`](../cmp_glcore_patch/README.md) for offline
+comparisons and older workflows.
 
 ## Optional: power and voltage tuning
 

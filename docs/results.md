@@ -205,9 +205,29 @@ The unlock was additionally validated in real applications:
 - Cyberpunk 2077 through Proton-CachyOS reached approximately **66 FPS average in
   the benchmark at High settings with DLSS 4 Quality**.
 
-Before the userspace pipeline fix, the affected game configurations showed a very
+Before the pipeline fix, the affected game configurations showed a very
 large slowdown, reported as up to roughly 10-15x. The application figures above
 are observations from one system, not universal performance guarantees.
+
+#### RM `0x20810107` unlock on `620.70.06`
+
+Clearing response byte 1 of RM command `0x20810107` removes the same bind delay
+without patching `libnvidia-glcore.so`. Measured on `7.3.6-3-cachyos` with
+NVIDIA open kernel modules `620.70.06` (built without `--pipeline-unlock`) and
+`tools/devid/benchmarks/vulkan.cpp` against `10de:1f0b`:
+
+| Case | Stock GPU ms | With `linux/rm_pipeline_shim/` GPU ms | `CMP40_RM_SHIM_DISABLE=1` GPU ms |
+| --- | ---: | ---: | ---: |
+| `compute_bind_only_same` (1000 binds) | 138.7309 | 0.0000 | 138.3894 |
+| `compute_bind_only_alt2` (1000 binds) | 138.7277 | 0.0000 | not run |
+| `bind_draw` (200 draws, pixel check) | 28.6074 | 0.5665 | not run |
+
+The `0.0000 ms` reading reflects the 32 ns timestamp floor of bind-only command
+buffers; `bind_draw` checked the rendered output pixels after each submission.
+The same shim works on proprietary `620.70.06` with `cmp40_preboot`, and the
+open-module patch (`install.sh --pipeline-unlock`,
+`0005-cmp40hx-pipeline-unlock.patch`) returned `01 00` for `0x20810107` on
+`620.70.06` without `LD_PRELOAD`.
 
 ## GSP enabled on Linux and Windows
 

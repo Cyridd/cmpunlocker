@@ -22,9 +22,12 @@ been withdrawn. Measured values are in [`results.md`](results.md).
   PCIe Gen2 (`3.4 -> 6.8 GB/s`) and ReBAR come from the other unlocks.
 - Ordinary raster games already ran at normal performance before the compute
   patch, so their regular graphics-shader execution was never limited.
-- The severe GSP-enabled gaming slowdown investigated by this project was a
-  separate classic Vulkan pipeline-bind throttle. Its current bypass is the
-  optional `cmp_glcore_patch` userspace patch, not the compute patch.
+- The severe Vulkan gaming slowdown investigated by this project was a separate
+  classic pipeline-bind throttle triggered by an RM policy query (`0x20810107`)
+  with GSP either enabled or disabled. It is removed by the optional
+  `--pipeline-unlock` kernel patch, the `linux/rm_pipeline_shim/` `LD_PRELOAD`
+  shim, or the legacy `cmp_glcore_patch` binary patcher, rather than by the
+  compute unlock.
 
 ## Compute unlock
 
@@ -131,88 +134,95 @@ BAR1 Memory Usage
 
 ## Pipeline bind / MME throttle unlock
 
-The CMP 40HX also has a separate **userspace** performance restriction affecting
-classic Vulkan pipeline binding. Unlike the compute, PCIe and ReBAR patches, this
-unlock does **not** modify the open kernel module: the restriction lives in the
-proprietary `libnvidia-glcore.so` (runtime-confirmed on 610.57.04, 615.78.08 and
-620.70.06).
+The CMP 40HX also has a separate performance restriction affecting classic
+Vulkan pipeline binding. It occurs with GSP enabled and with GSP disabled on
+the proprietary CPU-RM stack.
 
 The reproduced trigger is the classic pipeline path. The shader-object binding
 diagnostic did not reproduce the same delay, so this project does not claim a
 global shader-execution throttle.
 
-The throttle was identified experimentally in the NVIDIA userspace driver. Each
-classic `vkCmdBindPipeline` path invokes:
+During initialization, NVIDIA's proprietary `libnvidia-glcore.so` queries RM
+control command `0x20810107` (`NV2081_BINAPI`), which returns a two-byte policy
+response (`01 01` on a stock CMP 40HX). When response byte 1 is nonzero, each
+classic `vkCmdBindPipeline` path emits:
 
 ```text
 NVC597_CALL_MME_MACRO(52), argument 0xf0
 ```
 
-The selected MME macro executes a repeated sequence of:
+Driver `580.173.02` uses macro slot 51 for the same delay program. The selected
+MME macro executes 240 iterations of:
 
 ```text
 NVC597_PIPE_NOP
 NVC597_WAIT_FOR_IDLE
 ```
 
-for 240 iterations. The important point is that the slowdown is caused by the
-**combination** of the two operations in the MME macro, not by either operation in
-isolation.
+The slowdown comes from repeating those two operations together inside the MME
+macro; neither operation causes a comparable delay on its own. For command-level
+and RM-query evidence, see
+[`CMP40_GSP_PIPELINE_THROTTLE_FINDINGS.md`](research/CMP40_GSP_PIPELINE_THROTTLE_FINDINGS.md)
+and
+[`CMP40_NVIDIA_PATCHER_PIPELINE_CORRELATION.md`](research/CMP40_NVIDIA_PATCHER_PIPELINE_CORRELATION.md).
 
-The relevant emitters were located in the 64-bit 610.57.04 library at file offsets:
+### Supported bypasses
 
-```text
-0xb20c2d
-0xdcbf60
-```
+Clearing response byte 1 of command `0x20810107` stops `libnvidia-glcore.so`
+from emitting the delay macro at all, with no driver-specific byte offsets or
+binary edits to `libnvidia-glcore.so`:
 
-The patcher ([`cmp_glcore_patch/patch_glcore.cpp`](../cmp_glcore_patch/patch_glcore.cpp))
-changes only the emitted MME loop argument from `0xf0` (240) to a user-selected
-DWORD. The recommended value is `0` (used for all reported measurements): it
-retains the macro call and command shape while eliminating all 240 delay
-iterations. Microbenchmarks showed that this removes the dominant bind overhead
-while leaving the actual pipeline-bind functionality intact in the tested
-applications.
-
-This unlock is therefore a **userspace Vulkan command-generation patch**, not a
-GSP/SEC2 hardware-security unlock.
-
-### What ships and what does not
-
-`cmp_glcore_patch/` contains the patcher source, the `build_patched_lib.sh` helper
-and its own README. The patched library itself is **not** distributed: it is a modified copy of
-NVIDIA's proprietary library, so you generate it locally from your own installed
-copy (one command, see [`cmp_glcore_patch/README.md`](../cmp_glcore_patch/README.md)).
-It can be tested without replacing the system library. For the command-level
-evidence see [`CMP40_GSP_PIPELINE_THROTTLE_FINDINGS.md`](research/CMP40_GSP_PIPELINE_THROTTLE_FINDINGS.md).
+1. **Open kernel modules (`install.sh --pipeline-unlock`).** Applies
+   `0005-cmp40hx-pipeline-unlock.patch` to `binapiControl_IMPL` in
+   `src/nvidia/src/kernel/rmapi/binary_api.c`. For `10de:1f0b` only, it clears
+   response byte 1 to `0` on successful two-byte `0x20810107` calls while
+   leaving byte 0 and other GPUs untouched. Available on all five supported
+   driver releases and confirmed on `620.70.06` (`01 00` response). No
+   `LD_PRELOAD` or userspace wrapper is required, so 32-bit, Proton, and
+   containerized applications work automatically.
+2. **Proprietary Linux driver or unpatched open modules (`linux/rm_pipeline_shim/`).**
+   A small `LD_PRELOAD` library intercepts `ioctl` on NVIDIA character devices
+   (major `195`) and clears response byte 1 when a CMP 40HX is present and RM
+   returns `01 01`. It compiles without NVIDIA kernel headers, supports both
+   x86-64 and `--32bit` builds, and is confirmed on open and proprietary
+   `620.70.06`. See [`linux/rm_pipeline_shim/README.md`](../linux/rm_pipeline_shim/README.md).
+3. **Legacy binary patcher (`cmp_glcore_patch/`).** Modifies a local copy of
+   64-bit `libnvidia-glcore.so` to replace the emitted `0xf0` loop argument with
+   `0`, keeping the macro call shape intact. The patched library is never
+   distributed and is loaded per process via `LD_LIBRARY_PATH` without touching
+   `/usr/lib`. Runtime performance is confirmed on `610.57.04`, `615.78.08`, and
+   `620.70.06`, with offline validation on `580.173.02`. See
+   [`cmp_glcore_patch/README.md`](../cmp_glcore_patch/README.md).
 
 ### Limitations
 
-- Runtime performance is confirmed on **610.57.04, 615.78.08 and 620.70.06**;
-  **580.173.02** passes offline validation with the slot-51 signature.
-- The validated patch signatures cover the 64-bit library only.
-- The helper selects the library version automatically. Releases with unknown
-  emitter signatures or delay programs require further analysis and validation.
-- NVIDIA 32-bit userspace components require separate signatures / patching.
-- Do not replace the system `/usr/lib/libnvidia-glcore.so.*`; use the local
-  library through `LD_LIBRARY_PATH` as documented in `cmp_glcore_patch/README.md`.
-- The kernel-module unlocks (`0001`-`0003`) are independent of this userspace
-  patch and are not modified by it.
+- The kernel-module unlocks (`0001`-`0003`) and profiling unlock (`0004`) are
+  independent of the pipeline unlock.
+- The `LD_PRELOAD` shim targets Linux `x86_64` and `i386` processes and relies
+  on the direct 32-byte `NV_ESC_RM_CONTROL` ioctl layout.
+- The legacy `cmp_glcore_patch` binary patcher recognizes only verified 64-bit
+  emitter signatures and rejects unknown layouts or 32-bit libraries. Never
+  overwrite the system `/usr/lib/libnvidia-glcore.so.*`.
 
 ## Windows / UEFI implementation
 
-The Windows path lives in [`windows/`](../windows/). Instead of patching a kernel
-module, it applies the unlock from a UEFI application that runs before Windows
-boots and then chainloads it, with Windows-side tools handling GSP state, the
-PCIe Gen2 bring-up after the NVIDIA driver loads, and cleanup:
+The Windows path lives in [`windows/`](../windows/). Instead of patching a
+kernel module, it runs an independently implemented Rust UEFI application
+([`windows/efi-rust/`](../windows/efi-rust/README.md)) before Windows boots and
+chainloads the OS (or returns to a parent boot manager with
+`--return-to-bootloader`). Go utilities handle installation, status checks,
+post-driver PCIe Gen2 retraining, and cleanup:
 
-- compute/Tensor unlock through the UEFI application (`40HXUNLK.EFI`);
-- an 8 GiB Resizable BAR path in the same EFI application;
+- compute/Tensor unlock through the Rust FULL UEFI image (`40HXUNLK.EFI`),
+  using the 960 KiB small-WPR layout tested with GSP enabled and disabled;
+- opt-in experimental 8 GiB Resizable BAR relocation in the same EFI image
+  (disabled by default, controlled via `\EFI\40HX\REBAR.CFG` and boot options);
 - optional PCIe Gen2 bring-up after the NVIDIA driver loads;
-- GUI, command-line, status-check and uninstall tools, in English, Russian and
-  Chinese.
+- GUI, command-line, status-check, and uninstall tools in English, Russian, and
+  Chinese. Installation preserves the adapter's GSP setting by default and
+  offers an explicit **Disable GSP** option.
 
-Like the Linux patches, this is a volatile unlock: it does not flash the VBIOS and
+Like the Linux paths, this is a volatile unlock: it does not flash the VBIOS and
 must be reapplied after a full GPU reset or power cycle. Read
-[`windows/README.md`](../windows/README.md) for firmware prerequisites, the
-recovery procedure, and the current limitations before installing.
+[`windows/README.md`](../windows/README.md) for firmware prerequisites, Secure
+Boot signing, recovery, and current limitations before installing.

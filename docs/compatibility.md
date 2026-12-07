@@ -2,7 +2,7 @@
 
 ## Linux
 
-The Gen2 engine updated on 2026-11-08 is shared by pre-driver module 0.17.0 and all four
+The Gen2 engine updated on 2026-11-08 is shared by pre-driver module 0.17.0 and all five
 open patch sets. Hardware validation passed. The Gen2 measurements below
 were taken with the earlier implementation. See
 [the Gen2 report](research/CPU_RM_PCIE_GEN2.md#shared-gen2-engine-0170).

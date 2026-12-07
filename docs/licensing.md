@@ -6,9 +6,11 @@ their original terms.
 
 ## Linux
 
-- Linux pre-driver module and firmware tooling in `linux/preboot/`
-  — derived from [nlzy/turing-unlock](https://github.com/nlzy/turing-unlock)
-  commit `417f333263ff169e8f449c931b70db9dfd7b8ef4`, GPL-2.0-only, with
+- Linux pre-driver module, firmware tooling, and boot/packaging helpers in
+  `linux/preboot/` (`kernel/`, `firmware/`, `mkinitcpio/`, `dracut/`,
+  `initramfs-tools/`, `systemd/`) are derived from
+  [nlzy/turing-unlock](https://github.com/nlzy/turing-unlock) commit
+  `417f333263ff169e8f449c931b70db9dfd7b8ef4`, GPL-2.0-only, with
   CMP40HX-specific changes. License copies are in
   [`linux/preboot/licenses/`](../linux/preboot/licenses/).
   The shared published selector payload is MIT. Extracted NVIDIA generated
@@ -20,8 +22,9 @@ their original terms.
 - PCIe / ReBAR patches - ported from @xrip (https://github.com/xrip/cmp50hx-unlock). 
   Licensed under copyleft-next 0.3.1. Original attribution is preserved.
 - NVIDIA open-gpu-kernel-modules remains subject to NVIDIA's applicable open-source license terms.
-- CMP 40HX pipeline throttle unlock and related modifications are licensed
-  under the MIT License; see [`LICENSE`](../LICENSE) for the copyright notice.
+- CMP 40HX pipeline throttle unlocks (`patches/*/0005-cmp40hx-pipeline-unlock.patch`,
+  `linux/rm_pipeline_shim/`, and `cmp_glcore_patch/`) are licensed under the MIT
+  License; see [`LICENSE`](../LICENSE) for the copyright notice.
 - Optional CMP SKU profiling unlock — adapted from
   [amoghmunikote/cmpunlocker](https://github.com/amoghmunikote/cmpunlocker),
   commits `300127f` and `ee41902`, licensed under MIT.

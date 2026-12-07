@@ -2,10 +2,19 @@
 
 Hardware-research project for the NVIDIA CMP 40HX (TU106, PCI device ID `10de:1f0b`), covering both Linux and Windows.
 
-- **Linux** — open-kernel-module patches for NVIDIA `580.173.02`, `610.57.04`, `615.71.09`, `615.78.08` and `620.70.06` (default), installed by `install.sh`; a separate [pre-driver compute unlock](linux/preboot/README.md) validated on `610.43.03`, `615.78.08` and `620.70.06` with GSP OFF; and an optional proprietary-userspace pipeline patch. The 620 runtime tests cover manual driver switching; startup before the first NVIDIA initialization still needs validation.
-- **Windows / UEFI** ([`windows/`](windows/)) — a UEFI unlock application and Go installer/checker/uninstaller tools. See [`windows/README.md`](windows/README.md).
+- **Linux** — open-kernel-module patches for NVIDIA `580.173.02`, `610.57.04`, `615.71.09`, `615.78.08` and `620.70.06` (default), installed by `install.sh` (with optional `--profiling` and `--pipeline-unlock`); a separate [pre-driver compute unlock](linux/preboot/README.md) validated on `610.43.03`, `615.78.08` and `620.70.06`; and a version-independent [`LD_PRELOAD` RM pipeline shim](linux/rm_pipeline_shim/README.md).
+- **Windows / UEFI** ([`windows/`](windows/)) — a Rust UEFI unlock application and Go installer/checker/uninstaller tools. See [`windows/README.md`](windows/README.md).
 
-Choose the path matching your driver and OS. The Linux pre-driver module and Windows EFI share the published CMP40HX selector payload and small-WPR strategy.
+## Which path to choose
+
+| Use case | Recommended path | Included features |
+| --- | --- | --- |
+| Linux gaming, Vulkan, 8 GiB ReBAR, or CUPTI profiling | Open kernel modules ([`docs/linux-install.md`](docs/linux-install.md)) | Compute, PCIe Gen2, 8 GiB ReBAR, optional `--pipeline-unlock` and `--profiling` (GSP ON) |
+| Proprietary Linux driver, CUDA/AI, or Proxmox/GRID hosts | Pre-driver module ([`linux/preboot/README.md`](linux/preboot/README.md)) | Compute unlock before NVIDIA loads (GSP ON or OFF), DKMS, initramfs hooks, runtime Gen2 helper/`systemd` unit, plus optional [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) |
+| Windows 10 / 11 (UEFI/GPT) | Windows installer and Rust EFI ([`windows/README.md`](windows/README.md)) | Boot-time compute unlock (GSP preserved by default, optional GSP OFF), Windows Gen2 helper, opt-in experimental 8 GiB ReBAR |
+| Power limit, clock offsets, voltage readout, V/F curve | Separate tool: [cmp-voltage](https://github.com/Cyridd/cmp-voltage) | Independent GUI/CLI tuner for Linux and Windows x64 |
+
+The Linux pre-driver module and Windows Rust EFI share the published CMP40HX selector payload and small-WPR strategy.
 
 ## What it unlocks
 
