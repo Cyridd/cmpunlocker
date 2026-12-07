@@ -211,7 +211,7 @@ apply_and_check() { # <version> <source> <label> <pcie patch> <marker>
             patch --dry-run -p1 -F0 < "${pipeline}" >/dev/null 2>&1 \
                 || die "pipeline patch does not apply to ${version}/${label} at fuzz 0"
             patch --silent -p1 -F0 < "${pipeline}"
-            grep -Fqs 'CMP40HX Vulkan pipeline-bind throttle unlock, scoped to CMP 40HX only.' \
+            grep -Fqs 'Vulkan pipeline-bind throttle unlock, scoped to CMP 40HX only.' \
                 src/nvidia/src/kernel/rmapi/binary_api.c \
                 || die "pipeline throttle override missing after ${version}/${label}"
             printf '  optional %s: applied\n' "$(basename "${pipeline}")" >&2
