@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Sign the CMP 40HX EFI application so it runs with Secure Boot enabled.
 #
-# Why this is a separate script and not part of build_v70.sh:
+# Why this is a separate script and not part of the EFI build:
 #
-#   build_v70.sh must stay reproducible — its output has to hash to the same
-#   value on every machine, which is what .github/workflows/ci.yml checks and
-#   what SHA256SUMS.txt in the release package lets users verify.  A signature
-#   is bound to *your* private key, so signing necessarily changes the bytes
-#   and breaks that property.  Signing is therefore a local, opt-in step that
-#   produces a second file, never a replacement for the reproducible one.
+#   The unsigned EFI build (windows/efi-rust/build_installer_efi.sh) must stay
+#   reproducible — its output has to hash to the same value on every machine,
+#   which is what .github/workflows/ci.yml checks and what SHA256SUMS.txt in
+#   the release package lets users verify.  A signature is bound to *your*
+#   private key, so signing necessarily changes the bytes and breaks that
+#   property.  Signing is therefore a local, opt-in step that produces a second
+#   file, never a replacement for the reproducible one.
 #
 # The signed file is yours alone: the firmware will only execute it after the
 # matching public certificate is enrolled in the platform's `db`.  Do not
@@ -16,12 +17,12 @@
 # unverifiable binary whose hash does not match the published one.
 #
 # Usage:
-#   sudo ./sign_efi.sh                    # sign the local build_v70.sh output
+#   sudo ./sign_efi.sh                    # sign Rust FULL build or embedded 40HXUNLK.EFI
 #   sudo IN=/path/to/40HXUNLK.EFI ./sign_efi.sh
 #   sudo OUT=/tmp/mine.signed.efi ./sign_efi.sh
 #
 # Environment:
-#   IN       input EFI (default: unlock40x_v70.efi here, else the embedded copy)
+#   IN       input EFI (default: fresh Rust FULL build, else embedded 40HXUNLK.EFI, else legacy unlock40x_v70.efi)
 #   OUT      output path       (default: $SRCDIR/40HXUNLK.signed.efi)
 #   SBCTL    sbctl binary      (default: sbctl)
 #   SBSIGN   sbsign binary     (default: sbsign; used only if sbctl is absent)
@@ -34,9 +35,12 @@ cd "$SRCDIR"
 
 IN="${IN:-}"
 if [ -z "$IN" ]; then
-    # Prefer the freshly built, reproducible artifact; fall back to the copy the
-    # installer embeds, which is byte-identical to a correct build.
-    for cand in "$SRCDIR/unlock40x_v70.efi" "$SRCDIR/../inst40hx/embed/40HXUNLK.EFI"; do
+    # Prefer a freshly built Rust FULL image, then the installer's embedded
+    # Rust FULL copy, and fall back to a legacy local C build only if neither exists.
+    for cand in \
+        "$SRCDIR/../../efi-rust/target/x86_64-unknown-uefi/release/cmp40-unlock-full.efi" \
+        "$SRCDIR/../inst40hx/embed/40HXUNLK.EFI" \
+        "$SRCDIR/unlock40x_v70.efi"; do
         [ -f "$cand" ] || continue
         IN="$cand"
         break
@@ -50,7 +54,7 @@ CERT="${CERT:-/var/lib/sbctl/keys/db/db.pem}"
 PYTHON="${PYTHON:-python3}"
 
 if [ -z "$IN" ] || [ ! -f "$IN" ]; then
-    echo "No input EFI found. Run ./build_v70.sh first, or set IN=<path>." >&2
+    echo "No input EFI found. Build windows/efi-rust/build_installer_efi.sh or set IN=<path>." >&2
     exit 1
 fi
 
@@ -110,7 +114,7 @@ if [ "$(head -c2 -- "$IN")" != "MZ" ]; then
 fi
 if [ -n "$(pe_cert_table "$IN" || true)" ]; then
     echo "Input is already signed: $IN" >&2
-    echo "Signing twice is not what you want — rebuild a clean unsigned image with ./build_v70.sh." >&2
+    echo "Signing twice is not what you want — point IN at a clean unsigned Rust FULL EFI." >&2
     exit 1
 fi
 if [ "$IN" = "$OUT" ]; then

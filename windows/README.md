@@ -121,19 +121,26 @@ Windows boots normally, the unlock never runs, and nothing reports an error.
 
 ### Signing the EFI with your own key
 
-The Linux example below signs a local build of the old C implementation.
-The signing helper accepts another unsigned EFI through its `IN` argument.
+On Linux, `windows/tools/unlock40x/sign_efi.sh` signs the current unsigned Rust
+FULL image by default: it picks a freshly built
+`windows/efi-rust/target/x86_64-unknown-uefi/release/cmp40-unlock-full.efi` if
+present, otherwise the installer's embedded `windows/tools/inst40hx/embed/40HXUNLK.EFI`.
+Set `IN=<path>` to sign a specific unsigned file (such as `files/40HXUNLK.EFI`
+from a release ZIP).
 
 ```bash
 sudo sbctl create-keys                       # once, if you have no keys yet
-sudo sbctl enroll-keys --microsoft           # once — see the warning below
+sudo sbctl enroll-keys --microsoft           # once; see the warning below
 cd windows/tools/unlock40x
-./build_v70.sh                               # old C EFI
-sudo ./sign_efi.sh                           # -> 40HXUNLK.signed.efi
+sudo ./sign_efi.sh                           # signs Rust FULL -> 40HXUNLK.signed.efi
 ```
 
+To rebuild the unsigned Rust FULL image from source before signing, run
+`RUSTUP_TOOLCHAIN=1.100.1 bash build_installer_efi.sh` in `windows/efi-rust/`
+first (see [EFI Build](#efi-build) below).
+
 `sign_efi.sh` never overwrites the unsigned build, refuses an already-signed
-input, verifies that the output really carries a certificate table, and prints
+input, verifies that the output carries a certificate table, and prints
 the signer's subject so you can confirm it is your key. It works with `sbsign`
 too if `sbctl` is not installed (`SBSIGN=`, `KEY=`, `CERT=`).
 
