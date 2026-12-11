@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 use crate::image::protocol;
-#[cfg(feature = "unlock")]
 use alloc::vec::Vec;
 use cmp40_efi_core::pci::{self, Bdf, Config, Encoding};
 #[cfg(feature = "unlock")]
@@ -46,6 +45,22 @@ pub struct Pci {
 
 impl Pci {
     pub fn discover() -> Result<Self, Status> {
+        Self::discover_all()?
+            .into_iter()
+            .next()
+            .ok_or(Status::NOT_FOUND)
+    }
+
+    pub fn discover_all() -> Result<Vec<Self>, Status> {
+        const MAX_GPUS: usize = 16;
+        let mut targets: Vec<Self> = Vec::new();
+        let mut seen: Vec<(u32, Bdf)> = Vec::new();
+        let mut buf = [Bdf {
+            bus: 0,
+            device: 0,
+            function: 0,
+        }; MAX_GPUS];
+
         match boot::locate_handle_buffer(SearchType::ByProtocol(&RootBridge::GUID)) {
             Ok(handles) => {
                 for &handle in handles.iter() {
@@ -55,7 +70,7 @@ impl Pci {
                             Err(_) => continue,
                         };
                         let segment = root.segment;
-                        let mut candidate = Self {
+                        let mut probe = Self {
                             root: Some(root),
                             encoding,
                             segment,
@@ -65,10 +80,33 @@ impl Pci {
                                 function: 0,
                             },
                         };
-                        if let Some(bdf) = pci::find(&mut candidate, encoding) {
-                            candidate.bdf = bdf;
-                            return Ok(candidate);
+                        let count = pci::find_all(&mut probe, encoding, &mut buf);
+                        if count == 0 {
+                            continue;
                         }
+                        for &bdf in &buf[..count] {
+                            if targets.len() == MAX_GPUS
+                                || seen
+                                    .iter()
+                                    .any(|&(seg, prev)| seg == segment && prev == bdf)
+                            {
+                                continue;
+                            }
+                            if let Ok(target_root) = protocol::<RootBridge>(handle) {
+                                targets
+                                    .try_reserve(1)
+                                    .map_err(|_| Status::OUT_OF_RESOURCES)?;
+                                seen.try_reserve(1).map_err(|_| Status::OUT_OF_RESOURCES)?;
+                                seen.push((segment, bdf));
+                                targets.push(Self {
+                                    root: Some(target_root),
+                                    encoding,
+                                    segment,
+                                    bdf,
+                                });
+                            }
+                        }
+                        break;
                     }
                 }
             }
@@ -77,18 +115,40 @@ impl Pci {
                 error.status()
             ),
         }
-        let mut candidate = Self {
-            root: None,
-            encoding: Encoding::Cf8,
-            segment: 0,
-            bdf: Bdf {
-                bus: 0,
-                device: 0,
-                function: 0,
-            },
-        };
-        candidate.bdf = pci::find(&mut candidate, Encoding::Cf8).ok_or(Status::NOT_FOUND)?;
-        Ok(candidate)
+
+        if targets.is_empty() {
+            let mut probe = Self {
+                root: None,
+                encoding: Encoding::Cf8,
+                segment: 0,
+                bdf: Bdf {
+                    bus: 0,
+                    device: 0,
+                    function: 0,
+                },
+            };
+            let count = pci::find_all(&mut probe, Encoding::Cf8, &mut buf);
+            for &bdf in &buf[..count] {
+                if targets.len() == MAX_GPUS {
+                    break;
+                }
+                targets
+                    .try_reserve(1)
+                    .map_err(|_| Status::OUT_OF_RESOURCES)?;
+                targets.push(Self {
+                    root: None,
+                    encoding: Encoding::Cf8,
+                    segment: 0,
+                    bdf,
+                });
+            }
+        }
+
+        if targets.is_empty() {
+            return Err(Status::NOT_FOUND);
+        }
+        targets.sort_by_key(|pci| (pci.segment, pci.bdf.bus, pci.bdf.device, pci.bdf.function));
+        Ok(targets)
     }
 
     #[cfg(feature = "unlock")]

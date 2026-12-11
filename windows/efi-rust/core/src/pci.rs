@@ -75,6 +75,43 @@ pub fn find(io: &mut impl Config, encoding: Encoding) -> Option<Bdf> {
     None
 }
 
+/// Discover every CMP 40HX within the encoding's bus range, writing unique
+/// BDFs in bus/device/function order into `out` and returning the count found.
+pub fn find_all(io: &mut impl Config, encoding: Encoding, out: &mut [Bdf]) -> usize {
+    let mut count = 0;
+    if out.is_empty() {
+        return 0;
+    }
+    let limit = if encoding == Encoding::Cf8 { 256 } else { 17 };
+    for bus in 0..limit {
+        for device in 0..32 {
+            let mut bdf = Bdf {
+                bus: bus as u8,
+                device,
+                function: 0,
+            };
+            let id = io.read32(bdf, 0);
+            if id == u32::MAX || id & 0xffff == 0 {
+                continue;
+            }
+            let header = io.read32(bdf, 0x0c);
+            let functions = if header & 0x800000 != 0 { 8 } else { 1 };
+            for function in 0..functions {
+                bdf.function = function;
+                let identity = if function == 0 { id } else { io.read32(bdf, 0) };
+                if identity == CMP40_ID {
+                    out[count] = bdf;
+                    count += 1;
+                    if count == out.len() {
+                        return count;
+                    }
+                }
+            }
+        }
+    }
+    count
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BarError {
     Unreadable,

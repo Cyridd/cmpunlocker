@@ -30,7 +30,7 @@ pub struct Output {
     full: bool,
     detail_decided: bool,
     sealing: bool,
-    traces: [Option<(&'static str, Trace)>; 3],
+    traces: Vec<(&'static str, Trace)>,
     trace_requested: bool,
     diagnostic: bool,
 }
@@ -88,7 +88,7 @@ impl Output {
             full: false,
             detail_decided: false,
             sealing: false,
-            traces: [None, None, None],
+            traces: Vec::new(),
             trace_requested: false,
             diagnostic: false,
         };
@@ -198,15 +198,13 @@ impl Output {
     pub fn diagnostic(&mut self) {
         self.diagnostic = true;
     }
-    /// Fixed slots retain every phase until the overall result is known.
+    /// Retain every phase's trace until the overall result is known.
     pub fn retain_trace(&mut self, phase: &'static str, trace: Trace) -> Result<(), Status> {
         self.diagnostic |= trace.dropped != 0;
-        let slot = self
-            .traces
-            .iter_mut()
-            .find(|slot| slot.is_none())
-            .ok_or(Status::OUT_OF_RESOURCES)?;
-        *slot = Some((phase, trace));
+        self.traces
+            .try_reserve(1)
+            .map_err(|_| Status::OUT_OF_RESOURCES)?;
+        self.traces.push((phase, trace));
         Ok(())
     }
     pub fn finish_traces(&mut self, failed: bool) -> Result<(), Status> {
@@ -221,14 +219,12 @@ impl Output {
             failed,
             diagnostic
         ))?;
-        // Take one slot at a time: output IO cannot alias retained trace RAM.
-        for index in 0..self.traces.len() {
-            if let Some((phase, trace)) = self.traces[index].take() {
-                if full {
-                    trace.dump(self, phase)?;
-                } else {
-                    trace.summary(self, phase)?;
-                }
+        let traces = core::mem::take(&mut self.traces);
+        for (phase, trace) in traces {
+            if full {
+                trace.dump(self, phase)?;
+            } else {
+                trace.summary(self, phase)?;
             }
         }
         Ok(())

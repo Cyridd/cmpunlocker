@@ -142,3 +142,40 @@ fn bar_command_requires_readable_successful_readback() {
         assert_eq!(io.writes.len(), 1);
     }
 }
+
+#[test]
+fn find_all_discovers_multiple_targets_in_order() {
+    let first = Bdf {
+        bus: 1,
+        device: 0,
+        function: 0,
+    };
+    let second = Bdf {
+        bus: 2,
+        device: 0,
+        function: 0,
+    };
+    let mut io = Model::default();
+    io.registers.insert(key(first, 0), CMP40_ID);
+    io.registers.insert(key(first, 0x0c), 0);
+    io.registers.insert(key(second, 0), CMP40_ID);
+    io.registers.insert(key(second, 0x0c), 0);
+    let mut found = [Bdf {
+        bus: 0,
+        device: 0,
+        function: 0,
+    }; 8];
+    let n = pci::find_all(&mut io, Encoding::Standard, &mut found);
+    assert_eq!(n, 2);
+    assert_eq!(&found[..n], &[first, second]);
+    assert!(io.writes.is_empty());
+
+    // Respects output buffer capacity.
+    let mut small = [Bdf {
+        bus: 0,
+        device: 0,
+        function: 0,
+    }; 1];
+    assert_eq!(pci::find_all(&mut io, Encoding::Standard, &mut small), 1);
+    assert_eq!(small[0], first);
+}

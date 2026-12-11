@@ -27,6 +27,7 @@ struct RunOptions {
     gen2: Action,
 }
 
+#[derive(Clone, Copy)]
 struct ComputeImage {
     control: Control,
     payload: &'static [u8; metadata::PAYLOAD_BYTES],
@@ -144,22 +145,27 @@ fn entry_variant(
         #[cfg(feature = "gen2-experiment")]
         gen2: action,
     };
-    // Resolve the target without any writes. No-device QEMU exits here.
-    let mut pci = match Pci::discover() {
-        Ok(pci) => pci,
+    // Resolve all targets without any writes. No-device QEMU exits here.
+    let mut gpus = match Pci::discover_all() {
+        Ok(gpus) => gpus,
         Err(status) => {
             uefi::println!("CMPUNLOCKER: GPU_NOT_FOUND {:?} GPU_WRITES=0", status);
             return status;
         }
     };
-    uefi::println!(
-        "CMPUNLOCKER: TARGET {:04x}:{:02x}:{:02x}.{} {:?}",
-        pci.segment,
-        pci.bdf.bus,
-        pci.bdf.device,
-        pci.bdf.function,
-        pci.encoding
-    );
+    if gpus.len() > 1 {
+        uefi::println!("CMPUNLOCKER: TARGET_COUNT {}", gpus.len());
+    }
+    for pci in &gpus {
+        uefi::println!(
+            "CMPUNLOCKER: TARGET {:04x}:{:02x}:{:02x}.{} {:?}",
+            pci.segment,
+            pci.bdf.bus,
+            pci.bdf.device,
+            pci.bdf.function,
+            pci.encoding
+        );
+    }
     let mut output = match Output::open(name) {
         Ok(output) => output,
         Err(status) => {
@@ -174,7 +180,7 @@ fn entry_variant(
     let mut windows = None;
     let mut gpu_attempted = false;
     let result = run(
-        &mut pci,
+        &mut gpus,
         &mut output,
         &mut windows,
         &mut gpu_attempted,
@@ -225,7 +231,7 @@ fn entry_variant(
     }
     if let Some(image) = windows {
         // Logs and scoped hardware protocols are closed before entering Windows.
-        drop(pci);
+        drop(gpus);
         handoff::start_prepared(image, gpu_attempted)
     } else {
         Status::SUCCESS
@@ -233,7 +239,7 @@ fn entry_variant(
 }
 
 fn run(
-    pci: &mut Pci,
+    gpus: &mut [Pci],
     output: &mut Output,
     windows: &mut Option<Handle>,
     gpu_attempted: &mut bool,
@@ -252,16 +258,20 @@ fn run(
         "CMPUNLOCKER-REBAR: POLICY requested={}\n",
         rebar_requested
     ))?;
-    output.write(format_args!(
-        "TARGET {:04x}:{:02x}:{:02x}.{} route={:?}\n",
-        pci.segment, pci.bdf.bus, pci.bdf.device, pci.bdf.function, pci.encoding
-    ))?;
+    if gpus.len() > 1 {
+        output.write(format_args!("TARGET_COUNT {}\n", gpus.len()))?;
+    }
+    for pci in gpus.iter() {
+        output.write(format_args!(
+            "TARGET {:04x}:{:02x}:{:02x}.{} route={:?}\n",
+            pci.segment, pci.bdf.bus, pci.bdf.device, pci.bdf.function, pci.encoding
+        ))?;
+    }
     output.write(format_args!("PINNED_ASSETS\n"))?;
     for line in assets::MANIFEST.lines() {
         output.write(format_args!("{}\n", line))?;
     }
-    // Allocate trace RAM and prepare the OS before PCI/MMIO mutation.
-    let trace = Trace::new()?;
+    // Prepare the OS handoff before any PCI/MMIO mutation.
     let source = if !options.boot.return_to_bootloader {
         let prepared = handoff::windows_prepared()?;
         *windows = Some(prepared.image);
@@ -274,8 +284,35 @@ fn run(
         options.boot.return_to_bootloader, source
     ))?;
     // Conservatively own the failure tail before a config operation that may
-    // modify the GPU even if its command readback later fails.
+    // modify a GPU even if its command readback later fails.
     *gpu_attempted = true;
+    let total = gpus.len();
+    for (index, pci) in gpus.iter_mut().enumerate() {
+        if total > 1 {
+            output.checkpoint(format_args!(
+                "CMPUNLOCKER: GPU {}/{} {:04x}:{:02x}:{:02x}.{}\n",
+                index + 1,
+                total,
+                pci.segment,
+                pci.bdf.bus,
+                pci.bdf.device,
+                pci.bdf.function
+            ))?;
+        }
+        unlock_one(pci, output, &options, image, rebar_requested)?;
+    }
+    output.checkpoint(format_args!("CMPUNLOCKER: HANDOFF_READY {:?}\n", control))
+}
+
+fn unlock_one(
+    pci: &mut Pci,
+    output: &mut Output,
+    options: &RunOptions,
+    image: ComputeImage,
+    rebar_requested: bool,
+) -> Result<(), Status> {
+    let control = image.control;
+    let trace = Trace::new()?;
     let base = pci.enable_bar()?;
     // SAFETY: enable_bar rechecks CMP40 identity, rejects unsupported BARs,
     // and verifies memory/bus-master enable on the existing assigned window.
@@ -330,6 +367,8 @@ fn run(
     output.checkpoint(format_args!("CMPUNLOCKER: NATIVE_READY {:?}\n", control))?;
     #[cfg(feature = "gen2-experiment")]
     let gen2_watch = crate::gen2::execute(pci, &mut io.mmio, output, options.gen2)?;
+    #[cfg(not(feature = "gen2-experiment"))]
+    let _ = options;
     if rebar_requested {
         rebar::execute(pci, &mut io.mmio, output)?;
     } else {
@@ -341,7 +380,7 @@ fn run(
     if let Some(watch) = gen2_watch {
         crate::gen2::final_check(pci, &mut io.mmio, output, watch)?;
     }
-    output.checkpoint(format_args!("CMPUNLOCKER: HANDOFF_READY {:?}\n", control))
+    Ok(())
 }
 
 fn prepare_and_execute(

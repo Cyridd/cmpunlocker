@@ -107,15 +107,19 @@ pub fn inventory() -> Result<(), Status> {
     );
     // Also exercise the same RootBridgeIo/CF8 discovery route used by FULL/ZERO.
     // Discovery reads config only and never enables BARs or touches GPU MMIO.
-    match cmp40_efi::hardware::Pci::discover() {
-        Ok(target) => uefi::println!(
-            "CMPUNLOCKER-READONLY: TARGET_ROUTE {:04x}:{:02x}:{:02x}.{} {:?} GPU_WRITES=0",
-            target.segment,
-            target.bdf.bus,
-            target.bdf.device,
-            target.bdf.function,
-            target.encoding
-        ),
+    match cmp40_efi::hardware::Pci::discover_all() {
+        Ok(targets) => {
+            for target in targets {
+                uefi::println!(
+                    "CMPUNLOCKER-READONLY: TARGET_ROUTE {:04x}:{:02x}:{:02x}.{} {:?} GPU_WRITES=0",
+                    target.segment,
+                    target.bdf.bus,
+                    target.bdf.device,
+                    target.bdf.function,
+                    target.encoding
+                );
+            }
+        }
         Err(Status::NOT_FOUND) => {
             uefi::println!("CMPUNLOCKER-READONLY: TARGET_ROUTE NOT_FOUND GPU_WRITES=0")
         }
