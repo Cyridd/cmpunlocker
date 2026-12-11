@@ -374,78 +374,87 @@ func rawPcieDump() string {
 		return tr("  (WinRing0 unavailable, skipping raw register read)\n", "  (WinRing0 недоступен, чтение сырых регистров пропущено)\n", "  (WinRing0 不可用, 跳过原始寄存器读取)\n")
 	}
 	defer hxcore.CloseHandle(wh)
-	bdf, ok := hxcore.FindGPUPCI(wh)
-	if !ok {
-		return tr("  (FindGPUPCI did not locate the 40HX, skipping)\n", "  (FindGPUPCI не нашел 40HX, пропуск)\n", "  (FindGPUPCI 未定位 40HX, 跳过)\n")
+	bdfs := hxcore.FindAllGPUPCI(wh)
+	if len(bdfs) == 0 {
+		return tr("  (FindAllGPUPCI did not locate any 40HX, skipping)\n", "  (FindAllGPUPCI не нашел 40HX, пропуск)\n", "  (FindAllGPUPCI 未定位到 40HX, 跳过)\n")
+	}
+	th, tsErr := hxcore.OpenThrottleStop()
+	if tsErr == nil {
+		defer hxcore.CloseHandle(th)
 	}
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("  BDF=0x%05X (bus=%d dev=%d fn=%d)\n", bdf,
-		(bdf>>8)&0xFF, (bdf>>3)&0x1F, bdf&0x7))
-	cap := hxcore.PcieCap(wh, bdf)
-	if cap == 0 {
-		return sb.String() + tr("  (no PCIe Capability)\n", "  (нет PCIe Capability)\n", "  (无 PCIe Capability)\n")
-	}
-	rd := func(off uint32) uint32 {
-		v, e := hxcore.PciRd(wh, bdf, off)
-		if e != nil {
-			return 0xFFFFFFFF
+	for idx, bdf := range bdfs {
+		if len(bdfs) > 1 {
+			fmt.Fprintf(&sb, "  --- GPU %d/%d (%s) ---\n", idx+1, len(bdfs), hxcore.FormatBDF(bdf))
 		}
-		return v
-	}
-	lnkcap, lnkctl, lnksta := rd(cap+0x0C), rd(cap+0x10), rd(cap+0x12)
-	lnkctl2, lnksta2 := rd(cap+0x30), rd(cap+0x32)
-	sb.WriteString(fmt.Sprintf("  LNKCAP =0x%08X  MaxLinkSpeed=%s\n", lnkcap, spdName(lnkcap&0xF)))
-	sb.WriteString(fmt.Sprintf("  LNKCAP2=0x%08X\n", rd(cap+0x2C)))
-	sb.WriteString(fmt.Sprintf("  LNKCTL =0x%08X (ASPM=%d RetrainLink=%d)\n", lnkctl, (lnkctl>>0)&3, (lnkctl>>5)&1))
-	sb.WriteString(fmt.Sprintf(tr("  LNKSTA =0x%08X current=%s width=x%d\n", "  LNKSTA =0x%08X текущая=%s ширина=x%d\n", "  LNKSTA =0x%08X 当前=%s 宽度=x%d\n"), lnksta, spdName(lnksta&0xF), (lnksta>>4)&0x3F))
-	sb.WriteString(fmt.Sprintf(tr("  LNKCTL2=0x%08X target=%s\n", "  LNKCTL2=0x%08X цель=%s\n", "  LNKCTL2=0x%08X 目标=%s\n"), lnkctl2, spdName(lnkctl2&0xF)))
-	sb.WriteString(fmt.Sprintf("  LNKSTA2=0x%08X\n", lnksta2))
-	if port, err := hxcore.FindGPUExclusivePort(wh, bdf); err != nil {
-		fmt.Fprintf(&sb, "  Immediate upstream: unavailable (%v)\n", err)
-	} else {
-		fmt.Fprintf(&sb, "  Immediate upstream: %s ID=%08X\n", port, port.VendorDevice)
-		for _, r := range []struct {
-			offset uint32
-			name   string
-		}{
-			{0x0C, "LNKCAP"}, {0x10, "LNKCTL/STA"}, {0x2C, "LNKCAP2"}, {0x30, "LNKCTL2/STA2"},
-		} {
-			v, err := hxcore.PciRd(wh, port.BDF, port.Capability+r.offset)
-			if err != nil || v == 0xFFFFFFFF {
-				fmt.Fprintf(&sb, "    %s unavailable (%v)\n", r.name, err)
-			} else {
-				fmt.Fprintf(&sb, "    %s=%08X\n", r.name, v)
+		sb.WriteString(fmt.Sprintf("  BDF=0x%05X (bus=%d dev=%d fn=%d)\n", bdf,
+			(bdf>>8)&0xFF, (bdf>>3)&0x1F, bdf&0x7))
+		cap := hxcore.PcieCap(wh, bdf)
+		if cap == 0 {
+			sb.WriteString(tr("  (no PCIe Capability)\n", "  (нет PCIe Capability)\n", "  (无 PCIe Capability)\n"))
+			continue
+		}
+		rd := func(off uint32) uint32 {
+			v, e := hxcore.PciRd(wh, bdf, off)
+			if e != nil {
+				return 0xFFFFFFFF
+			}
+			return v
+		}
+		lnkcap, lnkctl, lnksta := rd(cap+0x0C), rd(cap+0x10), rd(cap+0x12)
+		lnkctl2, lnksta2 := rd(cap+0x30), rd(cap+0x32)
+		sb.WriteString(fmt.Sprintf("  LNKCAP =0x%08X  MaxLinkSpeed=%s\n", lnkcap, spdName(lnkcap&0xF)))
+		sb.WriteString(fmt.Sprintf("  LNKCAP2=0x%08X\n", rd(cap+0x2C)))
+		sb.WriteString(fmt.Sprintf("  LNKCTL =0x%08X (ASPM=%d RetrainLink=%d)\n", lnkctl, (lnkctl>>0)&3, (lnkctl>>5)&1))
+		sb.WriteString(fmt.Sprintf(tr("  LNKSTA =0x%08X current=%s width=x%d\n", "  LNKSTA =0x%08X текущая=%s ширина=x%d\n", "  LNKSTA =0x%08X 当前=%s 宽度=x%d\n"), lnksta, spdName(lnksta&0xF), (lnksta>>4)&0x3F))
+		sb.WriteString(fmt.Sprintf(tr("  LNKCTL2=0x%08X target=%s\n", "  LNKCTL2=0x%08X цель=%s\n", "  LNKCTL2=0x%08X 目标=%s\n"), lnkctl2, spdName(lnkctl2&0xF)))
+		sb.WriteString(fmt.Sprintf("  LNKSTA2=0x%08X\n", lnksta2))
+		if port, err := hxcore.FindGPUExclusivePort(wh, bdf); err != nil {
+			fmt.Fprintf(&sb, "  Immediate upstream: unavailable (%v)\n", err)
+		} else {
+			fmt.Fprintf(&sb, "  Immediate upstream: %s ID=%08X\n", port, port.VendorDevice)
+			for _, r := range []struct {
+				offset uint32
+				name   string
+			}{
+				{0x0C, "LNKCAP"}, {0x10, "LNKCTL/STA"}, {0x2C, "LNKCAP2"}, {0x30, "LNKCTL2/STA2"},
+			} {
+				v, err := hxcore.PciRd(wh, port.BDF, port.Capability+r.offset)
+				if err != nil || v == 0xFFFFFFFF {
+					fmt.Fprintf(&sb, "    %s unavailable (%v)\n", r.name, err)
+				} else {
+					fmt.Fprintf(&sb, "    %s=%08X\n", r.name, v)
+				}
 			}
 		}
-	}
-	// BAR0 BOOT_0 — 确认 BAR0 真指向 40HX MMIO
-	if bar0raw, e := hxcore.PciRd(wh, bdf, 0x10); e == nil {
-		bar0 := uint64(bar0raw & 0xFFFFFFF0)
-		th, e2 := hxcore.OpenThrottleStop()
-		if e2 == nil {
-			defer hxcore.CloseHandle(th)
-			if v, e3 := hxcore.TSRead(th, bar0+0x0); e3 == nil {
-				fam := (v >> 24) & 0xFF
-				tag := tr("unknown", "неизвестно", "未知")
-				if fam == 0x16 {
-					tag = "TU10x (40HX OK)"
+		// BAR0 BOOT_0 — 确认 BAR0 真指向 40HX MMIO
+		if bar0, e := hxcore.GPUBar0(wh, bdf); e == nil {
+			if tsErr == nil {
+				if v, e3 := hxcore.TSRead(th, bar0+0x0); e3 == nil {
+					fam := (v >> 24) & 0xFF
+					tag := tr("unknown", "неизвестно", "未知")
+					if fam == 0x16 {
+						tag = "TU10x (40HX OK)"
+					}
+					sb.WriteString(fmt.Sprintf(tr("  BAR0+0x00 BOOT_0=0x%08X (family=0x%02X %s)\n", "  BAR0+0x00 BOOT_0=0x%08X (семейство=0x%02X %s)\n", "  BAR0+0x00 BOOT_0=0x%08X (家族=0x%02X %s)\n"), v, fam, tag))
+				} else {
+					sb.WriteString(fmt.Sprintf(tr("  BAR0+0x00 BOOT_0 read failed: %v\n", "  BAR0+0x00 BOOT_0 не прочитан: %v\n", "  BAR0+0x00 BOOT_0 读取失败: %v\n"), e3))
 				}
-				sb.WriteString(fmt.Sprintf(tr("  BAR0+0x00 BOOT_0=0x%08X (family=0x%02X %s)\n", "  BAR0+0x00 BOOT_0=0x%08X (семейство=0x%02X %s)\n", "  BAR0+0x00 BOOT_0=0x%08X (家族=0x%02X %s)\n"), v, fam, tag))
+				// XVE Resizable BAR Control (0x88bc0) — 当前 BAR1 大小与 size 编码,
+				// 与 EFI/checker 主判定同一寄存器。size 字段 bits[13:8] = log2(MiB)。
+				if rb, e4 := hxcore.TSRead(th, bar0+hxcore.XveRbarCtlOffset); e4 == nil {
+					enc := (rb >> 8) & 0x3F
+					var szMB uint32
+					if enc < 32 {
+						szMB = uint32(1) << enc
+					}
+					sb.WriteString(fmt.Sprintf(tr("  XVE ReBAR CTL=0x%08X sizeField=%d -> BAR1=%s\n", "  XVE ReBAR CTL=0x%08X поле размера=%d -> BAR1=%s\n", "  XVE ReBAR CTL=0x%08X 大小字段=%d -> BAR1=%s\n"), rb, enc, rebarSizeStr(szMB)))
+				}
 			} else {
-				sb.WriteString(fmt.Sprintf(tr("  BAR0+0x00 BOOT_0 read failed: %v\n", "  BAR0+0x00 BOOT_0 не прочитан: %v\n", "  BAR0+0x00 BOOT_0 读取失败: %v\n"), e3))
-			}
-			// XVE Resizable BAR Control (0x88bc0) — 当前 BAR1 大小与 size 编码,
-			// 与 EFI/checker 主判定同一寄存器。size 字段 bits[13:8] = log2(MiB)。
-			if rb, e4 := hxcore.TSRead(th, bar0+hxcore.XveRbarCtlOffset); e4 == nil {
-				enc := (rb >> 8) & 0x3F
-				var szMB uint32
-				if enc < 32 {
-					szMB = uint32(1) << enc
-				}
-				sb.WriteString(fmt.Sprintf(tr("  XVE ReBAR CTL=0x%08X sizeField=%d -> BAR1=%s\n", "  XVE ReBAR CTL=0x%08X поле размера=%d -> BAR1=%s\n", "  XVE ReBAR CTL=0x%08X 大小字段=%d -> BAR1=%s\n"), rb, enc, rebarSizeStr(szMB)))
+				sb.WriteString(tr("  (ThrottleStop unavailable, skipping BOOT_0)\n", "  (ThrottleStop недоступен, BOOT_0 пропущен)\n", "  (ThrottleStop 不可用, 跳过 BOOT_0)\n"))
 			}
 		} else {
-			sb.WriteString(tr("  (ThrottleStop unavailable, skipping BOOT_0)\n", "  (ThrottleStop недоступен, BOOT_0 пропущен)\n", "  (ThrottleStop 不可用, 跳过 BOOT_0)\n"))
+			fmt.Fprintf(&sb, "  BAR0 unavailable (%v)\n", e)
 		}
 	}
 	return sb.String()
@@ -564,6 +573,23 @@ func check() {
 		}
 	}
 	w("  ReBAR    : %s\n", rebar)
+	if len(st.GPUs) > 1 {
+		w("  GPUs (%d):\n", len(st.GPUs))
+		for _, g := range st.GPUs {
+			gComp := tr("unreadable", "нечитаемо", "不可读")
+			if g.SS0OK {
+				gComp = fmt.Sprintf("SS0=0x%08X(%s)", g.SS0, map[bool]string{true: "OK", false: "locked"}[g.Unlocked])
+			}
+			gLink := fmt.Sprintf("Gen%d", g.Speed)
+			if g.Width >= 1 {
+				gLink += fmt.Sprintf(" x%d", g.Width)
+			}
+			if g.TLS >= 1 {
+				gLink += fmt.Sprintf(" (TLS=Gen%d)", g.TLS)
+			}
+			w("    %s : %s | %s\n", hxcore.FormatBDF(g.BDF), gLink, gComp)
+		}
+	}
 	w("%s\n", bar)
 
 	// --- B. 基础状态 ---

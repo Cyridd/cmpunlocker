@@ -133,41 +133,41 @@ func gen2WritePL0V2(th syscall.Handle, bar0Phys uint64) bool {
 
 // gen2PnpFallbackV2 — реконструкция main.gen2PnpFallbackRetry из 3.2.0 по
 // последовательности вызовов (LinkSpeed -> PnpRecover -> waitForNvDriver ->
-// ReopenDrivers -> FindGPUPCI -> BAR0 -> PL0 -> SetTLS x2 -> retrain-цикл ->
+// ReopenDrivers -> RediscoverGPU -> BAR0 -> PL0 -> SetTLS x2 -> retrain-цикл ->
 // RestoreGPULnkctl -> RestartNVDisplay). Тело — НЕ побайтовая копия, а сборка из
 // существующих функций. Возвращает итоговую скорость.
-func gen2PnpFallbackV2(th, wh *syscall.Handle, gpuBDF *uint32) uint32 {
-	fmt.Println("[Gen2] Stage1 failed -> PnP fallback: disable/enable 40HX, reload nvlddmkm, redo PL0+TLS+retrain")
-	if !gen2PnpRecover40HX() {
-		fmt.Println("[Gen2][!] PnP recovery failed")
+func gen2PnpFallbackV2(th, wh *syscall.Handle, gpuBDF *uint32, instanceID string) uint32 {
+	fmt.Printf("[Gen2] [%s] Stage1 failed -> PnP fallback: disable/enable 40HX, reload nvlddmkm, redo PL0+TLS+retrain\n", hxcore.FormatBDF(*gpuBDF))
+	if !gen2PnpRecover40HX(*gpuBDF, instanceID) {
+		fmt.Printf("[Gen2][!] [%s] PnP recovery failed\n", hxcore.FormatBDF(*gpuBDF))
 		return 0
 	}
 	if !waitForNvDriver(60 * time.Second) {
 		return 0
 	}
 	if !gen2ReopenDrivers(th, wh) {
-		fmt.Println("[Gen2][!] driver reopen failed; aborting fallback")
+		fmt.Printf("[Gen2][!] [%s] driver reopen failed; aborting fallback\n", hxcore.FormatBDF(*gpuBDF))
 		return 0
 	}
-	if b, ok := hxcore.FindGPUPCI(*wh); ok {
+	if b, ok := gen2RediscoverGPU(*wh, *gpuBDF, instanceID); ok {
 		*gpuBDF = b
 	} else {
-		fmt.Println("[Gen2] CMP40HX not rediscovered after PnP; no further writes")
+		fmt.Printf("[Gen2] [%s] CMP40HX not rediscovered after PnP; no further writes\n", hxcore.FormatBDF(*gpuBDF))
 		return 0
 	}
 	bar0, err := hxcore.GPUBar0(*wh, *gpuBDF)
 	if err != nil || !gen2WritePL0V2(*th, bar0) {
-		fmt.Println("[Gen2][!] BAR0 invalid after PnP reload; no MMIO writes")
+		fmt.Printf("[Gen2][!] [%s] BAR0 invalid after PnP reload; no MMIO writes\n", hxcore.FormatBDF(*gpuBDF))
 		return 0
 	}
 	port, err := hxcore.FindGPUExclusivePort(*wh, *gpuBDF)
 	if err != nil {
-		fmt.Println("[Gen2] Upstream discovery after PnP failed:", err)
+		fmt.Printf("[Gen2] [%s] Upstream discovery after PnP failed: %v\n", hxcore.FormatBDF(*gpuBDF), err)
 		return 0
 	}
 	_, err = gen2TrainUpstream(*wh, *gpuBDF, port)
 	if err != nil {
-		fmt.Println("[Gen2] Retrain after PnP stopped:", err)
+		fmt.Printf("[Gen2] [%s] Retrain after PnP stopped: %v\n", hxcore.FormatBDF(*gpuBDF), err)
 		return 0
 	}
 
@@ -208,13 +208,23 @@ func gen2DryRunMain() {
 	}
 	defer func() { hxcore.CloseHandle(th); hxcore.CloseHandle(wh) }()
 
-	bdf, ok := hxcore.FindGPUPCI(wh)
-	if !ok {
+	bdfs := hxcore.FindAllGPUPCI(wh)
+	if len(bdfs) == 0 {
 		fmt.Println("[dry] 40HX not found")
 		return
 	}
+	fmt.Printf("[dry] found %d CMP 40HX GPU(s)\n", len(bdfs))
+	for i, bdf := range bdfs {
+		fmt.Printf("[dry] === GPU %d/%d (%s) ===\n", i+1, len(bdfs), hxcore.FormatBDF(bdf))
+		gen2DryRunOne(th, wh, bdf)
+	}
+	fmt.Println("[dry] done. No PCI/MMIO writes were issued.")
+}
+
+func gen2DryRunOne(th, wh syscall.Handle, bdf uint32) {
 	raw, _ := hxcore.PciRd(wh, bdf, 0x10)
-	fmt.Printf("[dry] GPU bdf=0x%04X BAR0 raw=0x%08X (low nibble 0x%X; 0x4/0xC would mean 64-bit BAR)\n", bdf, raw, raw&0xF)
+	fmt.Printf("[dry] GPU %s (bdf=0x%04X) BAR0 raw=0x%08X (low nibble 0x%X; 0x4/0xC would mean 64-bit BAR)\n",
+		hxcore.FormatBDF(bdf), bdf, raw, raw&0xF)
 	bar0 := uint64(raw & 0xFFFFFFF0)
 	if !gen2BAR0Ok(th, bar0) {
 		return
@@ -272,5 +282,4 @@ func gen2DryRunMain() {
 			fmt.Printf("[dry] upstream %s=0x%08X\n", r.name, v)
 		}
 	}
-	fmt.Println("[dry] done. No PCI/MMIO writes were issued.")
 }

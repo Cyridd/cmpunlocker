@@ -3,6 +3,7 @@ package hxcore
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -120,4 +121,102 @@ func presentPCIDevices(gpuBus uint32) ([]pciDevice, error) {
 		return nil, fmt.Errorf("present PCI inventory is empty")
 	}
 	return result, nil
+}
+
+func presentPCIBDFs() ([]uint32, error) {
+	devices, err := presentPCIDevices(0)
+	if err != nil {
+		return nil, err
+	}
+	bdfs := make([]uint32, 0, len(devices))
+	for _, dev := range devices {
+		bdfs = append(bdfs, dev.bdf)
+	}
+	return bdfs, nil
+}
+
+// FindGPUInstanceID returns the Windows PnP InstanceId for the present CMP 40HX
+// at targetBDF so PnP recovery targets that exact card in multi-GPU systems.
+func FindGPUInstanceID(targetBDF uint32) (string, error) {
+	set, err := windows.SetupDiGetClassDevsEx(nil, "PCI", 0, windows.DIGCF_PRESENT|windows.DIGCF_ALLCLASSES, 0, "")
+	if err != nil {
+		return "", err
+	}
+	defer windows.SetupDiDestroyDeviceInfoList(set)
+	for i := 0; ; i++ {
+		info, err := windows.SetupDiEnumDeviceInfo(set, i)
+		if errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		busValue, err := windows.SetupDiGetDeviceRegistryProperty(set, info, windows.SPDRP_BUSNUMBER)
+		if err != nil {
+			continue
+		}
+		addressValue, err := windows.SetupDiGetDeviceRegistryProperty(set, info, windows.SPDRP_ADDRESS)
+		if err != nil {
+			continue
+		}
+		bus, okBus := busValue.(uint32)
+		address, okAddress := addressValue.(uint32)
+		if !okBus || !okAddress || bus > 255 || address>>16 > 31 || address&0xFFFF > 7 {
+			continue
+		}
+		bdf := bus<<8 | (address>>16)<<3 | address&7
+		if bdf != targetBDF {
+			continue
+		}
+		id, err := windows.SetupDiGetDeviceInstanceId(set, info)
+		if err != nil {
+			return "", err
+		}
+		if !strings.Contains(strings.ToUpper(id), GpuVenDev) {
+			return "", fmt.Errorf("PCI device at %02x:%02x.%x is not CMP 40HX (%s)", (targetBDF>>8)&0xFF, (targetBDF>>3)&0x1F, targetBDF&7, id)
+		}
+		return id, nil
+	}
+	return "", fmt.Errorf("present CMP 40HX PnP instance not found at %02x:%02x.%x", (targetBDF>>8)&0xFF, (targetBDF>>3)&0x1F, targetBDF&7)
+}
+
+// FindGPUBDFByInstanceID looks up the current PCI BDF for a known CMP 40HX PnP
+// InstanceId (e.g. after a PnP disable/enable cycle).
+func FindGPUBDFByInstanceID(instanceID string) (uint32, bool) {
+	if instanceID == "" {
+		return 0, false
+	}
+	set, err := windows.SetupDiGetClassDevsEx(nil, "PCI", 0, windows.DIGCF_PRESENT|windows.DIGCF_ALLCLASSES, 0, "")
+	if err != nil {
+		return 0, false
+	}
+	defer windows.SetupDiDestroyDeviceInfoList(set)
+	for i := 0; ; i++ {
+		info, err := windows.SetupDiEnumDeviceInfo(set, i)
+		if errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
+			break
+		}
+		if err != nil {
+			return 0, false
+		}
+		id, err := windows.SetupDiGetDeviceInstanceId(set, info)
+		if err != nil || !strings.EqualFold(id, instanceID) {
+			continue
+		}
+		busValue, err := windows.SetupDiGetDeviceRegistryProperty(set, info, windows.SPDRP_BUSNUMBER)
+		if err != nil {
+			return 0, false
+		}
+		addressValue, err := windows.SetupDiGetDeviceRegistryProperty(set, info, windows.SPDRP_ADDRESS)
+		if err != nil {
+			return 0, false
+		}
+		bus, okBus := busValue.(uint32)
+		address, okAddress := addressValue.(uint32)
+		if !okBus || !okAddress || bus > 255 || address>>16 > 31 || address&0xFFFF > 7 {
+			return 0, false
+		}
+		return bus<<8 | (address>>16)<<3 | address&7, true
+	}
+	return 0, false
 }

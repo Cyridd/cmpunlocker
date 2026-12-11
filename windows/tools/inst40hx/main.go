@@ -1302,11 +1302,10 @@ func gen2Main() {
 	// 定位 40HX (VEN_10DE&DEV_1F0B), 不硬编码 BDF
 	// v2.6.0: 慢速 GPU 初始化(开机 40HX 未就绪)会偶发定位失败 → 重试最多 3 次,
 	// 避免"假失败"导致本次开机不解锁(30s 后的 SYSTEM 任务会再确认一次)。
-	var gpuBDF uint32
-	gpuFound := false
+	var gpuBDFs []uint32
 	for attempt := 1; attempt <= 3; attempt++ {
-		gpuBDF, gpuFound = hxcore.FindGPUPCI(wh)
-		if gpuFound {
+		gpuBDFs = hxcore.FindAllGPUPCI(wh)
+		if len(gpuBDFs) > 0 {
 			break
 		}
 		if attempt < 3 {
@@ -1314,144 +1313,327 @@ func gen2Main() {
 			time.Sleep(2 * time.Second)
 		}
 	}
-	if !gpuFound {
+	if len(gpuBDFs) == 0 {
 		fmt.Println(tr("[Gen2] Could not locate 40HX (VEN_10DE&DEV_1F0B). Please send the logs.", "[Gen2] Не удалось найти 40HX (VEN_10DE&DEV_1F0B). Пришлите журналы.", "[Gen2] 未能定位 40HX (VEN_10DE&DEV_1F0B)。请发日志。"))
 		gen2StatusFail(tr("Could not locate 40HX on the PCI bus (VEN_10DE&DEV_1F0B)", "Не удалось найти 40HX на шине PCI (VEN_10DE&DEV_1F0B)", "未能在 PCI 总线上定位 40HX (VEN_10DE&DEV_1F0B)"))
 		gen2Notify(tr("Could not find 40HX on the PCI bus.\nMake sure the card is seated properly and the driver is installed.", "Не удалось найти 40HX на шине PCI.\nУбедитесь, что карта установлена правильно и драйвер установлен.", "未能在 PCI 总线上找到 40HX。\n请确认显卡已插好且驱动已装。"))
 		return
 	}
+	if len(gpuBDFs) > 1 {
+		fmt.Printf("[Gen2] Found %d CMP 40HX GPUs\n", len(gpuBDFs))
+	}
+
+	results := make([]gen2GPUResult, 0, len(gpuBDFs))
+	for i, gpuBDF := range gpuBDFs {
+		if len(gpuBDFs) > 1 {
+			fmt.Printf("[Gen2] === GPU %d/%d (%s) ===\n", i+1, len(gpuBDFs), hxcore.FormatBDF(gpuBDF))
+		}
+		if th == 0 || wh == 0 {
+			results = append(results, gen2GPUResult{
+				BDF:    gpuBDF,
+				Reason: "drivers unavailable after an earlier recovery failure",
+			})
+			continue
+		}
+		results = append(results, gen2UnlockOne(&th, &wh, gpuBDF))
+	}
+
+	allUnlocked, allAlreadyGen2 := summarizeGen2Results(results)
+	if allUnlocked {
+		deleteGen2Retry()
+		if !allAlreadyGen2 {
+			fmt.Println("[Gen2] *** GEN2 ACHIEVED ***")
+		}
+	} else if hxcore.DriverStrategy() != hxcore.DriverStrategyResident {
+		scheduleGen2Retry(retryDepth())
+	}
+
+	st := formatGen2Status(results, isAdmin())
+	if wErr := hxcore.WriteGen2Status(st); wErr != nil {
+		fmt.Printf(tr("[Gen2] Failed to write the status file (does not affect the unlock): %v\n", "[Gen2] Не удалось записать файл состояния (не влияет на разблокировку): %v\n", "[Gen2] 状态文件写入失败(不影响解锁): %v\n"), wErr)
+	}
+	if !hasArg("-silent") && !hasArg("-y") {
+		txt, icon := formatGen2Popup(results)
+		msgbox("40HX Gen2", txt, icon)
+	}
+}
+
+type gen2GPUResult struct {
+	BDF         uint32
+	Port        hxcore.PCIePort
+	HasPort     bool
+	Cur         uint32
+	TLS         uint32
+	Unlocked    bool
+	AlreadyGen2 bool
+	UsedHard    bool
+	Reason      string
+}
+
+func summarizeGen2Results(results []gen2GPUResult) (allUnlocked, allAlreadyGen2 bool) {
+	if len(results) == 0 {
+		return false, false
+	}
+	allUnlocked = true
+	allAlreadyGen2 = true
+	for _, r := range results {
+		if !r.Unlocked {
+			allUnlocked = false
+		}
+		if !r.AlreadyGen2 {
+			allAlreadyGen2 = false
+		}
+	}
+	return allUnlocked, allAlreadyGen2
+}
+
+func formatGen2Status(results []gen2GPUResult, admin bool) string {
+	ident := map[bool]string{true: "administrator/SYSTEM", false: "normal user (restricted)"}[admin]
+	allUnlocked, allAlreadyGen2 := summarizeGen2Results(results)
+	if len(results) == 1 {
+		r := results[0]
+		if r.AlreadyGen2 {
+			return fmt.Sprintf(tr("✅ Gen2 no action needed: the link is already Gen%d\nRunning as: %s\n40HX location: %s\n", "✅ Gen2 действий не требуется: канал уже Gen%d\nЗапуск от: %s\n40HX расположение: %s\n", "✅ Gen2 无需操作: 当前链路已是 Gen%d\n运行身份: %s\n40HX 位置: %s\n"),
+				r.Cur, ident, hxcore.FormatBDF(r.BDF))
+		}
+		if r.UsedHard {
+			return fmt.Sprintf(tr("Verdict (Link Disable fallback): %s\n40HX location: %s\nLink: current Gen%d\nDrivers: ThrottleStop=✓ WinRing0=✓ (BYOVD, finalized per policy)\n", "Заключение (откат Link Disable): %s\n40HX расположение: %s\nКанал: текущий Gen%d\nДрайверы: ThrottleStop=✓ WinRing0=✓ (BYOVD, завершено по политике)\n", "结论(Link Disable 回退): %s\n40HX 位置: %s\n链路: 当前 Gen%d\n驱动: ThrottleStop=✓ WinRing0=✓ (BYOVD, 按策略收尾)\n"),
+				map[bool]string{true: tr("✅ Gen2 succeeded", "✅ Gen2 успешно", "✅ Gen2 成功"), false: tr("❌ Gen2 failed (see the log / report to the community)", "❌ Gen2 не удалось (см. журнал / сообщите сообществу)", "❌ Gen2 失败(见日志/发社区)")}[r.Unlocked],
+				hxcore.FormatBDF(r.BDF), r.Cur)
+		}
+		verdict := r.Reason
+		if verdict == "" {
+			verdict = gen2VerdictLine(r.Cur, r.TLS)
+		}
+		portStr := "unavailable"
+		if r.HasPort {
+			portStr = r.Port.String()
+		}
+		return fmt.Sprintf("Verdict: %s\nRunning as: %s\n40HX location: %s\nImmediate upstream: %s\nLink: current Gen%d / target TLS=Gen%d\nDrivers: ThrottleStop and WinRing0 available during this run\n",
+			verdict, ident, hxcore.FormatBDF(r.BDF), portStr, r.Cur, r.TLS)
+	}
+
+	okCount := 0
+	for _, r := range results {
+		if r.Unlocked {
+			okCount++
+		}
+	}
+	var sb strings.Builder
+	switch {
+	case allAlreadyGen2:
+		fmt.Fprintf(&sb, "Verdict: Gen2 no action needed: all %d CMP 40HX GPUs are already at Gen2+\n", len(results))
+	case allUnlocked:
+		fmt.Fprintf(&sb, "Verdict: Gen2 reached on all %d CMP 40HX GPUs\n", len(results))
+	default:
+		fmt.Fprintf(&sb, "Verdict: Gen2 reached on %d/%d CMP 40HX GPUs\n", okCount, len(results))
+	}
+	fmt.Fprintf(&sb, "Running as: %s\n", ident)
+	for _, r := range results {
+		portStr := "unavailable"
+		if r.HasPort {
+			portStr = r.Port.String()
+		}
+		state := gen2VerdictLine(r.Cur, r.TLS)
+		if r.AlreadyGen2 {
+			state = fmt.Sprintf("already Gen%d", r.Cur)
+		} else if r.Reason != "" {
+			state = r.Reason
+		}
+		fmt.Fprintf(&sb, "GPU %s: current Gen%d / target TLS=Gen%d (upstream: %s) — %s\n",
+			hxcore.FormatBDF(r.BDF), r.Cur, r.TLS, portStr, state)
+	}
+	sb.WriteString("Drivers: ThrottleStop and WinRing0 available during this run\n")
+	return sb.String()
+}
+
+func formatGen2Popup(results []gen2GPUResult) (string, uint) {
+	allUnlocked, allAlreadyGen2 := summarizeGen2Results(results)
+	if len(results) == 1 {
+		r := results[0]
+		if r.AlreadyGen2 {
+			return tr("PCIe is already Gen", "PCIe уже Gen", "PCIe 已是 Gen") + fmt.Sprint(r.Cur) + tr(", no action needed.", ", действий не требуется.", ", 无需操作。"), mbIconInfo
+		}
+		if r.UsedHard {
+			icon := uint(mbIconInfo)
+			txt := fmt.Sprintf(tr("Gen2 fallback: current Gen%d\n", "Откат Gen2: текущий Gen%d\n", "Gen2 回退: 当前 Gen%d\n"), r.Cur)
+			if r.Unlocked {
+				txt += tr("=== GEN2 UNLOCK SUCCEEDED ===", "=== РАЗБЛОКИРОВКА GEN2 УСПЕШНА ===", "=== GEN2 解锁成功 ===")
+			} else {
+				txt += tr("Still at Gen1; the fallback did not succeed (see the log for details).", "По-прежнему Gen1; откат не удался (подробности в журнале).", "仍在 Gen1, 回退未成(详见日志)。")
+				icon = mbIconError
+			}
+			return txt, icon
+		}
+		icon := uint(mbIconInfo)
+		txt := fmt.Sprintf(tr("PCIe link: current Gen%d (target TLS=Gen%d)\n", "Канал PCIe: текущий Gen%d (цель TLS=Gen%d)\n", "PCIe 链路: 当前 Gen%d (目标 TLS=Gen%d)\n"), r.Cur, r.TLS)
+		if r.Unlocked {
+			txt += "Gen2 link reached."
+		} else {
+			if r.Reason != "" {
+				txt += r.Reason
+			} else {
+				txt += "Gen2 was not confirmed. A Gen2 target does not prove successful retraining; see the installer log."
+			}
+			icon = mbIconError
+		}
+		return txt, icon
+	}
+
+	var sb strings.Builder
+	for _, r := range results {
+		status := "Gen2 OK"
+		if r.AlreadyGen2 {
+			status = "already Gen2+"
+		} else if !r.Unlocked {
+			if r.Reason != "" {
+				status = r.Reason
+			} else {
+				status = "not confirmed"
+			}
+		}
+		fmt.Fprintf(&sb, "%s: Gen%d (TLS=Gen%d) — %s\n", hxcore.FormatBDF(r.BDF), r.Cur, r.TLS, status)
+	}
+	if allAlreadyGen2 {
+		sb.WriteString("All CMP 40HX GPUs are already at Gen2+.")
+		return sb.String(), mbIconInfo
+	}
+	if allUnlocked {
+		sb.WriteString("Gen2 link reached on all CMP 40HX GPUs.")
+		return sb.String(), mbIconInfo
+	}
+	sb.WriteString("Gen2 was not confirmed on every CMP 40HX GPU; see the installer log.")
+	return sb.String(), mbIconError
+}
+
+func gen2VerdictLine(cur, tls uint32) string {
+	switch hxcore.Gen2Status(cur, tls) {
+	case "gen2_reached":
+		return fmt.Sprintf("Gen2 reached: current link Gen%d", cur)
+	case "gen2_target_set":
+		return fmt.Sprintf("Gen2 not confirmed: current Gen%d, target Gen%d; target set, but no Gen2 link was observed at completion", cur, tls)
+	case "unknown":
+		return "Gen2 not confirmed: current link speed is unavailable"
+	default:
+		return fmt.Sprintf("Gen2 not confirmed: current Gen%d, target Gen%d", cur, tls)
+	}
+}
+
+func gen2UnlockOne(th, wh *syscall.Handle, gpuBDF uint32) gen2GPUResult {
+	res := gen2GPUResult{BDF: gpuBDF}
 	gpuBus := (gpuBDF >> 8) & 0xFF
 	fmt.Printf(tr("[Gen2] 40HX is at %02x:%02x.%x\n", "[Gen2] 40HX находится на %02x:%02x.%x\n", "[Gen2] 40HX 位于 %02x:%02x.%x\n"), gpuBus, (gpuBDF>>3)&0x1F, gpuBDF&7)
-	cur := hxcore.LinkSpeed(wh, gpuBDF)
+	instanceID, instErr := hxcore.FindGPUInstanceID(gpuBDF)
+	if instErr == nil && instanceID != "" {
+		fmt.Printf("[Gen2] [%s] PnP instance: %s\n", hxcore.FormatBDF(gpuBDF), instanceID)
+	}
+	cur := hxcore.LinkSpeed(*wh, gpuBDF)
+	res.Cur = cur
+	res.TLS = hxcore.TargetLinkSpeed(*wh, gpuBDF)
 	fmt.Printf(tr("[Gen2] Current link: Gen%d\n", "[Gen2] Текущий канал: Gen%d\n", "[Gen2] 当前链路: Gen%d\n"), cur)
 	// v2.6.0: 记录原始 PCIe 寄存器(LNKCAP/LNKCTL/LNKCTL2) — 社区反馈 -hard 调试用
-	if cap := hxcore.PcieCap(wh, gpuBDF); cap != 0 {
+	if cap := hxcore.PcieCap(*wh, gpuBDF); cap != 0 {
 		rd := func(off uint32) uint32 {
-			v, _ := hxcore.PciRd(wh, gpuBDF, off)
+			v, _ := hxcore.PciRd(*wh, gpuBDF, off)
 			return v
 		}
 		fmt.Printf(tr("[Gen2] LNKCAP=0x%08X LNKCTL=0x%08X LNKCTL2=0x%08X (target Gen%d)\n", "[Gen2] LNKCAP=0x%08X LNKCTL=0x%08X LNKCTL2=0x%08X (цель Gen%d)\n", "[Gen2] LNKCAP=0x%08X LNKCTL=0x%08X LNKCTL2=0x%08X (目标Gen%d)\n"),
 			rd(cap+0x0C), rd(cap+0x10), rd(cap+0x30), rd(cap+0x30)&0xF)
 	}
 	if cur >= 2 {
-		fmt.Println(tr("[Gen2] Already Gen2; no action needed.", "[Gen2] Уже Gen2; действий не требуется.", "[Gen2] 已是 Gen2, 无需操作。"))
-		hxcore.WriteGen2Status(fmt.Sprintf(tr("✅ Gen2 no action needed: the link is already Gen%d\nRunning as: %s\n40HX location: %02x:%02x.%x\n", "✅ Gen2 действий не требуется: канал уже Gen%d\nЗапуск от: %s\n40HX расположение: %02x:%02x.%x\n", "✅ Gen2 无需操作: 当前链路已是 Gen%d\n运行身份: %s\n40HX 位置: %02x:%02x.%x\n"),
-			cur, map[bool]string{true: tr("administrator/SYSTEM", "администратор/SYSTEM", "管理员/SYSTEM"), false: tr("normal user (restricted)", "обычный пользователь (ограничено)", "普通用户(受限)")}[isAdmin()],
-			gpuBus, (gpuBDF>>3)&0x1F, gpuBDF&7))
-		gen2Notify(tr("PCIe is already Gen", "PCIe уже Gen", "PCIe 已是 Gen") + fmt.Sprint(cur) + tr(", no action needed.", ", действий не требуется.", ", 无需操作。"))
-		return
+		fmt.Printf("[Gen2] [%s] Already Gen%d; no action needed.\n", hxcore.FormatBDF(gpuBDF), cur)
+		if port, err := hxcore.FindGPUExclusivePort(*wh, gpuBDF); err == nil {
+			res.Port, res.HasPort = port, true
+		}
+		res.Unlocked = true
+		res.AlreadyGen2 = true
+		return res
 	}
 
 	// 1. PL0 writes (BAR0) — 经 ThrottleStop 物理内存写
 	fmt.Println(tr("[Gen2] Writing XVE/link registers (ThrottleStop)...", "[Gen2] Запись регистров XVE/канала (ThrottleStop)...", "[Gen2] 写 XVE/链路寄存器 (ThrottleStop)..."))
-	bar0Phys, barErr := hxcore.GPUBar0(wh, gpuBDF)
+	bar0Phys, barErr := hxcore.GPUBar0(*wh, gpuBDF)
 	if barErr != nil {
-		fmt.Println("[Gen2] no verified BAR0; aborting:", barErr)
-		gen2StatusFail(barErr.Error())
-		return
+		fmt.Printf("[Gen2] [%s] no verified BAR0; aborting: %v\n", hxcore.FormatBDF(gpuBDF), barErr)
+		res.Reason = barErr.Error()
+		return res
 	}
-	fmt.Printf("[Gen2] BAR0 = 0x%08X\n", bar0Phys)
+	fmt.Printf("[Gen2] [%s] BAR0 = 0x%08X\n", hxcore.FormatBDF(gpuBDF), bar0Phys)
 	// v3.2.0 parity: the PL0 table lives in gen2_pl0_v2.go. gen2WritePL0V2 validates BAR0
 	// (plausible address + NV_PMC BOOT_0 family 0x16xxxxxx) on every call and writes nothing
 	// if the check fails -> abort here, same as the previous BOOT_0 failure path.
-	if !gen2WritePL0V2(th, bar0Phys) {
+	if !gen2WritePL0V2(*th, bar0Phys) {
 		fmt.Println(tr("[Gen2][!] BAR0 validity check failed (see the BOOT_0 line above); aborting PL0 writes", "[Gen2][!] Проверка корректности BAR0 не пройдена (см. строку BOOT_0 выше); прерывание записи PL0", "[Gen2][!] BAR0 合法性校验失败(见上方 BOOT_0 行), 中止 PL0 写入"))
-		gen2StatusFail(tr("BAR0 validation failed (BOOT_0 mismatch); safely aborting PL0 writes; please send the logs", "Проверка BAR0 не пройдена (BOOT_0 не совпал); безопасное прерывание записи PL0; пришлите журналы", "BAR0 校验失败(BOOT_0 不符), 安全中止 PL0 写入; 请发日志"))
-		if !hasArg("-silent") {
-			gen2Notify(tr("BAR0 validation failed; Gen2 safely aborted.\nPlease send the logs.", "Проверка BAR0 не пройдена; Gen2 безопасно прервано.\nПришлите журналы.", "BAR0 校验失败, Gen2 安全中止。\n请发日志。"))
-		}
-		return
+		res.Reason = tr("BAR0 validation failed (BOOT_0 mismatch); safely aborting PL0 writes; please send the logs", "Проверка BAR0 не пройдена (BOOT_0 не совпал); безопасное прерывание записи PL0; пришлите журналы", "BAR0 校验失败(BOOT_0 不符), 安全中止 PL0 写入; 请发日志")
+		return res
 	}
 
-	port, portErr := hxcore.FindGPUExclusivePort(wh, gpuBDF)
+	port, portErr := hxcore.FindGPUExclusivePort(*wh, gpuBDF)
 	if portErr != nil {
-		gen2StatusFail("Gen2 not confirmed; upstream port unavailable: " + portErr.Error())
-		fmt.Println("[Gen2] Upstream port unavailable:", portErr)
-		return
+		res.Reason = "Gen2 not confirmed; upstream port unavailable: " + portErr.Error()
+		fmt.Printf("[Gen2] [%s] Upstream port unavailable: %v\n", hxcore.FormatBDF(gpuBDF), portErr)
+		return res
 	}
-	fmt.Printf("[Gen2] Immediate upstream: %s; ID=%08x\n", port, port.VendorDevice)
-	cur, trainErr := gen2TrainUpstream(wh, gpuBDF, port)
+	res.Port, res.HasPort = port, true
+	fmt.Printf("[Gen2] [%s] Immediate upstream: %s; ID=%08x\n", hxcore.FormatBDF(gpuBDF), port, port.VendorDevice)
+	cur, trainErr := gen2TrainUpstream(*wh, gpuBDF, port)
 	if trainErr != nil {
-		gen2StatusFail("Gen2 not confirmed: " + trainErr.Error())
-		fmt.Println("[Gen2] Retrain stopped:", trainErr)
-		return
+		res.Cur = hxcore.LinkSpeed(*wh, gpuBDF)
+		res.TLS = hxcore.TargetLinkSpeed(*wh, gpuBDF)
+		res.Reason = "Gen2 not confirmed: " + trainErr.Error()
+		fmt.Printf("[Gen2] [%s] Retrain stopped: %v\n", hxcore.FormatBDF(gpuBDF), trainErr)
+		return res
 	}
 
 	// v3.2.0 parity: Stage1 failed -> PnP fallback (disable/enable 40HX, reload nvlddmkm,
 	// redo PL0+TLS+retrain) BEFORE Stage2. Disable with: Gen2PnpFallback=0 (default 1).
 	if cur < 2 && hxcore.ConfigInt("Gen2PnpFallback", 1) != 0 {
-		cur = gen2PnpFallbackV2(&th, &wh, &gpuBDF)
+		cur = gen2PnpFallbackV2(th, wh, &gpuBDF, instanceID)
+		res.BDF = gpuBDF
 		if cur == 0 {
-			gen2StatusFail(tr("GPU unavailable after PnP recovery; further Gen2 writes skipped. See the installer log.", "GPU недоступна после восстановления PnP; дальнейшие записи Gen2 пропущены. См. журнал установщика.", "PnP 恢复后 GPU 不可用；已跳过后续 Gen2 写入。请查看安装器日志。"))
-			return
+			res.Cur = 0
+			res.Reason = tr("GPU unavailable after PnP recovery; further Gen2 writes skipped. See the installer log.", "GPU недоступна после восстановления PnP; дальнейшие записи Gen2 пропущены. См. журнал установщика.", "PnP 恢复后 GPU 不可用；已跳过后续 Gen2 写入。请查看安装器日志。")
+			return res
 		}
 	}
 
 	// PnP may have changed the BDF or the immediate port.
-	port, portErr = hxcore.FindGPUExclusivePort(wh, gpuBDF)
+	port, portErr = hxcore.FindGPUExclusivePort(*wh, gpuBDF)
 	if portErr != nil {
-		gen2StatusFail("Upstream port unavailable after retrain/recovery: " + portErr.Error())
-		return
+		res.Cur = cur
+		res.Reason = "Upstream port unavailable after retrain/recovery: " + portErr.Error()
+		return res
 	}
-	tls := hxcore.TargetLinkSpeed(wh, gpuBDF)
+	res.Port, res.HasPort = port, true
+	tls := hxcore.TargetLinkSpeed(*wh, gpuBDF)
+	res.Cur = cur
+	res.TLS = tls
 
 	// Link Disable keeps its separate, direct-root restriction. Finding a
 	// chipset downstream port for ordinary retraining does not permit LD.
 	if cur < 2 && (hasArg("-hard") || gen2AutoHardEnabled()) {
-		root := hxcore.FindGPUExclusiveRoot(wh, gpuBDF)
+		root := hxcore.FindGPUExclusiveRoot(*wh, gpuBDF)
 		if root == 0xFFFFFFFF {
-			gen2StatusFail("Gen2 not reached; Link Disable is unavailable on this topology. Keep the installer log and the read-only upstream diagnostics.")
-			fmt.Println("[Gen2] Link Disable requires an exclusive direct bus-0 root port; skipped.")
-			return
+			res.Reason = "Gen2 not reached; Link Disable is unavailable on this topology. Keep the installer log and the read-only upstream diagnostics."
+			fmt.Printf("[Gen2] [%s] Link Disable requires an exclusive direct bus-0 root port; skipped.\n", hxcore.FormatBDF(gpuBDF))
+			return res
 		}
 		if hasArg("-hard") {
 			fmt.Println(tr("[Gen2] retrain did not succeed → -hard explicitly triggers the Link Disable fallback", "[Gen2] переобучение не удалось → -hard явно запускает откат Link Disable", "[Gen2] retrain 未成 → -hard 显式触发 Link Disable 回退"))
 		} else {
 			fmt.Println(tr("[Gen2] retrain did not succeed → automatically running the Link Disable fallback (Gen2AutoHard=1 is set; see README to disable)", "[Gen2] переобучение не удалось → автоматический откат Link Disable (Gen2AutoHard=1 задан; отключение см. в README)", "[Gen2] retrain 未成 → 自动执行 Link Disable 回退 (已设置 Gen2AutoHard=1; 关闭方法见 README)"))
 		}
-		gen2HardFallback(&th, &wh, gpuBDF, bar0Phys, root)
-		return
+		return gen2HardFallback(th, wh, gpuBDF, bar0Phys, root, instanceID)
 	}
+
 	// A target value alone cannot distinguish idle downshift from failed training.
-	unlocked := hxcore.Gen2Reached(cur)
-	gen2Verdict := fmt.Sprintf("Gen2 not confirmed: current Gen%d, target Gen%d", cur, tls)
-	switch hxcore.Gen2Status(cur, tls) {
-	case "gen2_reached":
-		fmt.Printf("[Gen2] *** GEN2 ACHIEVED (Gen%d) ***\n", cur)
-		gen2Verdict = fmt.Sprintf("Gen2 reached: current link Gen%d", cur)
-	case "gen2_target_set":
-		gen2Verdict += "; target set, but no Gen2 link was observed at completion"
-	case "unknown":
-		gen2Verdict = "Gen2 not confirmed: current link speed is unavailable"
+	res.Unlocked = hxcore.Gen2Reached(cur)
+	gen2Verdict := gen2VerdictLine(cur, tls)
+	if res.Unlocked {
+		fmt.Printf("[Gen2] [%s] *** GEN2 ACHIEVED (Gen%d) ***\n", hxcore.FormatBDF(gpuBDF), cur)
 	}
-	fmt.Println("[Gen2]", gen2Verdict)
-
-	// v2.6.0: 成功清掉遗留重试任务; 失败按策略安排自动重试(次数/间隔见 hxcore config)。
-	// v3.0.1: 常驻守护模式不排一次性重试任务 — 守护进程每分钟自行重试。
-	if unlocked {
-		deleteGen2Retry()
-	} else if hxcore.DriverStrategy() != hxcore.DriverStrategyResident {
-		scheduleGen2Retry(retryDepth())
-	}
-	st := fmt.Sprintf("Verdict: %s\nRunning as: %s\n40HX location: %02x:%02x.%x\nImmediate upstream: %s\nLink: current Gen%d / target TLS=Gen%d\nDrivers: ThrottleStop and WinRing0 available during this run\n",
-		gen2Verdict, map[bool]string{true: "administrator/SYSTEM", false: "normal user (restricted)"}[isAdmin()],
-		(gpuBDF>>8)&255, (gpuBDF>>3)&31, gpuBDF&7, port, cur, tls)
-
-	if wErr := hxcore.WriteGen2Status(st); wErr != nil {
-		fmt.Printf(tr("[Gen2] Failed to write the status file (does not affect the unlock): %v\n", "[Gen2] Не удалось записать файл состояния (не влияет на разблокировку): %v\n", "[Gen2] 状态文件写入失败(不影响解锁): %v\n"), wErr)
-	}
-	if !hasArg("-silent") && !hasArg("-y") {
-		icon := uint(mbIconInfo)
-		txt := fmt.Sprintf(tr("PCIe link: current Gen%d (target TLS=Gen%d)\n", "Канал PCIe: текущий Gen%d (цель TLS=Gen%d)\n", "PCIe 链路: 当前 Gen%d (目标 TLS=Gen%d)\n"), cur, tls)
-		if unlocked {
-			txt += "Gen2 link reached."
-		} else {
-			txt += "Gen2 was not confirmed. A Gen2 target does not prove successful retraining; see the installer log."
-			icon = mbIconError
-		}
-
-		msgbox("40HX Gen2", txt, icon)
-	}
+	fmt.Printf("[Gen2] [%s] %s\n", hxcore.FormatBDF(gpuBDF), gen2Verdict)
+	return res
 }
 
 // ---------- v3.0.1: 常驻守护 (驱动策略=常驻时, 由登录任务 -guard 启动) ----------
@@ -1459,6 +1641,21 @@ func gen2Main() {
 // TLS 掉回 <2 = 解锁配置丢失(如显卡复位/驱动重载) → 自动重跑一次完整解锁。
 // 进程随登录任务常驻; 注销/任务结束/卸载即停止。守护重试不排一次性重试任务。
 const gen2GuardInterval = 1 * time.Minute
+
+func needsGuardRetrain(st *hxcore.UnlockState) bool {
+	if st == nil {
+		return false
+	}
+	if len(st.GPUs) > 0 {
+		for _, g := range st.GPUs {
+			if g.TLS > 0 && g.TLS < 2 {
+				return true
+			}
+		}
+		return false
+	}
+	return st.TLS > 0 && st.TLS < 2
+}
 
 func residentGuard() {
 	release := lockOnce("Global\\40HXGen2Guard")
@@ -1474,12 +1671,8 @@ func residentGuard() {
 			return
 		}
 		st := hxcore.ReadUnlockStateV2(0, 0)
-		if st.TLS == 0 {
-			// An unavailable device is not evidence of a lost Gen2 policy.
-			continue
-		}
-		if st.TLS >= 2 {
-			continue // Do not reset a GPU solely because a snapshot could be idle.
+		if !needsGuardRetrain(st) {
+			continue // Do not reset a GPU solely because a snapshot could be idle or unavailable.
 		}
 		fmt.Println(tr("[Guard] Detected TLS<2 — the Gen2 unlock configuration was lost; unlocking again automatically...", "[Страж] Обнаружено TLS<2 — конфигурация разблокировки Gen2 потеряна; повторная автоматическая разблокировка...", "[守护] 检测到 TLS<2 — Gen2 解锁配置丢失, 自动重新解锁..."))
 		gen2Main()
@@ -1567,15 +1760,67 @@ func gen2RootLinkDisable(wh *syscall.Handle, gpuBDF uint32, root uint32) bool {
 	return true
 }
 
-// PnP 禁用/启用 40HX — 恢复 Link Disable 后的 "GPU is lost"(nvidia-smi/GPU-Z 断连)
-func gen2PnpRecover40HX() bool {
-	ps := `$ErrorActionPreference='Stop'; $iid=(Get-PnpDevice -Class Display | Where-Object { $_.InstanceId -match 'VEN_10DE&DEV_1F0B' } | Select-Object -First 1).InstanceId; ` +
+var safePnpInstanceIDRe = regexp.MustCompile(`^[A-Za-z0-9\\&_#\-]+$`)
+
+func gen2PnpRecoverScript(gpuBDF uint32, instanceID string) string {
+	var selectExpr string
+	if instanceID != "" && safePnpInstanceIDRe.MatchString(instanceID) && strings.Contains(strings.ToUpper(instanceID), gpuVenDev) {
+		selectExpr = fmt.Sprintf(`$iid='%s'`, instanceID)
+	} else {
+		bus := (gpuBDF >> 8) & 0xFF
+		addr := (((gpuBDF >> 3) & 0x1F) << 16) | (gpuBDF & 0x7)
+		selectExpr = fmt.Sprintf(
+			`$iid=(Get-PnpDevice -Class Display | Where-Object { $_.InstanceId -match 'VEN_10DE&DEV_1F0B' -and `+
+				`((Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_BusNumber' -ErrorAction SilentlyContinue).Data -eq %d) -and `+
+				`((Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName 'DEVPKEY_Device_Address' -ErrorAction SilentlyContinue).Data -eq %d) } | `+
+				`Select-Object -First 1).InstanceId`,
+			bus, addr)
+	}
+	return `$ErrorActionPreference='Stop'; ` + selectExpr + `; ` +
 		`if($iid){ try { Disable-PnpDevice -InstanceId $iid -Confirm:$false; Start-Sleep -Seconds 2 } finally { ` +
 		`Enable-PnpDevice -InstanceId $iid -Confirm:$false }; Start-Sleep -Seconds 4; Write-Output "PnP-OK $iid" } ` +
 		`else { Write-Output 'PnP-NONE' }`
+}
+
+// PnP 禁用/启用指定 40HX — 恢复 Link Disable 后的 "GPU is lost"(nvidia-smi/GPU-Z 断连)
+func gen2PnpRecover40HX(gpuBDF uint32, instanceID string) bool {
+	ps := gen2PnpRecoverScript(gpuBDF, instanceID)
 	out, err := hxcore.RunOutTimeout(90*time.Second, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps)
 	fmt.Printf(tr("    PnP recovery: %s (err=%v)\n", "    Восстановление PnP: %s (err=%v)\n", "    PnP 恢复: %s (err=%v)\n"), strings.TrimSpace(string(out)), err)
 	return err == nil && strings.Contains(string(out), "PnP-OK")
+}
+
+func gen2RediscoverGPU(wh syscall.Handle, prevBDF uint32, instanceID string) (uint32, bool) {
+	return rediscoverGPUBDF(
+		func(bdf, reg uint32) (uint32, error) { return hxcore.PciRd(wh, bdf, reg) },
+		prevBDF,
+		func() (uint32, bool) { return hxcore.FindGPUBDFByInstanceID(instanceID) },
+		func() []uint32 { return hxcore.FindAllGPUPCI(wh) },
+	)
+}
+
+func rediscoverGPUBDF(
+	read func(uint32, uint32) (uint32, error),
+	prevBDF uint32,
+	lookupByInstance func() (uint32, bool),
+	findAll func() []uint32,
+) (uint32, bool) {
+	if id, err := read(prevBDF, 0); err == nil && id == 0x1F0B10DE {
+		return prevBDF, true
+	}
+	if lookupByInstance != nil {
+		if bdf, ok := lookupByInstance(); ok {
+			if id, err := read(bdf, 0); err == nil && id == 0x1F0B10DE {
+				return bdf, true
+			}
+		}
+	}
+	if findAll != nil {
+		if all := findAll(); len(all) == 1 {
+			return all[0], true
+		}
+	}
+	return 0, false
 }
 
 // 重启 NVDisplay 容器(恢复 GPU-Z / 任务管理器的显示, Link Disable 后常需)
@@ -1626,9 +1871,10 @@ func gen2RestoreGPULnkctl(wh syscall.Handle, gpuBDF uint32) {
 	}
 }
 
-// Stage2 编排: LD → retrain → PnP 恢复 → retrain-only → NVDisplay 重启。自行写结论。
-func gen2HardFallback(th, wh *syscall.Handle, gpuBDF uint32, bar0Phys uint64, root uint32) {
-	fmt.Println(tr("\n[Gen2 -hard] === Link Disable fallback path (Stage 2) ===", "\n[Gen2 -hard] === Путь отката Link Disable (Stage 2) ===", "\n[Gen2 -hard] === Link Disable 回退路径 (Stage 2) ==="))
+// Stage2 编排: LD → retrain → PnP 恢复 → retrain-only → NVDisplay 重启。
+func gen2HardFallback(th, wh *syscall.Handle, gpuBDF uint32, bar0Phys uint64, root uint32, instanceID string) gen2GPUResult {
+	res := gen2GPUResult{BDF: gpuBDF, UsedHard: true}
+	fmt.Printf(tr("\n[Gen2 -hard] [%s] === Link Disable fallback path (Stage 2) ===\n", "\n[Gen2 -hard] [%s] === Путь отката Link Disable (Stage 2) ===\n", "\n[Gen2 -hard] [%s] === Link Disable 回退路径 (Stage 2) ===\n"), hxcore.FormatBDF(gpuBDF))
 	fmt.Println(tr("[Gen2 -hard] Warning: this path briefly makes nvidia-smi report 'GPU is lost' (a momentary link drop + driver reset),", "[Gen2 -hard] Предупреждение: этот путь на короткое время заставит nvidia-smi сообщить 'GPU is lost' (кратковременный разрыв канала + сброс драйвера),", "[Gen2 -hard] 警告: 此路径会让 nvidia-smi 短暂报 'GPU is lost'(链路瞬断+驱动重置),"))
 	fmt.Println(tr("[Gen2 -hard] It recovers via PnP after a few seconds. Use it manually only when you have confirmed retrain-only cannot reach Gen2 on your hardware.", "[Gen2 -hard] Восстанавливается через PnP через несколько секунд. Используйте вручную только если убедились, что retrain-only не достигает Gen2 на вашем оборудовании.", "[Gen2 -hard] 约数秒后经 PnP 恢复。仅在你确认 retrain-only 在贵硬件训不上时手动使用。"))
 	// 链路重置后 BAR 可能重映射 → 重新确认 BAR0
@@ -1636,20 +1882,22 @@ func gen2HardFallback(th, wh *syscall.Handle, gpuBDF uint32, bar0Phys uint64, ro
 	bar0Phys, err = hxcore.GPUBar0(*wh, gpuBDF)
 	if err != nil {
 		fmt.Println("[Gen2 -hard] abort:", err)
-		return
+		res.Reason = err.Error()
+		return res
 	}
 	fmt.Printf("[Gen2 -hard] BAR0 = 0x%08X\n", bar0Phys)
 	didLD := false
 	// 1. re-assert PL0
 	if !gen2WritePL0V2(*th, bar0Phys) {
-		return
+		res.Reason = "BAR0/PL0 write failed before Link Disable"
+		return res
 	}
 	// 2. Root Link Disable 循环
 	if root != 0xFFFFFFFF {
 		didLD = gen2RootLinkDisable(wh, gpuBDF, root)
 		if !didLD {
-			gen2VerdictHard(gpuBDF, 0, false)
-			return
+			res.Reason = "Link Disable cycle failed"
+			return res
 		}
 	}
 	cur := hxcore.LinkSpeed(*wh, gpuBDF)
@@ -1661,14 +1909,14 @@ func gen2HardFallback(th, wh *syscall.Handle, gpuBDF uint32, bar0Phys uint64, ro
 			if i == 2 && cur < 2 && root != 0xFFFFFFFF {
 				fmt.Println(tr("[Gen2 -hard] retrain still failing → a second Link Disable cycle", "[Gen2 -hard] переобучение всё ещё не удаётся → второй цикл Link Disable", "[Gen2 -hard] retrain 仍失败 → 二次 Link Disable 循环"))
 				if !gen2RootLinkDisable(wh, gpuBDF, root) {
-					gen2VerdictHard(gpuBDF, 0, false)
-					return
+					res.Reason = "second Link Disable cycle failed"
+					return res
 				}
 			}
 			if !gen2WritePL0V2(*th, bar0Phys) {
 				if !didLD {
-					gen2VerdictHard(gpuBDF, 0, false)
-					return
+					res.Reason = "PL0 write failed during Link Disable retrain"
+					return res
 				}
 				break // A completed LD still needs PnP recovery; skip further writes.
 			}
@@ -1697,31 +1945,36 @@ func gen2HardFallback(th, wh *syscall.Handle, gpuBDF uint32, bar0Phys uint64, ro
 		} else {
 			fmt.Println(tr("[Gen2 -hard] Training did not succeed; still running PnP recovery to return the GPU to a normal state", "[Gen2 -hard] Обучение не удалось; всё равно выполняется восстановление PnP, чтобы вернуть GPU в нормальное состояние", "[Gen2 -hard] 训练未成, 仍执行 PnP 恢复确保 GPU 回到正常状态"))
 		}
-		if !gen2PnpRecover40HX() || !waitForNvDriver(60*time.Second) {
-			gen2VerdictHard(gpuBDF, cur, false)
-			return
+		if !gen2PnpRecover40HX(gpuBDF, instanceID) || !waitForNvDriver(60*time.Second) {
+			res.Cur = cur
+			res.Reason = "PnP recovery failed after Link Disable"
+			return res
 		}
 		if !gen2ReopenDrivers(th, wh) {
 			fmt.Println(tr("[Gen2 -hard][!] Driver reopen failed; aborting the rest of the recovery", "[Gen2 -hard][!] Не удалось повторно открыть драйвер; прерывание оставшегося восстановления", "[Gen2 -hard][!] 驱动重开失败, 中止后续恢复"))
-			gen2VerdictHard(gpuBDF, cur, false)
-			return
+			res.Cur = cur
+			res.Reason = "driver reopen failed after PnP recovery"
+			return res
 		}
 		time.Sleep(3000 * time.Millisecond)
 		// retrain-only(不再二次 LD)
-		if bdf, found := hxcore.FindGPUPCI(*wh); found {
+		if bdf, found := gen2RediscoverGPU(*wh, gpuBDF, instanceID); found {
 			gpuBDF = bdf
+			res.BDF = gpuBDF
 		} else {
-			return
+			res.Reason = "CMP40HX not rediscovered after PnP recovery"
+			return res
 		}
 		bar0Phys, err = hxcore.GPUBar0(*wh, gpuBDF)
 		if err != nil {
 			fmt.Println("[Gen2 -hard] abort:", err)
-			return
+			res.Reason = err.Error()
+			return res
 		}
 		root = hxcore.FindGPUExclusiveRoot(*wh, gpuBDF)
 		if !gen2WritePL0V2(*th, bar0Phys) {
-			gen2VerdictHard(gpuBDF, 0, false)
-			return
+			res.Reason = "PL0 write failed after PnP recovery"
+			return res
 		}
 		gen2SetTLS(*wh, root, 2)
 		gen2SetTLS(*wh, gpuBDF, 2)
@@ -1742,34 +1995,13 @@ func gen2HardFallback(th, wh *syscall.Handle, gpuBDF uint32, bar0Phys uint64, ro
 		cur = hxcore.LinkSpeed(*wh, gpuBDF)
 		fmt.Printf(tr("[Gen2 -hard] After PnP recovery: Gen%d\n", "[Gen2 -hard] После восстановления PnP: Gen%d\n", "[Gen2 -hard] PnP 恢复后: Gen%d\n"), cur)
 	}
-	gen2VerdictHard(gpuBDF, cur, cur >= 2)
-}
-
-func gen2VerdictHard(gpuBDF uint32, cur uint32, success bool) {
-	// v2.6.0: 与 Stage1 verdict 同一套重试策略 — 成功清重试任务, 失败按预算再排
-	if success {
-		deleteGen2Retry()
-	} else {
-		scheduleGen2Retry(retryDepth())
+	res.Cur = cur
+	res.TLS = hxcore.TargetLinkSpeed(*wh, gpuBDF)
+	if port, perr := hxcore.FindGPUExclusivePort(*wh, gpuBDF); perr == nil {
+		res.Port, res.HasPort = port, true
 	}
-	gpuBus := (gpuBDF >> 8) & 0xFF
-	st := fmt.Sprintf(tr("Verdict (Link Disable fallback): %s\n40HX location: %02x:%02x.%x\nLink: current Gen%d\nDrivers: ThrottleStop=✓ WinRing0=✓ (BYOVD, finalized per policy)\n", "Заключение (откат Link Disable): %s\n40HX расположение: %02x:%02x.%x\nКанал: текущий Gen%d\nДрайверы: ThrottleStop=✓ WinRing0=✓ (BYOVD, завершено по политике)\n", "结论(Link Disable 回退): %s\n40HX 位置: %02x:%02x.%x\n链路: 当前 Gen%d\n驱动: ThrottleStop=✓ WinRing0=✓ (BYOVD, 按策略收尾)\n"),
-		map[bool]string{true: tr("✅ Gen2 succeeded", "✅ Gen2 успешно", "✅ Gen2 成功"), false: tr("❌ Gen2 failed (see the log / report to the community)", "❌ Gen2 не удалось (см. журнал / сообщите сообществу)", "❌ Gen2 失败(见日志/发社区)")}[success],
-		gpuBus, (gpuBDF>>3)&0x1F, gpuBDF&7, cur)
-	if wErr := hxcore.WriteGen2Status(st); wErr != nil {
-		fmt.Printf(tr("[Gen2 -hard] Status write failed: %v\n", "[Gen2 -hard] Не удалось записать состояние: %v\n", "[Gen2 -hard] 状态写入失败: %v\n"), wErr)
-	}
-	if !hasArg("-silent") && !hasArg("-y") {
-		icon := uint(mbIconInfo)
-		txt := fmt.Sprintf(tr("Gen2 fallback: current Gen%d\n", "Откат Gen2: текущий Gen%d\n", "Gen2 回退: 当前 Gen%d\n"), cur)
-		if success {
-			txt += tr("=== GEN2 UNLOCK SUCCEEDED ===", "=== РАЗБЛОКИРОВКА GEN2 УСПЕШНА ===", "=== GEN2 解锁成功 ===")
-		} else {
-			txt += tr("Still at Gen1; the fallback did not succeed (see the log for details).", "По-прежнему Gen1; откат не удался (подробности в журнале).", "仍在 Gen1, 回退未成(详见日志)。")
-			icon = mbIconError
-		}
-		msgbox("40HX Gen2", txt, icon)
-	}
+	res.Unlocked = hxcore.Gen2Reached(cur)
+	return res
 }
 
 // ---------- v2.6.0: Gen2 自动重试 + Stage2 自动回退开关 + 策略配置 ----------
@@ -2043,9 +2275,17 @@ func status() {
 	fmt.Printf("ThrottleStop: %v\n", tsRun)
 	fmt.Printf("WinRing0: %v\n", winringRun)
 	if tsRun && winringRun {
-		fmt.Printf(tr("PCIe link: Gen%d\n", "Канал PCIe: Gen%d\n", "PCIe 链路: Gen%d\n"), st.Speed)
-		if st.SS0OK {
-			fmt.Printf(tr("SS0 (compute): 0x%08x %s\n", "SS0 (вычисления): 0x%08x %s\n", "SS0(算力): 0x%08x %s\n"), st.SS0, map[bool]string{true: tr("(unlocked)", "(разблокировано)", "(已解锁)"), false: tr("(locked)", "(заблокировано)", "(锁定)")}[st.Unlocked])
+		if len(st.GPUs) > 1 {
+			for _, g := range st.GPUs {
+				fmt.Printf("GPU %s: PCIe Gen%d (TLS=Gen%d)  SS0=0x%08x %s\n",
+					hxcore.FormatBDF(g.BDF), g.Speed, g.TLS, g.SS0,
+					map[bool]string{true: tr("(unlocked)", "(разблокировано)", "(已解锁)"), false: tr("(locked)", "(заблокировано)", "(锁定)")}[g.Unlocked])
+			}
+		} else {
+			fmt.Printf(tr("PCIe link: Gen%d\n", "Канал PCIe: Gen%d\n", "PCIe 链路: Gen%d\n"), st.Speed)
+			if st.SS0OK {
+				fmt.Printf(tr("SS0 (compute): 0x%08x %s\n", "SS0 (вычисления): 0x%08x %s\n", "SS0(算力): 0x%08x %s\n"), st.SS0, map[bool]string{true: tr("(unlocked)", "(разблокировано)", "(已解锁)"), false: tr("(locked)", "(заблокировано)", "(锁定)")}[st.Unlocked])
+			}
 		}
 	} else {
 		fmt.Println(tr("Drivers not running (Gen2/status available once installed)", "Драйверы не запущены (Gen2/статус доступны после установки)", "驱动未运行(装好后 Gen2/状态可用)"))
@@ -2086,7 +2326,13 @@ func status() {
 	msg += fmt.Sprintf(tr("Test signing: %v    GSP: %v\n", "Тестовая подпись: %v    GSP: %v\n", "测试签名: %v    GSP: %v\n"), map[bool]string{true: "✓", false: "✗"}[ts], gs)
 	msg += fmt.Sprintf("ThrottleStop: %v  WinRing0: %v\n", map[bool]string{true: "✓", false: "✗"}[tsRun], map[bool]string{true: "✓", false: "✗"}[winringRun])
 	if tsRun && winringRun {
-		msg += fmt.Sprintf("PCIe: Gen%d    SS0: 0x%08x\n", speed, ss0)
+		if len(st.GPUs) > 1 {
+			for _, g := range st.GPUs {
+				msg += fmt.Sprintf("GPU %s: PCIe Gen%d  SS0: 0x%08x\n", hxcore.FormatBDF(g.BDF), g.Speed, g.SS0)
+			}
+		} else {
+			msg += fmt.Sprintf("PCIe: Gen%d    SS0: 0x%08x\n", speed, ss0)
+		}
 	}
 	msg += tr("\nDiagnostics:\n", "\nДиагностика:\n", "\n诊断:\n") + strings.Join(diag, "\n")
 	if len(diag) == 0 {

@@ -26,18 +26,33 @@ import (
 
 // jsonReport 是 -json 模式的顶层对象。
 type jsonReport struct {
-	Schema    string       `json:"schema"`
-	Version   string       `json:"version"`
-	Timestamp string       `json:"timestamp"`
-	Admin     bool         `json:"administrator"`
-	OS        string       `json:"os"`
-	GPU       jsonGPU      `json:"gpu"`
-	Firmware  jsonFirmware `json:"firmware"`
-	Compute   jsonCompute  `json:"compute"`
-	PCIe      jsonPCIe     `json:"pcie"`
-	ReBAR     jsonReBAR    `json:"rebar"`
-	Verdict   jsonVerdict  `json:"verdict"`
-	Notes     []string     `json:"notes,omitempty"`
+	Schema    string          `json:"schema"`
+	Version   string          `json:"version"`
+	Timestamp string          `json:"timestamp"`
+	Admin     bool            `json:"administrator"`
+	OS        string          `json:"os"`
+	GPU       jsonGPU         `json:"gpu"`
+	GPUs      []jsonGPUReport `json:"gpus,omitempty"`
+	Firmware  jsonFirmware    `json:"firmware"`
+	Compute   jsonCompute     `json:"compute"`
+	PCIe      jsonPCIe        `json:"pcie"`
+	ReBAR     jsonReBAR       `json:"rebar"`
+	Verdict   jsonVerdict     `json:"verdict"`
+	Notes     []string        `json:"notes,omitempty"`
+}
+
+type jsonGPUReport struct {
+	BDF     string      `json:"bdf"`
+	Compute jsonCompute `json:"compute"`
+	PCIe    jsonGPUPCIe `json:"pcie"`
+	ReBAR   jsonReBAR   `json:"rebar"`
+}
+
+type jsonGPUPCIe struct {
+	Measured    bool   `json:"measured"`
+	LinkSpeed   uint32 `json:"link_speed_gen,omitempty"`
+	LinkWidth   uint32 `json:"link_width,omitempty"`
+	TargetSpeed uint32 `json:"target_speed_gen,omitempty"`
 }
 
 type jsonGPU struct {
@@ -165,6 +180,39 @@ func collectEFIFacts() efiFacts {
 	return f
 }
 
+func jsonGPUsFromState(gpus []hxcore.GPUUnlockState) []jsonGPUReport {
+	if len(gpus) == 0 {
+		return nil
+	}
+	out := make([]jsonGPUReport, 0, len(gpus))
+	for _, g := range gpus {
+		entry := jsonGPUReport{
+			BDF: fmt.Sprintf("%02X:%02X.%X", (g.BDF>>8)&0xFF, (g.BDF>>3)&0x1F, g.BDF&0x7),
+			Compute: jsonCompute{
+				Measured: g.SS0OK,
+				Unlocked: g.Unlocked,
+			},
+			PCIe: jsonGPUPCIe{
+				Measured:    g.Speed >= 1,
+				LinkSpeed:   g.Speed,
+				LinkWidth:   g.Width,
+				TargetSpeed: g.TLS,
+			},
+			ReBAR: jsonReBAR{
+				Measured: g.RebarOK,
+				Enabled:  g.RebarOn,
+				BAR1MiB:  g.RebarSizeMB,
+			},
+		}
+		if g.SS0OK {
+			ss0, ss1 := g.SS0, g.SS1
+			entry.Compute.SS0, entry.Compute.SS1 = &ss0, &ss1
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // writeJSONReport 采集状态并输出 JSON, 返回进程退出码:
 // 0 = 解锁达成, 1 = 未达成, 2 = 无法判定。脚本可据此直接分支。
 //
@@ -180,6 +228,7 @@ func writeJSONReport(st hxcore.UnlockState, drvOK bool, efi efiFacts, aspm strin
 			Present40HX: hxcore.FindGPU(),
 			GSP:         hxcore.GspRegistrySetting(),
 		},
+		GPUs: jsonGPUsFromState(st.GPUs),
 		Firmware: jsonFirmware{
 			SecureBoot:       hxcore.SecureBootOn(),
 			BootMode:         map[bool]string{true: "legacy", false: "uefi"}[hxcore.FirmwareIsLegacy()],
@@ -222,7 +271,11 @@ func writeJSONReport(st hxcore.UnlockState, drvOK bool, efi efiFacts, aspm strin
 		ss0, ss1 := st.SS0, st.SS1
 		rep.Compute.SS0, rep.Compute.SS1 = &ss0, &ss1
 	}
-	if bdf, ok := hxcore.FindGPUBDFFromRegistry(); ok {
+	if len(st.GPUs) > 0 {
+		bdf := st.GPUs[0].BDF
+		s := fmt.Sprintf("%02X:%02X.%X", (bdf>>8)&0xFF, (bdf>>3)&0x1F, bdf&0x7)
+		rep.GPU.BDF = &s
+	} else if bdf, ok := hxcore.FindGPUBDFFromRegistry(); ok {
 		s := fmt.Sprintf("%02X:%02X.%X", (bdf>>8)&0xFF, (bdf>>3)&0x1F, bdf&0x7)
 		rep.GPU.BDF = &s
 	}
