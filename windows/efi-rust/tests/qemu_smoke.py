@@ -343,9 +343,13 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
                         raise RuntimeError(f"{case}: incorrect handoff order; inspect {serial}")
                     if case == "self-windows" and text.count("START_WINDOWS GPU_WRITES=0") != 1:
                         raise RuntimeError(f"{case}: recursive Windows start; inspect {serial}")
-                    if case == "invalid-windows" and not re.search(
-                            r"WINDOWS_PREPARE_FAILED (?:LOAD_ERROR|UNSUPPORTED) GPU_WRITES=0", text):
-                        raise RuntimeError(f"{case}: unexpected rejection status; inspect {serial}")
+                    if case == "invalid-windows":
+                        match = re.search(r"WINDOWS_PREPARE_FAILED (\S+) GPU_WRITES=0", text)
+                        if not match:
+                            time.sleep(0.05)
+                            continue
+                        if match[1] not in ("LOAD_ERROR", "UNSUPPORTED"):
+                            raise RuntimeError(f"{case}: unexpected rejection status; inspect {serial}")
                     if case in ("failed-parent", "failed-start"):
                         if ready_since is None:
                             ready_since = time.monotonic()
