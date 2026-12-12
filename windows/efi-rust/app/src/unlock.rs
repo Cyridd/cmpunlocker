@@ -315,6 +315,7 @@ fn run(
     // modify a GPU even if its command readback later fails.
     *gpu_attempted = true;
     let total = gpus.len();
+    let mut slots = HighSlots::new();
     for (index, (pci, iommu)) in gpus.iter_mut().zip(iommu_sessions).enumerate() {
         if total > 1 {
             output.checkpoint(format_args!(
@@ -327,7 +328,15 @@ fn run(
                 pci.bdf.function
             ))?;
         }
-        unlock_one(pci, iommu, output, &options, image, rebar_requested)?;
+        unlock_one(
+            pci,
+            iommu,
+            &mut slots,
+            output,
+            &options,
+            image,
+            rebar_requested,
+        )?;
     }
     output.checkpoint(format_args!("CMPUNLOCKER: HANDOFF_READY {:?}\n", control))
 }
@@ -335,6 +344,7 @@ fn run(
 fn unlock_one(
     pci: &mut Pci,
     mut iommu: IommuSession,
+    slots: &mut HighSlots,
     output: &mut Output,
     options: &RunOptions,
     image: ComputeImage,
@@ -363,7 +373,7 @@ fn unlock_one(
     let mut txn = Transaction::new();
     // Retain even a preparation/checkpoint failure's captured observations.
     let native_result = (|| {
-        let result = prepare_and_execute(&mut io, &mut txn, &mut iommu, output, image);
+        let result = prepare_and_execute(&mut io, &mut txn, &mut iommu, slots, output, image);
         if result.is_err() && txn.failed_at() == Some(transaction::Phase::Fwsec) {
             let dmactl = io.mmio.read32(reg::GSP + reg::DMA);
             let dmatrfbase = io.mmio.read32(reg::GSP + 0x110);
@@ -436,6 +446,7 @@ fn prepare_and_execute(
     io: &mut Backend,
     txn: &mut Transaction,
     iommu: &mut IommuSession,
+    slots: &mut HighSlots,
     output: &mut Output,
     image: ComputeImage,
 ) -> Result<(), Status> {
@@ -476,25 +487,24 @@ fn prepare_and_execute(
         second: t.second(),
     });
     timer::seed(io, rtc);
-    let mut slots = HighSlots::new();
-    let mut payload = Dma::allocate(&mut slots, metadata::PAYLOAD_BYTES)?;
+    let mut payload = Dma::allocate(slots, metadata::PAYLOAD_BYTES)?;
     payload.copy(image.payload);
     payload.map_iommu(iommu, false)?;
     io.flush();
-    let mut booter = Dma::allocate(&mut slots, transaction::BOOTER_BYTES)?;
+    let mut booter = Dma::allocate(slots, transaction::BOOTER_BYTES)?;
     booter.copy(assets::BOOTER);
-    let mut boot = Dma::allocate(&mut slots, metadata::BOOTLOADER_BYTES)?;
+    let mut boot = Dma::allocate(slots, metadata::BOOTLOADER_BYTES)?;
     boot.copy(assets::BOOT);
     boot.map_iommu(iommu, false)?;
     let plan = RadixPlan::new(metadata::IMAGE_BYTES).map_err(|_| Status::INVALID_PARAMETER)?;
-    let mut radix = Dma::allocate(&mut slots, plan.total_bytes())?;
+    let mut radix = Dma::allocate(slots, plan.total_bytes())?;
     let radix_address = radix.map_iommu(iommu, false)?;
     // Dma::allocate initialized every byte before exposing the slice. Only
     // tables need rebuilding; clearing the image leaves again is redundant.
     plan.write_tables(radix.bytes_mut(), radix_address)
         .map_err(|_| Status::INVALID_PARAMETER)?;
     io.flush();
-    let mut meta = Dma::allocate(&mut slots, metadata::METADATA_BYTES)?;
+    let mut meta = Dma::allocate(slots, metadata::METADATA_BYTES)?;
     let wire = WprMetadata::small_wpr(
         DmaAddresses {
             radix: radix.dma_address(),
@@ -538,11 +548,10 @@ fn prepare_and_execute(
         image.control,
         meta_dma,
         |io| {
-            let mut fwsec =
-                Dma::allocate(&mut slots, transaction::FWSEC_BYTES).map_err(|error| {
-                    allocation_failure = Some(error);
-                    transaction::Error::InvalidInput
-                })?;
+            let mut fwsec = Dma::allocate(slots, transaction::FWSEC_BYTES).map_err(|error| {
+                allocation_failure = Some(error);
+                transaction::Error::InvalidInput
+            })?;
             fwsec.copy(assets::FWSEC);
             let dma = fwsec.map_iommu(iommu, false).map_err(|error| {
                 allocation_failure = Some(error);
