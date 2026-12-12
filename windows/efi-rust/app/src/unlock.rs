@@ -2,12 +2,13 @@
 //! Experimental FULL/ZERO integration of the existing compute unlock transaction.
 use crate::{
     assets,
-    dma::Dma,
+    dma::{Dma, IommuSession},
     handoff,
     hardware::{Mmio, Pci},
     output::{Output, Trace},
     policy, rebar, terminal,
 };
+use alloc::vec::Vec;
 use cmp40_efi_core::{
     allocation::HighSlots,
     metadata::{self, DmaAddresses, SignatureKind, WprMetadata},
@@ -283,11 +284,38 @@ fn run(
         "CMPUNLOCKER: HANDOFF_PREPARED parent={} source={:?}\n",
         options.boot.return_to_bootloader, source
     ))?;
+    // Open optional UEFI IOMMU sessions before any PCI/MMIO mutation so an
+    // active IOMMU without a resolvable PCI handle fails cleanly (GPU_WRITES=0).
+    let mut iommu_sessions = Vec::new();
+    iommu_sessions
+        .try_reserve_exact(gpus.len())
+        .map_err(|_| Status::OUT_OF_RESOURCES)?;
+    for pci in gpus.iter() {
+        let session = match IommuSession::open(pci.segment, pci.bdf) {
+            Ok(session) => session,
+            Err(status) => {
+                output.checkpoint(format_args!(
+                    "CMPUNLOCKER: IOMMU_ERROR {:04x}:{:02x}:{:02x}.{} status={:?}; disable Intel VT-d / Pre-Boot DMA Protection in BIOS\n",
+                    pci.segment, pci.bdf.bus, pci.bdf.device, pci.bdf.function, status
+                ))?;
+                return Err(status);
+            }
+        };
+        output.write(format_args!(
+            "IOMMU {:04x}:{:02x}:{:02x}.{} active={}\n",
+            pci.segment,
+            pci.bdf.bus,
+            pci.bdf.device,
+            pci.bdf.function,
+            session.is_active()
+        ))?;
+        iommu_sessions.push(session);
+    }
     // Conservatively own the failure tail before a config operation that may
     // modify a GPU even if its command readback later fails.
     *gpu_attempted = true;
     let total = gpus.len();
-    for (index, pci) in gpus.iter_mut().enumerate() {
+    for (index, (pci, iommu)) in gpus.iter_mut().zip(iommu_sessions).enumerate() {
         if total > 1 {
             output.checkpoint(format_args!(
                 "CMPUNLOCKER: GPU {}/{} {:04x}:{:02x}:{:02x}.{}\n",
@@ -299,13 +327,14 @@ fn run(
                 pci.bdf.function
             ))?;
         }
-        unlock_one(pci, output, &options, image, rebar_requested)?;
+        unlock_one(pci, iommu, output, &options, image, rebar_requested)?;
     }
     output.checkpoint(format_args!("CMPUNLOCKER: HANDOFF_READY {:?}\n", control))
 }
 
 fn unlock_one(
     pci: &mut Pci,
+    mut iommu: IommuSession,
     output: &mut Output,
     options: &RunOptions,
     image: ComputeImage,
@@ -313,6 +342,13 @@ fn unlock_one(
 ) -> Result<(), Status> {
     let control = image.control;
     let trace = Trace::new()?;
+    let bme = pci.enable_upstream_bus_master();
+    if bme.bridges_enabled != 0 || bme.bridges_failed != 0 {
+        output.checkpoint(format_args!(
+            "UPSTREAM_BME found={} enabled={} failed={}\n",
+            bme.bridges_found, bme.bridges_enabled, bme.bridges_failed
+        ))?;
+    }
     let base = pci.enable_bar()?;
     // SAFETY: enable_bar rechecks CMP40 identity, rejects unsupported BARs,
     // and verifies memory/bus-master enable on the existing assigned window.
@@ -327,7 +363,16 @@ fn unlock_one(
     let mut txn = Transaction::new();
     // Retain even a preparation/checkpoint failure's captured observations.
     let native_result = (|| {
-        let result = prepare_and_execute(&mut io, &mut txn, output, image);
+        let result = prepare_and_execute(&mut io, &mut txn, &mut iommu, output, image);
+        if result.is_err() && txn.failed_at() == Some(transaction::Phase::Fwsec) {
+            let dmactl = io.mmio.read32(reg::GSP + reg::DMA);
+            let dmatrfbase = io.mmio.read32(reg::GSP + 0x110);
+            let dmatrfcmd = io.mmio.read32(reg::GSP + 0x118);
+            output.checkpoint(format_args!(
+                "FWSEC_TIMEOUT_DMA DMACTL={:08x} DMATRFBASE={:08x} DMATRFCMD={:08x}\n",
+                dmactl, dmatrfbase, dmatrfcmd
+            ))?;
+        }
         if let Some(fwsec) = io.fwsec_result {
             output.checkpoint(format_args!(
                 "FWSEC_COMPLETION CPUCTL={:08x} waited_us={} registers={:08x?}\n",
@@ -364,6 +409,10 @@ fn unlock_one(
     })();
     output.retain_trace("UNLOCK", io.trace)?;
     native_result?;
+    if iommu.is_active() {
+        let unmapped = iommu.unmap_all();
+        output.write(format_args!("IOMMU_UNMAPPED count={}\n", unmapped))?;
+    }
     output.checkpoint(format_args!("CMPUNLOCKER: NATIVE_READY {:?}\n", control))?;
     #[cfg(feature = "gen2-experiment")]
     let gen2_watch = crate::gen2::execute(pci, &mut io.mmio, output, options.gen2)?;
@@ -386,6 +435,7 @@ fn unlock_one(
 fn prepare_and_execute(
     io: &mut Backend,
     txn: &mut Transaction,
+    iommu: &mut IommuSession,
     output: &mut Output,
     image: ComputeImage,
 ) -> Result<(), Status> {
@@ -429,14 +479,16 @@ fn prepare_and_execute(
     let mut slots = HighSlots::new();
     let mut payload = Dma::allocate(&mut slots, metadata::PAYLOAD_BYTES)?;
     payload.copy(image.payload);
+    payload.map_iommu(iommu, false)?;
     io.flush();
     let mut booter = Dma::allocate(&mut slots, transaction::BOOTER_BYTES)?;
     booter.copy(assets::BOOTER);
     let mut boot = Dma::allocate(&mut slots, metadata::BOOTLOADER_BYTES)?;
     boot.copy(assets::BOOT);
+    boot.map_iommu(iommu, false)?;
     let plan = RadixPlan::new(metadata::IMAGE_BYTES).map_err(|_| Status::INVALID_PARAMETER)?;
     let mut radix = Dma::allocate(&mut slots, plan.total_bytes())?;
-    let radix_address = radix.address();
+    let radix_address = radix.map_iommu(iommu, false)?;
     // Dma::allocate initialized every byte before exposing the slice. Only
     // tables need rebuilding; clearing the image leaves again is redundant.
     plan.write_tables(radix.bytes_mut(), radix_address)
@@ -445,14 +497,15 @@ fn prepare_and_execute(
     let mut meta = Dma::allocate(&mut slots, metadata::METADATA_BYTES)?;
     let wire = WprMetadata::small_wpr(
         DmaAddresses {
-            radix: radix.address(),
-            signature: payload.address(),
-            bootloader: boot.address(),
+            radix: radix.dma_address(),
+            signature: payload.dma_address(),
+            bootloader: boot.dma_address(),
         },
         SignatureKind::Payload,
     )
     .map_err(|_| Status::INVALID_PARAMETER)?;
     meta.copy(wire.as_bytes());
+    let meta_dma = meta.map_iommu(iommu, true)?;
     io.flush();
     output.write(format_args!(
         "MEMORY_LAYOUT zero_image=in_radix saved_reserved_bytes={} image_bytes={} table_bytes={} radix_bytes={}\n",
@@ -461,12 +514,18 @@ fn prepare_and_execute(
     ))?;
     output.checkpoint(format_args!(
         "BUFFERS payload={:016x} booter={:016x} boot={:016x} radix={:016x} meta={:016x}\n",
-        payload.address(),
+        payload.dma_address(),
         booter.address(),
-        boot.address(),
-        radix.address(),
-        meta.address()
+        boot.dma_address(),
+        radix.dma_address(),
+        meta_dma
     ))?;
+    if iommu.is_active() {
+        output.write(format_args!(
+            "IOMMU_MAPPED count={}\n",
+            iommu.mapped_count()
+        ))?;
+    }
     for (index, chunk) in wire.as_bytes().chunks(32).enumerate() {
         output.hex_line(format_args!("META {:02x} ", index * 32), chunk)?;
     }
@@ -477,7 +536,7 @@ fn prepare_and_execute(
     let result = txn.run(
         io,
         image.control,
-        meta.address(),
+        meta_dma,
         |io| {
             let mut fwsec =
                 Dma::allocate(&mut slots, transaction::FWSEC_BYTES).map_err(|error| {
@@ -485,7 +544,10 @@ fn prepare_and_execute(
                     transaction::Error::InvalidInput
                 })?;
             fwsec.copy(assets::FWSEC);
-            let dma = fwsec.address();
+            let dma = fwsec.map_iommu(iommu, false).map_err(|error| {
+                allocation_failure = Some(error);
+                transaction::Error::InvalidInput
+            })?;
             io.trace.record(b'A', (dma >> 32) as u32, dma as u32);
             io.flush();
             Ok(transaction::Fwsec {

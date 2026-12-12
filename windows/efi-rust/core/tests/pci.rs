@@ -179,3 +179,51 @@ fn find_all_discovers_multiple_targets_in_order() {
     assert_eq!(pci::find_all(&mut io, Encoding::Standard, &mut small), 1);
     assert_eq!(small[0], first);
 }
+
+#[test]
+fn upstream_bus_master_enables_only_bridges_on_target_path_without_clearing_status() {
+    let root_port = Bdf {
+        bus: 0,
+        device: 1,
+        function: 0,
+    };
+    let unrelated_bridge = Bdf {
+        bus: 0,
+        device: 2,
+        function: 0,
+    };
+    let already_enabled = Bdf {
+        bus: 1,
+        device: 0,
+        function: 0,
+    };
+    let mut io = Model::default();
+    // Root port 00:01.0 -> secondary 1, subordinate 3; MSE=1, BME=0, Status=0x0010.
+    io.registers.insert(key(root_port, 0), 0x460d8086);
+    io.registers.insert(key(root_port, 0x0c), 0x00010000);
+    io.registers.insert(key(root_port, 0x18), 0x00030100);
+    io.registers.insert(key(root_port, 4), 0x00100002);
+    // Unrelated bridge 00:02.0 -> secondary 4, subordinate 4; BME=0.
+    io.registers.insert(key(unrelated_bridge, 0), 0x12348086);
+    io.registers.insert(key(unrelated_bridge, 0x0c), 0x00010000);
+    io.registers.insert(key(unrelated_bridge, 0x18), 0x00040400);
+    io.registers.insert(key(unrelated_bridge, 4), 0x00000002);
+    // Downstream switch 01:00.0 -> secondary 2, subordinate 2; already has BME=1.
+    io.registers.insert(key(already_enabled, 0), 0x567810b5);
+    io.registers.insert(key(already_enabled, 0x0c), 0x00010000);
+    io.registers.insert(key(already_enabled, 0x18), 0x00020201);
+    io.registers.insert(key(already_enabled, 4), 0x00100006);
+
+    let report = pci::enable_upstream_bus_master(&mut io, 2);
+    assert_eq!(report.bridges_found, 2);
+    assert_eq!(report.bridges_enabled, 1);
+    assert_eq!(report.bridges_failed, 0);
+    // Upper 16-bit W1C status must be masked to 0 when writing Command.
+    assert_eq!(io.writes, [(root_port, 4, 0x00000006)]);
+
+    // Bus 0 targets have no upstream bridge.
+    io.writes.clear();
+    let bus0 = pci::enable_upstream_bus_master(&mut io, 0);
+    assert_eq!(bus0.bridges_found, 0);
+    assert!(io.writes.is_empty());
+}

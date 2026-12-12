@@ -152,6 +152,12 @@ impl Pci {
     }
 
     #[cfg(feature = "unlock")]
+    pub fn enable_upstream_bus_master(&mut self) -> pci::UpstreamBmeReport {
+        let bus = self.bdf.bus;
+        pci::enable_upstream_bus_master(self, bus)
+    }
+
+    #[cfg(feature = "unlock")]
     pub fn enable_bar(&mut self) -> Result<u32, Status> {
         if self.bdf.function != 0 {
             return Err(Status::UNSUPPORTED);

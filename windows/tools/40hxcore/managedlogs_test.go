@@ -36,6 +36,8 @@ func TestManagedLogDiagnosis(t *testing.T) {
 		{"CMP40", "zero", "CMP40-CPU-RM", "HANDOFF_READY Zero", "T", "before OS handoff"},
 		{"CMPUNLOCKER", "full", "CMPUNLOCKER", "HANDOFF_READY Zero", "S", "Log verified."},
 		{"CMPUNLOCKER", "full", "CMPUNLOCKER", "ABORT test", "T", "records ABORT"},
+		{"CMPUNLOCKER", "full", "CMPUNLOCKER", "TRANSACTION Failed failed_at=Some(Fwsec) result=Err(NOT_READY)\nCMPUNLOCKER: ABORT NOT_READY", "T", "FWSEC/DMA failed"},
+		{"CMPUNLOCKER", "full", "CMPUNLOCKER", "IOMMU_ERROR 0000:01:00.0 status=NOT_FOUND\nCMPUNLOCKER: ABORT NOT_FOUND", "T", "FWSEC/DMA failed"},
 		{"CMPUNLOCKER", "entrycheck", "CMPUNLOCKER-ENTRYCHECK", "ENTRY_CHECK_READY", "S", "Log verified."},
 		{"CMP40", "logcheck", "CMP40-LOGCHECK", "LOG_CHECK_READY", "S", "Log verified."},
 	} {

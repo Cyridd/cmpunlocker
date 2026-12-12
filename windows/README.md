@@ -91,6 +91,12 @@ entry available for recovery. In firmware setup:
 3. Disable **Fast Boot** while testing.
 4. Prefer the CPU-connected PCIe x16 slot for the CMP 40HX.
 5. Leave Resizable BAR on Auto or Enabled when available.
+6. If the EFI aborts at FWSEC (`FAILURE_PARKED NOT_READY` or `IOMMU_ERROR`),
+   disable **Intel VT-d** / **IOMMU** and **Pre-Boot DMA Protection** (or
+   **DMA Control Guarantee**) in firmware setup. The Rust EFI maps its DMA
+   buffers through `EDKII_IOMMU_PROTOCOL` when firmware exposes that protocol,
+   but boards with non-standard pre-boot DMA protection can still block
+   unmapped GPU transfers.
 
 The installer checks the boot mode and reports when an MBR/Legacy conversion
 is required. Do not flash the VBIOS as part of this project.

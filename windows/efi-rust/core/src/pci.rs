@@ -147,3 +147,82 @@ pub fn enable_bar(io: &mut impl Config, bdf: Bdf) -> Result<u32, BarError> {
     }
     Ok(low & !15)
 }
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct UpstreamBmeReport {
+    pub bridges_found: usize,
+    pub bridges_enabled: usize,
+    pub bridges_failed: usize,
+}
+
+/// Ensure Bus Master Enable (Command bit 2) is set on every PCI-to-PCI bridge
+/// whose secondary..=subordinate bus range covers `target_bus`. Bridges that
+/// already have BME set are not written. Upper 16 bits (W1C Status) are masked
+/// to zero on writes so bridge status bits are preserved.
+pub fn enable_upstream_bus_master(io: &mut impl Config, target_bus: u8) -> UpstreamBmeReport {
+    let mut report = UpstreamBmeReport::default();
+    if target_bus == 0 {
+        return report;
+    }
+    for bus in 0..target_bus {
+        for device in 0..32 {
+            let mut multi = true;
+            for function in 0..8 {
+                if !multi {
+                    break;
+                }
+                let bdf = Bdf {
+                    bus,
+                    device,
+                    function,
+                };
+                let id = io.read32(bdf, 0);
+                if id == u32::MAX || id & 0xffff == 0xffff {
+                    if function == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                let header = io.read32(bdf, 0x0c);
+                if header == u32::MAX {
+                    if function == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                if function == 0 && header & 0x0080_0000 == 0 {
+                    multi = false;
+                }
+                if (header >> 16) & 0x7f != 1 {
+                    continue;
+                }
+                let buses = io.read32(bdf, 0x18);
+                if buses == u32::MAX {
+                    continue;
+                }
+                let secondary = ((buses >> 8) & 0xff) as u8;
+                let subordinate = ((buses >> 16) & 0xff) as u8;
+                if secondary == 0 || target_bus < secondary || target_bus > subordinate {
+                    continue;
+                }
+                report.bridges_found += 1;
+                let command = io.read32(bdf, 4);
+                if command == u32::MAX {
+                    report.bridges_failed += 1;
+                    continue;
+                }
+                if command & 4 != 0 {
+                    continue;
+                }
+                io.write32(bdf, 4, (command & 0xffff) | 4);
+                let readback = io.read32(bdf, 4);
+                if readback != u32::MAX && readback & 4 != 0 {
+                    report.bridges_enabled += 1;
+                } else {
+                    report.bridges_failed += 1;
+                }
+            }
+        }
+    }
+    report
+}

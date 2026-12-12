@@ -69,8 +69,12 @@ output directory.
 
 The experimental adapter preserves RootBridgeIo standard/compact addressing
 and segment-zero CF8 fallback, assigned BAR0 below 4 GiB, high reserved slots
-with the existing low fallback, identity DMA and WBINVD. It does not disconnect
-GOP or establish IOMMU mappings. PCI resources stay assigned unless ReBAR is
+with the existing low fallback, and WBINVD. When `EDKII_IOMMU_PROTOCOL` is
+present, it maps the transaction's DMA buffers for the target GPU handle and
+unmaps them after completion before OS handoff; when the protocol is absent, it
+uses identity DMA as in the C baseline. Before enabling BAR0, it ensures Bus
+Master Enable is set on upstream PCI-to-PCI bridges covering the target bus. It
+does not disconnect GOP. PCI resources stay assigned unless ReBAR is
 explicitly enabled after native completion. Reserved pages are
 retained on success and failure; allocation and copying follow the accepted
 memory-r1 sequence, constructing the zero image directly in radix leaves.

@@ -223,12 +223,27 @@ func (log efiLog) diagnosis() string {
 		prefix = "CMP40-CPU-RM: "
 	}
 	handoff := false
+	fwsecFailed := false
+	iommuError := false
 	for line := range strings.SplitSeq(string(body), "\n") {
 		event, ok := strings.CutPrefix(line, prefix)
 		if !ok {
 			continue
 		}
+		if strings.HasPrefix(event, "IOMMU_ERROR ") {
+			iommuError = true
+		}
+		if strings.Contains(event, "failed_at=Some(Fwsec)") {
+			fwsecFailed = true
+		}
 		if strings.HasPrefix(event, "ABORT ") {
+			if iommuError || fwsecFailed {
+				return label + T(
+					"Verified log records ABORT (FWSEC/DMA failed) — check BIOS Intel VT-d / IOMMU / Pre-Boot DMA Protection and Above 4G Decoding.",
+					"Проверенный журнал содержит ABORT (сбой FWSEC/DMA) — проверьте в BIOS Intel VT-d / IOMMU / Pre-Boot DMA Protection и Above 4G Decoding.",
+					"已校验的日志记录了 ABORT（FWSEC/DMA 失败）— 请检查 BIOS 中的 Intel VT-d / IOMMU / Pre-Boot DMA Protection 以及 Above 4G Decoding。",
+				)
+			}
 			return label + T("Verified log records ABORT.", "Проверенный журнал содержит ABORT.", "已校验的日志记录了 ABORT。")
 		}
 		if log.control == "full" && event == "HANDOFF_READY Full" || log.control == "zero" && event == "HANDOFF_READY Zero" {
