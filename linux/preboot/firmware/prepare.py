@@ -20,14 +20,59 @@ ROOT = Path(__file__).resolve().parents[3]
 PAYLOAD = ROOT / "windows/tools/unlock40x/v67_payload.bin"
 FULL_SHA256 = "de7288bcfb80c2d4b259a59e823c926ba0a9adcab594219cc6802c94257ce271"
 ZERO_SHA256 = "6e1f97567bc75b7389782226c73d52c07ae51d04c00fc7df975e5ec325463262"
+AUDIT_SHA256 = "e49997f3f9df80ee4853a32aeaff5349717fa4644f564c21b3901ffe7505825e"
 FULL_NAME = "v67-tu106-stock-handoff-610.43.03.bin"
 ZERO_NAME = "v67-tu106-locked-control-610.43.03.bin"
+AUDIT_NAME = "v67-tu106-l3-audit-610.43.03.bin"
+
+# PLM registers opened to 0xffffffff by the L3 audit payload.  The list matches
+# the l3_audit_gates table in kernel/unlock.c and the derived asset hash.
+AUDIT_GATES = (
+    0x000210E0,  # DEBUGCTRL_PLM
+    0x00088AB4,  # XVE_B_PLM
+    0x0008E1B0,  # XP3G_PLM0
+)
+AUDIT_TAIL_OFFSET = 0xBC3C
+AUDIT_TAIL_END = 0xBCB0
+AUDIT_BLOCK_STRIDE = 0x30
+AUDIT_PREV_BLOCK = (0xFF, 0xCBD, 0x10AA, 0xCBD, 0, 0, 0, 0x8403C4, 0xCBD, 0x1F89, 0, 0)
+AUDIT_TAIL = (0x0, 0xCBD, 0x10AA, 0x5FF, 0, 0, 0, 0x8E18, 0xC2, 0, 0, 0xCBD,
+              0xD27, 0, 0, 0, 0, 0, 0, 0, 0xCBD, 0xCBD, 0, 0, 0, 0, 0xCBD,
+              0x1CDD, 0x7C43)
 
 
 def checked(data: bytes, expected: str, name: str) -> bytes:
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"SHA-256 mismatch: {name}")
     return data
+
+
+def audit_payload(data: bytes) -> bytes:
+    """Append the L3 gate-open blocks to the validated stock-handoff chain.
+
+    Each 0x30-byte block carries the next gate value/address and executes the
+    preceding write through its 0x10AA slot.  The original terminal block is
+    moved after the added blocks, so the stock handoff and cleanup operands
+    remain byte-for-byte identical.
+    """
+    checked(data, FULL_SHA256, FULL_NAME)
+    if len(data) != 64000:
+        raise ValueError("invalid audit payload base size")
+    if struct.unpack_from("<12I", data, 0xBC0C) != AUDIT_PREV_BLOCK:
+        raise ValueError("unexpected audit payload handshake block")
+    tail = data[AUDIT_TAIL_OFFSET:AUDIT_TAIL_END]
+    if struct.unpack_from("<29I", tail) != AUDIT_TAIL:
+        raise ValueError("unexpected audit payload cleanup tail")
+    out = bytearray(data)
+    offset = AUDIT_TAIL_OFFSET
+    for gate in AUDIT_GATES:
+        struct.pack_into("<12I", out, offset, 0xFFFFFFFF, 0xCBD, 0x10AA, 0xCBD,
+                         0, 0, 0, gate, 0xCBD, 0x1F89, 0, 0)
+        offset += AUDIT_BLOCK_STRIDE
+    if offset + len(tail) > 0xF900:
+        raise ValueError("audit payload chain exceeds writable payload area")
+    out[offset:offset + len(tail)] = tail
+    return checked(bytes(out), AUDIT_SHA256, AUDIT_NAME)
 
 
 def selector_payloads(data: bytes) -> dict[str, bytes]:
@@ -86,8 +131,10 @@ def prepare(cache: Path, output: Path, offline: bool) -> None:
         notice = package["notice"]
         (assets / "NVIDIA-FIRMWARE-LICENSE.txt").write_bytes(
             checked(extract_member(package_path, notice["path"]), notice["sha256"], notice["path"]))
-        for name, blob in selector_payloads(PAYLOAD.read_bytes()).items():
+        payload = PAYLOAD.read_bytes()
+        for name, blob in selector_payloads(payload).items():
             (assets / name).write_bytes(blob)
+        (assets / AUDIT_NAME).write_bytes(audit_payload(payload))
         legacy = checked(build_payload(), manifest["tu102_payload"]["sha256"], "legacy V67")
         (assets / "v67-tu102-610.43.03.bin").write_bytes(legacy)
         output.mkdir(parents=True, exist_ok=True)

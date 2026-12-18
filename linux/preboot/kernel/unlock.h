@@ -12,6 +12,6 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
                        bool loader_fb_control, bool loader_virtual_control,
                        bool loader_native_fbif, bool loader_native_addresses,
                        bool loader_native_physical, unsigned int loader_boundary,
-                       bool unload_full_wpr, bool small_wpr_heap);
+                       bool unload_full_wpr, bool small_wpr_heap, bool l3_audit);
 
 #endif

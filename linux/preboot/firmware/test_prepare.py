@@ -3,13 +3,16 @@
 import io
 import json
 from pathlib import Path
+import struct
 import subprocess
 import tarfile
 import tempfile
 import unittest
 from fetch_artifacts import MANIFEST, inputs
 from generate_v67 import extract_member
-from prepare import PAYLOAD, FULL_NAME, ZERO_NAME, checked, selector_payloads
+from prepare import (PAYLOAD, FULL_NAME, ZERO_NAME, AUDIT_NAME, AUDIT_GATES,
+                     AUDIT_TAIL_OFFSET, AUDIT_TAIL_END, audit_payload, checked,
+                     selector_payloads)
 
 
 class PayloadTests(unittest.TestCase):
@@ -27,6 +30,30 @@ class PayloadTests(unittest.TestCase):
         for data in (bytes(corrupt), full[:-1], b""):
             with self.assertRaises(ValueError):
                 selector_payloads(data)
+            with self.assertRaises(ValueError):
+                audit_payload(data)
+
+    def test_audit_payload_extends_only_gate_chain(self):
+        full = PAYLOAD.read_bytes()
+        audit = audit_payload(full)
+        self.assertEqual(len(audit), 64000)
+        self.assertEqual(audit[:AUDIT_TAIL_OFFSET], full[:AUDIT_TAIL_OFFSET])
+        stride = 0x30
+        for index, gate in enumerate(AUDIT_GATES):
+            block = struct.unpack_from("<12I", audit, AUDIT_TAIL_OFFSET + index * stride)
+            self.assertEqual(block, (0xffffffff, 0xcbd, 0x10aa, 0xcbd, 0, 0, 0,
+                                     gate, 0xcbd, 0x1f89, 0, 0))
+        tail_offset = AUDIT_TAIL_OFFSET + stride * len(AUDIT_GATES)
+        tail = full[AUDIT_TAIL_OFFSET:AUDIT_TAIL_END]
+        self.assertEqual(audit[tail_offset:tail_offset + len(tail)], tail)
+        self.assertEqual(audit[tail_offset + len(tail):],
+                         full[tail_offset + len(tail):])
+        for offset in (0xF95C, 0xF974, 0xF988, 0xF9A4, 0xBB20, 0xBB38,
+                       0xBB4C, 0xBB68, 0xBB7C, 0xBB98, 0xBBAC, 0xBBC8,
+                       0xBBDC, 0xBBF8, 0xBC0C, 0xBC28):
+            self.assertEqual(audit[offset:offset + 4], full[offset:offset + 4])
+        with self.assertRaises(ValueError):
+            audit_payload(audit[:1])
 
     def test_artifact_hash_mismatch_rejected(self):
         with self.assertRaises(ValueError):

@@ -16,7 +16,7 @@ MODULE_PARM_DESC(target, "Exact PCI address of one CMP40HX in domain:bus:slot.fu
 
 static char *mode = "inspect";
 module_param(mode, charp, 0444);
-MODULE_PARM_DESC(mode, "inspect/sec2_timeline: read only; sec2_ports/sec2_vm: diagnostic reads with restored ports/window; direct: SS0/SS1; unlock: Booter; gen2_runtime: idle-driver PCIe experiment");
+MODULE_PARM_DESC(mode, "inspect/sec2_timeline: read only; sec2_ports/sec2_vm: diagnostic reads with restored ports/window; direct: SS0/SS1; unlock: Booter; l3_audit: read-only L3 fuse/link audit; gen2_runtime: idle-driver PCIe experiment");
 static bool timeline_armed;
 module_param(timeline_armed, bool, 0444);
 MODULE_PARM_DESC(timeline_armed, "Read-only SEC2 timeline is sampling; start the first native query now");
@@ -95,16 +95,17 @@ MODULE_PARM_DESC(gen2_link_status, "Live PCIe Link Status after the Gen2 experim
 static int __init cmp40_preboot_init(void)
 {
     struct pci_dev *pdev = NULL;
-    bool unlock, do_gen2, runtime_gen2;
+    bool unlock, do_gen2, runtime_gen2, l3_audit;
     int ret;
 
     /* No wildcard selection, implicit writes, detach or background work. */
     if (!target || strlen(target) != 12)
         return -EINVAL;
-    if (!mode || (strcmp(mode, "inspect") && strcmp(mode, "unlock") && strcmp(mode, "direct") && strcmp(mode, "sec2_ports") && strcmp(mode, "sec2_vm") && strcmp(mode, "sec2_timeline") && strcmp(mode, "gen2_runtime")))
+    if (!mode || (strcmp(mode, "inspect") && strcmp(mode, "unlock") && strcmp(mode, "direct") && strcmp(mode, "l3_audit") && strcmp(mode, "sec2_ports") && strcmp(mode, "sec2_vm") && strcmp(mode, "sec2_timeline") && strcmp(mode, "gen2_runtime")))
         return -EINVAL;
     runtime_gen2 = !strcmp(mode, "gen2_runtime");
-    unlock = !strcmp(mode, "unlock") || !strcmp(mode, "direct");
+    l3_audit = !strcmp(mode, "l3_audit");
+    unlock = !strcmp(mode, "unlock") || !strcmp(mode, "direct") || l3_audit;
     if (!gen2 || (strcmp(gen2, "off") && strcmp(gen2, "prepare") && strcmp(gen2, "targets") && strcmp(gen2, "retrain")) ||
         !gen2_policy || (strcmp(gen2_policy, "rmw") && strcmp(gen2_policy, "windows")))
         return -EINVAL;
@@ -126,6 +127,12 @@ static int __init cmp40_preboot_init(void)
     if (unload_full_wpr && !unload_before_down)
         return -EINVAL;
     if (!strcmp(mode, "unlock") && small_wpr_heap && (!stock_handoff || !driver_handoff || signed_unload || loader_boundary))
+        return -EINVAL;
+    if (l3_audit && (!stock_handoff || !driver_handoff || !small_wpr_heap ||
+                     locked_control || signed_unload || loader_control ||
+                     mmu_invalidate || unload_before_down || unload_full_wpr ||
+                     loader_fb_control || loader_virtual_control || loader_native_fbif ||
+                     loader_native_addresses || loader_native_physical || loader_boundary))
         return -EINVAL;
     if (loader_control && (signed_unload || strcmp(mode, "unlock") || !stock_handoff || !driver_handoff))
         return -EINVAL;
@@ -217,10 +224,12 @@ static int __init cmp40_preboot_init(void)
         if (do_gen2)
             cmp40_gen2_snapshot(pdev, "before_compute");
         ret = turing_unlock_card(pdev, &resources_retained, driver_handoff,
-                                 stock_handoff, locked_control, signed_unload, loader_control, mmu_invalidate, unload_before_down, loader_fb_control, loader_virtual_control, loader_native_fbif, loader_native_addresses, loader_native_physical, loader_boundary, unload_full_wpr, small_wpr_heap);
+                                 stock_handoff, locked_control, signed_unload, loader_control, mmu_invalidate, unload_before_down, loader_fb_control, loader_virtual_control, loader_native_fbif, loader_native_addresses, loader_native_physical, loader_boundary, unload_full_wpr, small_wpr_heap, l3_audit);
         if (!ret)
-            pci_info(pdev, "CMPUNLOCKER: PRE_DRIVER_%s_PASS (verify native driver and workload next)\n",
-                     locked_control ? "CONTROL" : "UNLOCK");
+            pci_info(pdev, "CMPUNLOCKER: %s\n",
+                     l3_audit ? "L3_AUDIT_PASS (read-only fuse gate audit; verify L3_AUDIT gate restoration)" :
+                     locked_control ? "PRE_DRIVER_CONTROL_PASS (verify native driver and workload next)" :
+                                      "PRE_DRIVER_UNLOCK_PASS (verify native driver and workload next)");
         /* turing_unlock_card has already freed DMA and restored device state.
          * Keep link errors out of its FLR cleanup and unlock_error entirely.
          */

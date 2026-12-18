@@ -174,6 +174,28 @@ sudo modprobe -r cmp40_preboot
 SEC2/loader controls remain in the source for reproducing the research;
 they are not part of the installation procedure.
 
+### Read-only L3 fuse and link audit
+
+`mode=l3_audit` is an experimental read-only audit for an unbound CMP 40HX on a
+cold boot. It runs the stock-handoff Booter flow with a hash-pinned payload
+that opens the fuse-controller, XVE and XP3G privilege masks, reads the RIR
+rows with `FUSECTRL=CMD_READ`, checks the protected fuse status registers and
+reads the XVE/XP3G link registers. The module never writes `FUSEWDATA` and
+never issues `FUSECTRL=CMD_WRITE`. Opened masks are restored before driver
+handoff, and every value is logged with the `L3_AUDIT:` prefix. The mode
+requires the default `stock_handoff=1`, `driver_handoff=1` and
+`small_wpr_heap=1`.
+
+```bash
+sudo modprobe cmp40_preboot target=0000:01:00.0 mode=l3_audit
+sudo dmesg | rg 'L3_AUDIT'
+```
+
+A `GATE_RESTORE_FAILED` line means at least one mask stayed open; power off
+before loading a GPU driver. The extended ROP chain and register reads await
+hardware validation; the offline checks cover payload generation, hash
+pinning and module build.
+
 ## Automatic unlock with mkinitcpio
 
 The optional [cmp40-unlock install hook](mkinitcpio/cmp40-unlock) runs compute

@@ -68,8 +68,12 @@
   "limitation": "Pinned 610 firmware is used only by the pre-driver transaction. Native proprietary drivers 610.43.03, 615.78.08 and 620.70.06 validated on one 8-GiB CMP40HX. The 620.70.06 tests on kernel 7.3.3 confirmed compute, numerical WMMA and runtime Gen2 after driver unload following power-on; the initramfs hook before the first NVIDIA initialization was not tested. Those version-specific runs used GSP OFF. A later proprietary Linux hardware test with GSP enabled also retained compute unlock.",
   "cmp40hx_payloads": {
     "v67-tu106-stock-handoff-610.43.03.bin": "de7288bcfb80c2d4b259a59e823c926ba0a9adcab594219cc6802c94257ce271",
-    "v67-tu106-locked-control-610.43.03.bin": "6e1f97567bc75b7389782226c73d52c07ae51d04c00fc7df975e5ec325463262"
+    "v67-tu106-locked-control-610.43.03.bin": "6e1f97567bc75b7389782226c73d52c07ae51d04c00fc7df975e5ec325463262",
+    "v67-tu106-l3-audit-610.43.03.bin": "e49997f3f9df80ee4853a32aeaff5349717fa4644f564c21b3901ffe7505825e"
   },
+  "l3_audit_gates": [
+    "0x000210e0", "0x00088ab4", "0x0008e1b0"
+  ],
   "legacy_firmware_package": {
     "name": "nvidia-utils binary package used for exact firmware extraction",
     "version": "610.43.03-1",

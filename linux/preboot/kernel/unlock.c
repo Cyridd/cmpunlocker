@@ -40,6 +40,7 @@
 #define V67_FILE "cmp40-preboot/610.43.03/v67-tu102-610.43.03.bin"
 #define STOCK_HANDOFF_FILE "cmp40-preboot/610.43.03/v67-tu106-stock-handoff-610.43.03.bin"
 #define LOCKED_CONTROL_FILE "cmp40-preboot/610.43.03/v67-tu106-locked-control-610.43.03.bin"
+#define L3_AUDIT_FILE "cmp40-preboot/610.43.03/v67-tu106-l3-audit-610.43.03.bin"
 #define GSP_FILE "cmp40-preboot/610.43.03/gsp_tu10x.bin"
 #define BOOT_FILE "cmp40-preboot/610.43.03/gsp_boot_tu102.bin"
 #define BOOT_DESC_FILE "cmp40-preboot/610.43.03/gsp_boot_desc_tu102.bin"
@@ -47,6 +48,43 @@
 
 #define TU_V67_SIZE 0xfa00u
 #define TU_SEC2_BL_SIZE 768u
+
+/* Read-only L3 audit: fuse controller and link register windows. */
+#define FUSE_BASE 0x00021000u
+#define FUSE_CTRL (FUSE_BASE + 0x000u)
+#define FUSE_ADDR (FUSE_BASE + 0x004u)
+#define FUSE_RDATA (FUSE_BASE + 0x008u)
+#define FUSE_WDATA (FUSE_BASE + 0x00cu)
+#define FUSE_EN_SW_OVERRIDE (FUSE_BASE + 0x040u)
+#define FUSE_IFF_RECORD (FUSE_BASE + 0x050u)
+#define FUSE_DEBUGCTRL (FUSE_BASE + 0x060u)
+#define FUSE_EN_PROGRAM (FUSE_BASE + 0x078u)
+#define FUSE_DIS_PROGRAM (FUSE_BASE + 0x07cu)
+#define FUSE_STATUS_80 (FUSE_BASE + 0x080u)
+#define FUSE_DISABLE_SW_OVERRIDE_STATUS (FUSE_BASE + 0x084u)
+#define FUSE_STATUS_88 (FUSE_BASE + 0x088u)
+#define FUSE_OPT_FEATURES_OVERRIDE_DISABLE (FUSE_BASE + 0x3f0u)
+#define FUSE_WDATA_WR_SECURE (FUSE_BASE + 0x48cu)
+#define FUSE_DEBUGCTRL_RWL 2u
+#define FUSE_CTRL_CMD_READ 1u
+#define FUSE_CTRL_CMD_MASK 3u
+#define FUSE_CTRL_STATE_MASK (0x1fu << 16)
+#define FUSE_CTRL_STATE_IDLE (4u << 16)
+#define FUSE_RIR_ROWS 8u
+
+struct l3_audit_gate {
+	u32 addr;
+	u32 restore;
+	const char *name;
+};
+
+/* Stock closures observed on TU106/TU10x boards; the payload opens each gate
+ * to 0xffffffff and the host restores the saved or canonical closed value. */
+static const struct l3_audit_gate l3_audit_gates[] = {
+	{ 0x000210e0u, 0xffffff8fu, "DEBUGCTRL_PLM" },
+	{ 0x00088ab4u, 0xffffff8fu, "XVE_B_PLM" },
+	{ 0x0008e1b0u, 0xffffff8fu, "XP3G_PLM0" },
+};
 
 /* Transient coherent-sysmem staging must not leak into the native driver. */
 static const u32 tu_fbif_offsets[] = {
@@ -81,6 +119,10 @@ struct tu_work {
 	bool retained;
 	bool stock_handoff;
 	bool locked_control;
+	bool l3_audit;
+	bool audit_armed;
+	u32 audit_before[ARRAY_SIZE(l3_audit_gates)];
+	u32 audit_restore[ARRAY_SIZE(l3_audit_gates)];
 	bool unload_before_down;
 	bool unload_full_wpr;
 	bool small_wpr_heap;
@@ -140,6 +182,279 @@ static int poll(struct tu_work *w, u32 off, u32 mask, u32 expect, unsigned int u
 		}
 		usleep_range(50, 100);
 	}
+}
+
+static bool audit_poison(u32 v)
+{
+	return (v & 0xffff0000u) == 0xbadf0000u;
+}
+
+static void audit_note_reg(struct tu_work *w, const char *name, u32 off)
+{
+	u32 v = rd(w, off);
+
+	GU_NOTE("L3_AUDIT: %s reg=%#x value=%#x%s\n", name, off, v,
+		audit_poison(v) ? " blocked" : "");
+}
+
+/* Strictly read-only fuse audit: only CMD_READ (1) is issued on FUSECTRL,
+ * FUSEWDATA is never written and must remain zero, and DEBUGCTRL.RWL is
+ * cleared before returning. */
+static int audit_rir_read_row(struct tu_work *w, u32 row, u32 *out)
+{
+	int rc;
+
+	if (rd(w, FUSE_WDATA) != 0)
+		return -EPERM;
+	wr(w, FUSE_ADDR, row);
+	if (rd(w, FUSE_ADDR) != row)
+		return -ERANGE;
+	wr(w, FUSE_CTRL, FUSE_CTRL_CMD_READ);
+	/* Give the controller time to leave IDLE before polling it. */
+	udelay(5);
+	rc = poll(w, FUSE_CTRL, FUSE_CTRL_STATE_MASK, FUSE_CTRL_STATE_IDLE,
+		  200000, false);
+	if (rc)
+		return rc;
+	*out = rd(w, FUSE_RDATA);
+	if (rd(w, FUSE_WDATA) != 0)
+		return -EPERM;
+	return 0;
+}
+
+static void audit_fuse_rir(struct tu_work *w)
+{
+	u32 ctrl = rd(w, FUSE_CTRL);
+	u32 addr = rd(w, FUSE_ADDR);
+	u32 dbg = rd(w, FUSE_DEBUGCTRL);
+	u32 wdata = rd(w, FUSE_WDATA);
+	u32 first[FUSE_RIR_ROWS], second[FUSE_RIR_ROWS];
+	u32 v;
+	unsigned int row;
+	bool pass_diff = false;
+	int rc;
+
+	GU_NOTE("L3_AUDIT: FUSE_PRE ctrl=%#x addr=%#x debug=%#x wdata=%#x en_prog=%#x dis_prog=%#x sw_ovr_dis=%#x\n",
+		ctrl, addr, dbg, wdata, rd(w, FUSE_EN_PROGRAM),
+		rd(w, FUSE_DIS_PROGRAM), rd(w, FUSE_DISABLE_SW_OVERRIDE_STATUS));
+	if (audit_poison(ctrl) || (ctrl & FUSE_CTRL_STATE_MASK) != FUSE_CTRL_STATE_IDLE ||
+	    (ctrl & FUSE_CTRL_CMD_MASK) != 0) {
+		GU_NOTE("L3_AUDIT: RIR_READ_SKIPPED fuse_ctrl_busy ctrl=%#x\n", ctrl);
+		return;
+	}
+	if (wdata != 0) {
+		GU_NOTE("L3_AUDIT: RIR_READ_SKIPPED fusewdata_nonzero=%#x\n", wdata);
+		return;
+	}
+	if (audit_poison(dbg)) {
+		GU_NOTE("L3_AUDIT: RIR_READ_SKIPPED debugctrl_unreadable=%#x\n", dbg);
+		return;
+	}
+
+	wr(w, FUSE_CTRL, 0);
+	wr(w, FUSE_DEBUGCTRL, dbg | FUSE_DEBUGCTRL_RWL);
+	v = rd(w, FUSE_DEBUGCTRL);
+	if (!(v & FUSE_DEBUGCTRL_RWL)) {
+		GU_NOTE("L3_AUDIT: RIR_RWL_BLOCKED debugctrl=%#x\n", v);
+		goto restore;
+	}
+	GU_NOTE("L3_AUDIT: RIR_RWL_LATCHED debugctrl=%#x\n", v);
+
+	for (row = 0; row < FUSE_RIR_ROWS; row++) {
+		rc = audit_rir_read_row(w, row, &first[row]);
+		if (rc) {
+			GU_NOTE("L3_AUDIT: RIR_READ_FAILED pass=0 row=%u rc=%d ctrl=%#x\n",
+				row, rc, rd(w, FUSE_CTRL));
+			goto restore;
+		}
+		GU_NOTE("L3_AUDIT: RIR_ROW pass=0 row=%u value=%#x\n", row, first[row]);
+	}
+	for (row = FUSE_RIR_ROWS; row-- > 0;) {
+		rc = audit_rir_read_row(w, row, &second[row]);
+		if (rc) {
+			GU_NOTE("L3_AUDIT: RIR_READ_FAILED pass=1 row=%u rc=%d ctrl=%#x\n",
+				row, rc, rd(w, FUSE_CTRL));
+			goto restore;
+		}
+		GU_NOTE("L3_AUDIT: RIR_ROW pass=1 row=%u value=%#x\n", row, second[row]);
+	}
+	for (row = 0; row < FUSE_RIR_ROWS; row++)
+		if (first[row] != second[row])
+			pass_diff = true;
+	GU_NOTE("L3_AUDIT: RIR_PASS_DIFF pass_diff=%u\n", pass_diff);
+
+restore:
+	if (rd(w, FUSE_WDATA) != 0)
+		GU_ERROR("L3_AUDIT: FUSEWDATA_CHANGED value=%#x\n", rd(w, FUSE_WDATA));
+	v = rd(w, FUSE_DEBUGCTRL);
+	if (!audit_poison(v) && (v & FUSE_DEBUGCTRL_RWL)) {
+		wr(w, FUSE_DEBUGCTRL, v & ~FUSE_DEBUGCTRL_RWL);
+		GU_NOTE("L3_AUDIT: DEBUGCTRL_RESTORED value=%#x\n", rd(w, FUSE_DEBUGCTRL));
+	}
+	wr(w, FUSE_CTRL, 0);
+	if (!audit_poison(addr))
+		wr(w, FUSE_ADDR, addr);
+	GU_NOTE("L3_AUDIT: FUSE_POST ctrl=%#x addr=%#x debug=%#x wdata=%#x\n",
+		rd(w, FUSE_CTRL), rd(w, FUSE_ADDR), rd(w, FUSE_DEBUGCTRL), rd(w, FUSE_WDATA));
+}
+
+static void audit_link_regs(struct tu_work *w)
+{
+	static const struct {
+		u32 off;
+		const char *name;
+	} regs[] = {
+		{ 0x00088050u, "XVE_8050" },
+		{ 0x00088084u, "XVE_LINK_CAP" },
+		{ 0x00088088u, "XVE_LINK_STATUS" },
+		{ 0x000880a4u, "XVE_LINK_CAP2" },
+		{ 0x000880a8u, "XVE_LINK_CTRL2" },
+		{ 0x0008841cu, "XVE_PRIV_MISC1" },
+		{ 0x0008860cu, "XVE_VSEC_DEVICE" },
+		{ 0x00088610u, "XVE_VSEC_HIERARCHY" },
+		{ 0x00088708u, "XVE_8708" },
+		{ 0x0008872cu, "XVE_FUSE_OVERRIDE" },
+		{ 0x00088dccu, "XVE_8DCC" },
+		{ 0x0008e13cu, "XP3G_8E13C" },
+		{ 0x0008e100u, "XP3G_STATUS0" },
+		{ 0x0008e10cu, "XP3G_STATUS3" },
+		{ 0x0008e110u, "XP3G_OVR0" },
+		{ 0x0008e120u, "XP3G_VAL0" },
+		{ 0x0008e130u, "XP3G_8E130" },
+	};
+	unsigned int i;
+	u32 off;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		audit_note_reg(w, regs[i].name, regs[i].off);
+	for (off = 0x0008e0d8u; off <= 0x0008e0fcu; off += 4) {
+		u32 v = rd(w, off);
+
+		GU_NOTE("L3_AUDIT: XP3G_HIDDEN reg=%#x value=%#x%s\n", off, v,
+			audit_poison(v) ? " blocked" : "");
+	}
+}
+
+static bool audit_gate_open(u32 v)
+{
+	return !audit_poison(v) && (v & 0x10u);
+}
+
+static bool audit_gate_closed(u32 v)
+{
+	return v != 0xffffffffu && !audit_poison(v) && !(v & 0x10u);
+}
+
+static bool audit_bar_ready(struct tu_work *w)
+{
+	u32 boot = rd(w, 0);
+
+	return !bad(boot) && ((boot >> 20) & 0x1ffu) == 0x166u;
+}
+
+static int audit_gate_restore(struct tu_work *w)
+{
+	unsigned int i;
+	int ret = 0;
+
+	for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
+		const struct l3_audit_gate *g = &l3_audit_gates[i];
+		u32 before = w->audit_before[i];
+		u32 restore = w->audit_restore[i];
+		u32 got = rd(w, g->addr);
+
+		GU_NOTE("L3_AUDIT: GATE %s addr=%#x before=%#x post=%#x restore=%#x\n",
+			g->name, g->addr, before, got, restore);
+		if (got == before || got == restore) {
+			GU_NOTE("L3_AUDIT: GATE_RESTORED %s addr=%#x value=%#x\n",
+				g->name, g->addr, got);
+			continue;
+		}
+		if (audit_gate_open(got)) {
+			u32 after;
+
+			wr(w, g->addr, restore);
+			after = rd(w, g->addr);
+			if (after == restore) {
+				GU_NOTE("L3_AUDIT: GATE_RESTORED %s addr=%#x after=%#x\n",
+					g->name, g->addr, after);
+				continue;
+			}
+			if (audit_poison(before) && audit_poison(after)) {
+				GU_NOTE("L3_AUDIT: GATE_RESTORED %s addr=%#x after=%#x\n",
+					g->name, g->addr, after);
+				continue;
+			}
+			if (audit_gate_closed(after)) {
+				GU_NOTE("L3_AUDIT: GATE_RESTORED_PARTIAL %s addr=%#x after=%#x wanted=%#x\n",
+					g->name, g->addr, after, restore);
+				continue;
+			}
+			GU_ERROR("L3_AUDIT: GATE_RESTORE_FAILED %s addr=%#x after=%#x wanted=%#x\n",
+				 g->name, g->addr, after, restore);
+			ret = -EIO;
+			continue;
+		}
+		GU_ERROR("L3_AUDIT: GATE_UNEXPECTED %s addr=%#x before=%#x post=%#x\n",
+			 g->name, g->addr, before, got);
+		ret = -EIO;
+	}
+	return ret;
+}
+
+static void audit_recover_gates(struct tu_work *w)
+{
+	unsigned int i;
+
+	if (!audit_bar_ready(w)) {
+		GU_NOTE("L3_AUDIT: ERROR_PATH_RESTORE_SKIPPED bus_unready boot0=%#x\n",
+			rd(w, 0));
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
+		const struct l3_audit_gate *g = &l3_audit_gates[i];
+		u32 before = w->audit_before[i];
+		u32 restore = w->audit_restore[i];
+		u32 got = rd(w, g->addr);
+
+		if (got == before || !audit_gate_open(got))
+			continue;
+		if (rd(w, g->addr) != got)
+			continue;
+		wr(w, g->addr, restore);
+		GU_NOTE("L3_AUDIT: ERROR_PATH_RESTORE %s addr=%#x after=%#x wanted=%#x\n",
+			g->name, g->addr, rd(w, g->addr), restore);
+	}
+}
+
+static int run_l3_audit(struct tu_work *w)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
+		u32 v = rd(w, l3_audit_gates[i].addr);
+
+		GU_NOTE("L3_AUDIT: GATE_PRE %s addr=%#x value=%#x\n",
+			l3_audit_gates[i].name, l3_audit_gates[i].addr, v);
+	}
+	audit_note_reg(w, "FUSECTRL", FUSE_CTRL);
+	audit_note_reg(w, "FUSEADDR", FUSE_ADDR);
+	audit_note_reg(w, "FUSERDATA", FUSE_RDATA);
+	audit_note_reg(w, "FUSEWDATA", FUSE_WDATA);
+	audit_note_reg(w, "EN_SW_OVERRIDE", FUSE_EN_SW_OVERRIDE);
+	audit_note_reg(w, "IFF_RECORD", FUSE_IFF_RECORD);
+	audit_note_reg(w, "DEBUGCTRL", FUSE_DEBUGCTRL);
+	audit_note_reg(w, "FUSE_EN_PROGRAM", FUSE_EN_PROGRAM);
+	audit_note_reg(w, "FUSE_DIS_PROGRAM", FUSE_DIS_PROGRAM);
+	audit_note_reg(w, "FUSE_STATUS_80", FUSE_STATUS_80);
+	audit_note_reg(w, "DISABLE_SW_OVERRIDE_STATUS", FUSE_DISABLE_SW_OVERRIDE_STATUS);
+	audit_note_reg(w, "FUSE_STATUS_88", FUSE_STATUS_88);
+	audit_note_reg(w, "FUSE_OPT_FEATURES_OVERRIDE_DISABLE",
+		       FUSE_OPT_FEATURES_OVERRIDE_DISABLE);
+	audit_note_reg(w, "WDATA_WR_SECURE", FUSE_WDATA_WR_SECURE);
+	audit_fuse_rir(w);
+	audit_link_regs(w);
+	return audit_gate_restore(w);
 }
 
 static int wait_gfw(struct tu_work *w)
@@ -1141,12 +1456,12 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
                        bool loader_fb_control, bool loader_virtual_control,
                        bool loader_native_fbif, bool loader_native_addresses,
                        bool loader_native_physical, unsigned int loader_boundary,
-                       bool unload_full_wpr, bool small_wpr_heap)
+                       bool unload_full_wpr, bool small_wpr_heap, bool l3_audit)
 {
 	struct tu_work *w;
 	u16 command;
 	u32 plm, ss0, ss1, readout, wpr_lo, wpr_hi, boot_state, i;
-	int ret, cleanup;
+	int ret, cleanup, audit_ret = 0;
 
 	*retained = false;
 	w = kzalloc(sizeof(*w), GFP_KERNEL);
@@ -1155,6 +1470,7 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	w->pdev = pci_dev_get(pdev);
 	w->stock_handoff = stock_handoff;
 	w->locked_control = locked_control;
+	w->l3_audit = l3_audit;
 	w->unload_before_down = unload_before_down;
 	w->unload_full_wpr = unload_full_wpr;
 	w->small_wpr_heap = small_wpr_heap;
@@ -1187,7 +1503,8 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 			goto out;
 	}
 	ret = turing_unlock_request_scoped(&pdev->dev, &w->v67_fw,
-		locked_control ? LOCKED_CONTROL_FILE : (stock_handoff ? STOCK_HANDOFF_FILE : V67_FILE));
+		l3_audit ? L3_AUDIT_FILE :
+		(locked_control ? LOCKED_CONTROL_FILE : (stock_handoff ? STOCK_HANDOFF_FILE : V67_FILE)));
 	if (ret)
 		goto out;
 	if (w->v67_fw->size != TU_V67_SIZE) {
@@ -1451,6 +1768,30 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 		if (ret)
 			goto out;
 	}
+	if (l3_audit) {
+		u32 ctrl = rd(w, FUSE_CTRL), wdata = rd(w, FUSE_WDATA);
+
+		if (bad(ctrl) || (ctrl & FUSE_CTRL_STATE_MASK) != FUSE_CTRL_STATE_IDLE ||
+		    (ctrl & FUSE_CTRL_CMD_MASK) != 0 || wdata != 0) {
+			GU_ERROR("L3_AUDIT: refusing dirty fuse controller ctrl=%#x wdata=%#x\n",
+				 ctrl, wdata);
+			ret = GU_DIAG(-EBUSY);
+			goto out;
+		}
+		for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
+			u32 v = rd(w, l3_audit_gates[i].addr);
+
+			w->audit_before[i] = v;
+			if (audit_gate_open(v)) {
+				GU_ERROR("L3_AUDIT: gate already open %s addr=%#x value=%#x\n",
+					 l3_audit_gates[i].name, l3_audit_gates[i].addr, v);
+				ret = GU_DIAG(-EBUSY);
+				goto out;
+			}
+			w->audit_restore[i] = bad(v) ? l3_audit_gates[i].restore : v;
+		}
+		w->audit_armed = true;
+	}
 	ret = sec_hs_fire(w, lower_32_bits(w->meta_dma), upper_32_bits(w->meta_dma), false, false);
 	if (ret)
 		goto out;
@@ -1470,6 +1811,13 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 		   rd(w, SEC_BASE + 0x3c4) != 0xff) {
 		ret = GU_DIAG(-EIO);
 		goto out;
+	}
+	if (l3_audit) {
+		audit_ret = run_l3_audit(w);
+		if (audit_ret) {
+			ret = GU_DIAG(audit_ret);
+			goto out;
+		}
 	}
 	ss0 = rd(w, TU_FEAT_SS0);
 	ss1 = rd(w, TU_FEAT_SS1);
@@ -1496,6 +1844,8 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	if (!ret && mmu_invalidate)
 		ret = invalidate_mmu_handoff(w);
 out:
+	if (ret && l3_audit && w->audit_armed && w->bar)
+		audit_recover_gates(w);
 	if (ret && w->bar && (w->gsp_started || w->sec_started)) {
 		cleanup = tu_flr(w);
 		if (cleanup)
@@ -1605,6 +1955,7 @@ MODULE_FIRMWARE(UNLOAD_FILE);
 MODULE_FIRMWARE(V67_FILE);
 MODULE_FIRMWARE(STOCK_HANDOFF_FILE);
 MODULE_FIRMWARE(LOCKED_CONTROL_FILE);
+MODULE_FIRMWARE(L3_AUDIT_FILE);
 MODULE_FIRMWARE(GSP_FILE);
 MODULE_FIRMWARE(BOOT_FILE);
 MODULE_FIRMWARE(BOOT_DESC_FILE);
