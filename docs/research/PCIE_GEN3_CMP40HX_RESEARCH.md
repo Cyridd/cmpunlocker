@@ -112,10 +112,16 @@ remaining software and board questions:
   `https://github.com/tinhnguyenxuan/ASUS-CMP40HX-TU106-Reverse-Engineering`
   (`d3_pcb_chains.json`, accessed 2026-12-18) connects GPU ball `BE7` to
   `GPIO26_FP_FUSE` (`R274` to `GND`) and ball `BD14` to `FP_FUSE_GPU` (`C181`
-  to `GND`). Physical population of the fuse-programming power switch on
-  retail CMP 40HX PCBs has not been inspected. All other functional GPIO
-  differences between the two ROMs are the five display HPD lines (`14, 17,
-  18, 24, 27`).
+  to `GND`). On a reference TU106 netlist
+  (`https://github.com/Lightiam/tapeout_07`,
+  `08_fab_release/netlist/msi_reference/msi_rtx2070_netlist.csv`, accessed
+  2026-12-18), a 6-pin load switch (`U518`) gates `1V8_AON` onto `FP_FUSE_GPU`
+  when `GPIO26_FP_FUSE` is asserted. Physical inspection of the test ASUS CMP
+  40HX PCB (and six additional ASUS CMP 40HX boards shown in public teardowns)
+  found both `C181` and `R274` unpopulated (`DNP`/`NO_STUFF`). The external
+  `FP_FUSE_GPU` (`VQPS`) programming supply circuit is omitted on stock retail
+  boards, which blocks software-only fuse programming without a hardware
+  modification. All other functional GPIO differences between the two ROMs are the five display HPD lines (`14, 17, 18, 24, 27`).
 - The VBIOS PCIe devinit script (`BIT 'I'`) and its `SUB_DIRECT` subroutine
   contain identical `0x0008c040` Gen2 and Gen3 speed-selection branches and
   identical condition checks on `0x00001404`, `0x00088088` and `0x0008c040` in
@@ -438,7 +444,7 @@ bit 0` for `0x021250` and `chain=2, block=61 bits 1:0` for `0x02157c` and
 `0x021580`), with no IFF lock, no PCIe OTP defective bit, 42 blank FF rows,
 and 8 blank RIR rows on the test card. Remaining hardware barriers for any
 fuse-level route are the `WDATA_WR_SECURE` / `FUSEWDATA_PLM` gate (`0x02148c =
-1`, `0x0210f4 = 0xffffff8f`), unverified physical population of the
-`FP_FUSE_GPU` (`VQPS`) power switch on retail ASUS CMP 40HX boards, and the
-unverified Turing Row 0 bit layout and RIR record encoding. The tested
-kernel, GSP and MMIO overrides do not provide a safe Gen3 unlock.
+1`, `0x0210f4 = 0xffffff8f`), the unpopulated (`DNP`/`NO_STUFF`) `FP_FUSE_GPU`
+(`VQPS`) supply circuit on stock ASUS CMP 40HX boards (confirmed at `C181` and
+`R274`), and the unverified Turing Row 0 bit layout and RIR record encoding.
+The tested kernel, GSP and MMIO overrides do not provide a safe Gen3 unlock.
