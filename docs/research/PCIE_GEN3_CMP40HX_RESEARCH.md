@@ -5,6 +5,139 @@ PCIe Gen2 x16. This document records the Gen3 investigation so that future
 work can start from the observed hardware boundary instead of repeating the
 same runtime experiments.
 
+## Fuse array, RIR, VBIOS and driver findings (December 18, 2026)
+
+A full read-only 256-row fuse dump (`FUSECTRL = CMD_READ`, two passes with
+`pass_diff = 0`, `PMC_BOOT_0 = 0x166000a1`) on the test CMP 40HX was compared
+against 16 CMP 40HX (`10de:1f0b`), 3 RTX 2060 Super (`10de:1f06`), 5 RTX 2070
+(`10de:1f02`, `10de:1f07`) and 1 CMP 30HX (`10de:2189`, TU116) dumps from
+`https://github.com/bkfuc1234/tu106-and-tu116-fuse-map` (accessed 2026-12-18).
+Register names follow the `-0x7FF000` shift from the GA102 map in
+`https://github.com/Aubrey3281/90hx-vfi` (`artifacts/maps/ga102_fuse_map.json`,
+accessed 2026-12-18).
+
+### TU106 fuse-array comparison (24 TU106 dies and 1 TU116 die)
+
+| BAR0 offset | Register name (`-0x7FF000` map) | CMP 40HX (16/16) | RTX 2060S/2070 (8/8) | CMP 30HX (TU116) | Fuse-array location |
+| --- | --- | --- | --- | --- | --- |
+| `0x021250` | `OPT_DISABLE_GEN3_SPEED` | `1` | `0` | `1` | FF `chain=2, block=29, bit 0` (`0x0001`, bit 464; `-3` bits on TU116) |
+| `0x02157c` | `OPT_PCIE_BOOT_GEN23_DISABLE` | `1` | `0` | `1` | FF `chain=2, block=61, bits 1:0` (`0x0003`, bits 976..977; `-3` bits on TU116) |
+| `0x021580` | `OPT_PCIE_BOOT_GEN3_DISABLE` | `1` | `0` | `1` | Same FF record as `0x02157c` (`chain=2, block=61, bits 1:0`) |
+| `0x0214d8` / `0x02156c` | `OPT_PCIE_DEVIDA` / `DEVIDB` | `0x1f0b` / `0x1f4b` | `0x1f02/06/07` (+`0x40`) | `0x2189` / `0x21c9` | FF `chain=2, blocks 26..28` (bits 425..456; `-3` bits on TU116) |
+| `0x0217d4..ec` | `OPT_SM_SPEED_SELECT_*` (7 fields) | `6` on all 7 | `0` or `1` | `6` on all 7 | FF `chain=2, blocks 78[15], 79, 80[2:0]` |
+| `0x0212a0` | `OPT_FUSE_UCODE_ROM_FLASH_REV` | `5` | `4` (2060S) / `2` (2070) | `5` | FF `chain=2, block=81, bits 7:4` |
+| `0x02137c` | `OPT_DISPLAY_DISABLE` | `1` | `0` | `1` | FF `chain=1, block=2, bit 8` (`0x0100`) |
+| `0x02124c` | `OPT_DISPLAY_DISABLE_CP` | `1` (12 dies), `0` (4 dies) | `0` | `1` | FF `chain=2, block=23, bit 1` (`0x0002`, exact 16/16 match) |
+| `0x0215d8` | `OPT_DISPLAY_DEFECTIVE` | `1` | `0` | `1` | OTP `row 26/27, bit 18` (`0x00040000`) |
+| `0x021168` | `OPT_SM_TTU_EN` | `0` | `1` | `0` | OTP `row 2/3, bit 21` (`0x00200000`) |
+| `0x021184` | `OPT_FUSE_UCODE_SEC2_REV` | `3` | `2` | `2` | OTP `row 4/5, bit 1` (`0x00000002`) |
+
+All three PCIe Gen3 disable fuses (`0x021250`, `0x02157c`, `0x021580`) are
+stored only in the appendable fuseless-fuse (FF) pool (`chain=2, block=29` and
+`block=61`). No OTP `*_DEFECTIVE` fuse applies to PCIe speed, and the IFF pool
+(rows `177..255`, `0x021050 = 0x00ff00b1`) has zero differences across all 16
+CMP 40HX and 8 GeForce TU106 cards. Every sampled CMP 40HX has 41 to 44 blank
+spare rows in the FF pool (42 blank rows, `135..176`, on the test card). In
+Turing's 16-bit FF encoding, later records replace an earlier `(chain, block)`
+value (`https://github.com/physicsdolphin/nv-uefi-unlocker`,
+`docs/fuserow-ff-grammar.md`, accessed 2026-12-18).
+
+### Reversible L0 register tests
+
+Live BAR0 tests on the test CMP 40HX (every modified register restored and
+verified by readback) established four host-level limits:
+
+- Writing `1` to `0x021040` (`EN_SW_OVERRIDE`) latched, but writing `0` to
+  `0x021250` and `0x021580` left both registers at `1`. The silicon
+  `DISABLE_SW_OVERRIDE` fuse blocks host shadow overrides.
+- `NV_XVE_FUSE_OVERRIDE` (`0x08872c`) has four writable bits (`[3:0]`).
+  Setting bit 1 raised `LNKCAP` (`0x088084`) to Gen2 (`0x00453d02`), `LNKCAP2`
+  (`0x0880a4`) to `0x06`, and `0x08860c[0]` (`NV_GEN2_PCIE`) to `1`, while
+  `0x08860c[12]` (`NV_GEN3_PCIE`) stayed `0` across every tested value.
+- Combining `0x08872c` with `NV_XVE_PRIV_MISC_1` (`0x08841c = 0x60b4ad00`,
+  enabling Gen2 and Gen3 protocol and 8.0 GT/s speed overrides) and the RTX
+  2060 Super devinit PCIe register set (`0x88610`, `0x88708`, `0x88dcc`,
+  `0x8c040`, `0x8c1c0`, `0x8c2c0`, `0x8c300`) left `LNKCAP` capped at Gen2.
+- `0x088050` (`0x00000002`) mirrors PCI configuration space offset `0x50`
+  (verified with `lspci -xxx`), and `0x088610` (`0x00000001`) mirrors extended
+  configuration space offset `0x610` (`NV_XVE_VSEC_HIERARCHY`, verified with
+  `setpci 610.l`). Neither offset is a Gen3 speed lock.
+
+### Read-only L3 audit (`mode=l3_audit`), fuse PLMs and RIR state
+
+Read-only BAR0 inspection on the test CMP 40HX identified all 11 visible fuse
+PLMs (`0x0210d4..0x0210fc`): `0x0210d4/e8/ec/f0 = 0xfffffffc`,
+`0x0210d8/dc/e0/e4/f4 = 0xffffff8f`, and `0x0210f8/fc = 0xffffffff`.
+`0x0210e0` is `DEBUGCTRL_PLM` and `0x0210f4` is `WDATA_PLM`.
+
+Running `cmp40_preboot` in `mode=l3_audit` on a cold-booted, unbound CMP 40HX
+produced these observations:
+
+- Opening three readable gates (`0x0210e0`, `0x088ab4`, `0x08e1b0`) completed
+  Booter execution cleanly (`halted=1`, `mailbox=0x0:0x0`). An earlier 11-gate
+  attempt that wrote `0x00088fe8` (an Ampere/Ada XVE PLM offset) aborted
+  Booter with `mailbox0=0x15` after opening only the first two gates; those
+  non-Turing PLM addresses are unsafe on TU106.
+- With `0x0210e0` open, `DEBUGCTRL.RWL` (`0x021060 = 0x2`) latched from L0.
+  Reading all 8 RIR rows twice (rows `0..7` ascending, then `7..0` descending)
+  returned `0x00000000` for every row with `pass_diff = 0`. `FUSEWDATA` stayed
+  `0`, `DEBUGCTRL` and `FUSEADDR` were restored, and L0 write permission
+  (`0x10`) was cleared in all three masks (`0x0210e0` and `0x088ab4` restored
+  to `0xffffffef`; `0x08e1b0` read back `0xffffffef` after writing
+  `0xffffff8f`).
+- Even with `0x0210e0` open and `0x0210f8`/`0x0210fc` at `0xffffffff`, the
+  entire range `0x021070..0x0210d0` returned `0xbadf5040`. The GA10x status
+  registers (`0x021078..0x021088`) do not decode as L0-readable words on TU106.
+- Security and burn-gate shadows on the test card read `0x021314 = 0` (GA102
+  SBFE offset), `0x022108 = 0xbadf1100` (GA100 SBFE offset), `0x0213f0 = 0`
+  (`OPT_FEATURE_FUSES_OVERRIDE_DISABLE`), `0x0215b4 = 0`
+  (`OPT_SECURE_FUSE_CTRL_WR_SECURE`), and `0x02148c = 1`
+  (`OPT_SECURE_FUSE_WDATA_WR_SECURE`, matching `0x0210f4 = 0xffffff8f`).
+- Row 0 and Row 1 read `0x001fd63d` across all 25 inspected Turing cards.
+  Because `DISABLE_SW_OVERRIDE` is at Row 0 bit 5 on GA100 (`0x53557c3d`) and
+  at bit 2 on GA102 (`0x09aabd17`), and both bits are set in `0x001fd63d`, the
+  exact Turing bit coordinate and the Turing RIR record encoding remain
+  unverified without a non-zero factory Turing RIR dump.
+
+### VBIOS GPIO, devinit, `LPWR_PCIE` and driver 620.70.06 audit
+
+Comparing the CMP 40HX VBIOS (`90.06.67.00.06`) against an ASUS RTX 2060 Super
+VBIOS (`90.06.44.00.C1`) and checking driver `620.70.06` narrowed the
+remaining software and board questions:
+
+- Both VBIOS DCB 4.1 GPIO tables define `GPIO26` identically (`func = 0xd0`,
+  `info = 0x0000d01a`, `ext = 0x014f`). On the live CMP 40HX,
+  `NV_PMGR_GPIO_OUTPUT_CNTL[26]` (`0x00d678`) reads `0x00000070`. The ASUS
+  CG161P boardview netlist in
+  `https://github.com/tinhnguyenxuan/ASUS-CMP40HX-TU106-Reverse-Engineering`
+  (`d3_pcb_chains.json`, accessed 2026-12-18) connects GPU ball `BE7` to
+  `GPIO26_FP_FUSE` (`R274` to `GND`) and ball `BD14` to `FP_FUSE_GPU` (`C181`
+  to `GND`). Physical population of the fuse-programming power switch on
+  retail CMP 40HX PCBs has not been inspected. All other functional GPIO
+  differences between the two ROMs are the five display HPD lines (`14, 17,
+  18, 24, 27`).
+- The VBIOS PCIe devinit script (`BIT 'I'`) and its `SUB_DIRECT` subroutine
+  contain identical `0x0008c040` Gen2 and Gen3 speed-selection branches and
+  identical condition checks on `0x00001404`, `0x00088088` and `0x0008c040` in
+  both ROMs (condition indices differ by 4 because the CMP condition table has
+  four extra earlier entries). The only write difference in the script is
+  `0x00088610` (`0x1` vs `0x1001`).
+- In `BIT 'P'`, `LPWR_IDX (+0x74)` and `LPWR_PCIE_PLAT (+0x7c)` match
+  byte-for-byte between the two ROMs. In `LPWR_PCIE (+0x78, 5 entries of 12
+  bytes)`, every entry matches except byte 8: `0xFB` on CMP 40HX versus `0xF8`
+  on RTX 2060 Super (bits `1:0` set vs cleared). No public schema documents
+  byte 8 of the 12-byte `LPWR_PCIE` entry. It cannot cause the pre-driver Gen1
+  `LNKCAP` clamp, but it remains a candidate to check if the driver ever caps
+  P-state link speed after the fuses are cleared.
+- Upstream `open-gpu-kernel-modules-620.70.06` contains no `0x1f0b` PCIe speed
+  cap and exposes `NVreg_EnablePCIeGen3=1` (`RMPcieLinkSpeed`). In proprietary
+  `nv-kernel.o_binary` (`620.70.06`), the 1521-entry SKU-flags table at
+  `0x055c3220..0x055cc0b8` assigns `0x00000440` to `0x1e09` (CMP 50HX),
+  `0x1f0b` (CMP 40HX) and `0x2189` (CMP 30HX), matching the headless feature
+  set in `supported-gpus.json`. Closed-source RM and GSP-RM binaries were not
+  exhaustively traced, so an undocumented runtime check cannot be ruled out
+  from static tables alone.
+
 ## Fuse, VBIOS and GC6 findings (October 19–23, 2026)
 
 Offline analysis of the 615.78.08 GSP and host RM identifies these TU106
@@ -299,8 +432,13 @@ The following are established on the tested CMP 40HX:
 5. A Link Disable cycle can make the physical link train on Alder Lake, but it
    can detach the live GSP/RM device. It is not a production unlock sequence.
 
-The most likely remaining boundary is an earlier VBIOS/devinit/FWSEC state or
-a hardware strap/fuse sampled before the runtime path. The evidence does not
-prove that every possible VBIOS-level or silicon-level workaround is
-impossible, but it does prove that the tested kernel/GSP/MMIO overrides do not
-provide a safe Gen3 unlock.
+The December 2026 fuse-array and VBIOS comparison narrows the primary Gen3
+blocker on TU106 to three bits in the appendable FF pool (`chain=2, block=29
+bit 0` for `0x021250` and `chain=2, block=61 bits 1:0` for `0x02157c` and
+`0x021580`), with no IFF lock, no PCIe OTP defective bit, 42 blank FF rows,
+and 8 blank RIR rows on the test card. Remaining hardware barriers for any
+fuse-level route are the `WDATA_WR_SECURE` / `FUSEWDATA_PLM` gate (`0x02148c =
+1`, `0x0210f4 = 0xffffff8f`), unverified physical population of the
+`FP_FUSE_GPU` (`VQPS`) power switch on retail ASUS CMP 40HX boards, and the
+unverified Turing Row 0 bit layout and RIR record encoding. The tested
+kernel, GSP and MMIO overrides do not provide a safe Gen3 unlock.
