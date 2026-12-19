@@ -22,6 +22,7 @@ from trace_log import transform, managed_payload, fnv
 WORKSPACE = Path(__file__).resolve().parents[1]
 GEN2_CASES = [f"gen2-{mode}-{control}" for mode in ("prepare", "targets", "retrain")
               for control in ("no-gpu", "optout")]
+GEN3_CASES = ["gen3-enabled", "gen3-disabled", "gen3-invalid", "gen3-literal", "gen3-optout", "gen3-other-volume"]
 
 
 def firmware(explicit, filename):
@@ -73,7 +74,8 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
     volumes = [esp]
     rebar_case = case.startswith("rebar-")
     gen2_case = case.startswith("gen2-")
-    unlock = case in ("cpu-full-no-gpu", "cpu-zero-no-gpu") or rebar_case or gen2_case
+    gen3_case = case.startswith("gen3-")
+    unlock = case in ("cpu-full-no-gpu", "cpu-zero-no-gpu") or rebar_case or gen2_case or gen3_case
     adapter_case = case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full")
     raw_case = case.startswith("raw-")
     entry_case = case.startswith("entrycheck")
@@ -123,6 +125,40 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
                     "REBAR_POLICY_CHILD_RETURNED NOT_FOUND GPU_WRITES=0"]
         required.insert(3, f"LOG_MODE trace={'true' if case == 'rebar-trace' else 'false'} GPU_WRITES=0")
         forbidden = ["REBAR_POLICY_FAILED", "CMPUNLOCKER-REBAR: BEGIN", "TRANSACTION_BEGIN", "NATIVE_READY", "WINDOWS_PREPARED"]
+    elif gen3_case:
+        fixture = next(path for path in binaries if path.name == "cmp40-fixture-rebar-policy.efi")
+        copy(fixture, esp, "EFI/BOOT/BOOTX64.EFI")
+        copy(binaries[3], esp, "EFI/CMP40/FULL.EFI")
+        (esp / "MODE.TXT").write_bytes(b"gen3-optout" if case == "gen3-optout" else b"gen3-literal" if case == "gen3-literal" else b"")
+        policies = {"gen3-enabled": b"CMP40HX_GEN3_V1=1\n",
+                    "gen3-disabled": b"CMP40HX_GEN3_V1=0\n",
+                    "gen3-invalid": b"CMP40HX_GEN3_V1=1\nextra",
+                    "gen3-optout": b"CMP40HX_GEN3_V1=1\n"}
+        if case in policies:
+            policy = esp / "EFI/40HX/GEN3.CFG"
+            policy.parent.mkdir(parents=True)
+            policy.write_bytes(policies[case])
+        if case == "gen3-other-volume":
+            other = root / "other-esp"
+            other.mkdir()
+            policy = other / "EFI/40HX/GEN3.CFG"
+            policy.parent.mkdir(parents=True)
+            policy.write_bytes(b"CMP40HX_GEN3_V1=0\n")
+            volumes.append(other)
+        expected_line = {
+            "gen3-enabled": "CMPUNLOCKER-GEN3: POLICY file=Ok(Some(true)) requested=true",
+            "gen3-disabled": "CMPUNLOCKER-GEN3: POLICY file=Ok(Some(false)) requested=false",
+            "gen3-invalid": "CMPUNLOCKER-GEN3: POLICY file=Ok(None) requested=true",
+            "gen3-literal": "CMPUNLOCKER-GEN3: POLICY file=Err(NOT_FOUND) requested=true",
+            "gen3-optout": "CMPUNLOCKER-GEN3: POLICY file=Ok(Some(true)) requested=false",
+            "gen3-other-volume": "CMPUNLOCKER-GEN3: POLICY file=Err(NOT_FOUND) requested=true",
+        }[case]
+        required = ["CMPUNLOCKER-FIXTURE: REBAR_MEMORY_MAP_OK GPU_WRITES=0",
+                    "START_REBAR_POLICY_CHILD", "CMPUNLOCKER: BEGIN",
+                    expected_line,
+                    "GPU_NOT_FOUND NOT_FOUND GPU_WRITES=0",
+                    "REBAR_POLICY_CHILD_RETURNED NOT_FOUND GPU_WRITES=0"]
+        forbidden = ["REBAR_POLICY_FAILED", "CMPUNLOCKER-GEN3: BEGIN", "TRANSACTION_BEGIN", "NATIVE_READY", "WINDOWS_PREPARED"]
     elif entry_case:
         checker = next(path for path in binaries if path.name == "cmp40-entrycheck.efi")
         copy(checker, esp, "EFI/BOOT/BOOTX64.EFI")
@@ -480,12 +516,13 @@ def main():
                         "no-windows", "invalid-windows", "ambiguous-windows", "self-windows",
                         "cpu-full-no-gpu", "cpu-zero-no-gpu", "logging", "failed-parent", "failed-start", "retention", "volume-full", "logcheck", "entrycheck", "entrycheck-invalid",
                         "raw-windows", "raw-corrupt-chain", "raw-ambiguous", "raw-parent", "raw-gpt-windows", "raw-gpt-4k", "raw-gpt-bad-crc",
-                        "rebar-enabled", "rebar-disabled", "rebar-invalid", "rebar-literal", "rebar-optout", "rebar-other-volume", "rebar-trace"] + GEN2_CASES)
+                        "rebar-enabled", "rebar-disabled", "rebar-invalid", "rebar-literal", "rebar-optout", "rebar-other-volume", "rebar-trace"] + GEN2_CASES + GEN3_CASES)
     parser.add_argument("--unlock", action="store_true", help="also boot FULL/ZERO no-GPU paths")
     parser.add_argument("--adapters", action="store_true", help="test persistent logs and parked failure")
     parser.add_argument("--raw", action="store_true", help="test BlockIo loading with failing SFS")
     parser.add_argument("--rebar", action="store_true", help="test real ReBAR policy reads and fallible memory-map access without a GPU")
     parser.add_argument("--gen2", action="store_true", help="test all Gen2 image entries and --no-gen2 precedence without a GPU")
+    parser.add_argument("--gen3", action="store_true", help="test real Gen3 policy reads and nogen3 precedence without a GPU")
     parser.add_argument("--output-dir", type=Path, default=WORKSPACE / "target/qemu-smoke")
     args = parser.parse_args()
     if not args.qemu:
@@ -494,7 +531,7 @@ def main():
     variables = firmware(args.ovmf_vars, "OVMF_VARS.4m.fd")
     binaries = [args.image_dir / name for name in ("cmp40-readonly.efi", "cmp40-fixture-windows.efi",
                                                   "cmp40-fixture-parent.efi")]
-    if args.unlock or args.adapters or args.raw or args.rebar or args.gen2 or any(case.startswith(("cpu-", "entrycheck", "rebar-", "gen2-")) or case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full") for case in (args.case or [])):
+    if args.unlock or args.adapters or args.raw or args.rebar or args.gen2 or args.gen3 or any(case.startswith(("cpu-", "entrycheck", "rebar-", "gen2-", "gen3-")) or case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full") for case in (args.case or [])):
         binaries += [args.image_dir / name for name in ("cmp40-unlock-full.efi", "cmp40-unlock-zero.efi")]
     if args.adapters or any(case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full") for case in (args.case or [])):
         binaries += [args.image_dir / name for name in ("cmp40-fixture-log.efi", "cmp40-fixture-failed-parent.efi")]
@@ -503,7 +540,7 @@ def main():
         binaries += [args.image_dir / "cmp40-fixture-raw.efi"]
     if any(case.startswith("entrycheck") for case in (args.case or [])):
         binaries += [args.image_dir / "cmp40-entrycheck.efi"]
-    if args.rebar or args.gen2 or any(case.startswith(("rebar-", "gen2-")) for case in (args.case or [])):
+    if args.rebar or args.gen2 or args.gen3 or any(case.startswith(("rebar-", "gen2-", "gen3-")) for case in (args.case or [])):
         binaries += [args.image_dir / "cmp40-fixture-rebar-policy.efi"]
     if args.gen2 or any(case.startswith("gen2-") for case in (args.case or [])):
         binaries += [args.image_dir / f"cmp40-gen2-{mode}.efi" for mode in ("prepare", "targets", "retrain")]
@@ -524,6 +561,8 @@ def main():
         cases += ["rebar-enabled", "rebar-disabled", "rebar-invalid", "rebar-literal", "rebar-optout", "rebar-other-volume", "rebar-trace"]
     if args.gen2 and not args.case:
         cases += GEN2_CASES
+    if args.gen3 and not args.case:
+        cases += GEN3_CASES
     try:
         for case in cases:
             result = run_case(case, artifacts, binaries, args.qemu, code, variables, args.timeout)

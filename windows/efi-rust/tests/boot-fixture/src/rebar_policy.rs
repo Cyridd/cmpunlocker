@@ -49,6 +49,8 @@ fn run() -> Result<(), Status> {
     let options = match &mode[..bytes] {
         b"literal" => cstr16!("--experimental-rebar"),
         b"optout" => cstr16!("--experimental-rebar norebar"),
+        b"gen3-literal" => cstr16!("--experimental-gen3"),
+        b"gen3-optout" => cstr16!("--experimental-gen3 nogen3"),
         b"no-gen2" => cstr16!("--no-gen2"),
         b"trace" => cstr16!("--trace norebar"),
         _ => cstr16!(""),

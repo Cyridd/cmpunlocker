@@ -5,39 +5,29 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
-	"time"
 
 	"golang.org/x/sys/windows/registry"
 )
 
-// SS0 算力解锁寄存器偏移 (BAR0)
-const SS0Offset = 0x409664
-
-// SS1 偏移 (副标志) — v3.0 修正: 0x409668 是 SS0 只读回读镜像 (SS0_READOUT),
-// 真正的 SS1 override 在 0x40966C (与 EFI REG_FEAT_OVR_SM_SPD_1 写入口一致)。
-// 只影响 40HXCheck/诊断的 SS1 显示值, 不影响解锁判定 (判定只看 SS0)。
-const SS1Offset = 0x40966C
-
-// XveRbarCtlOffset: XVE 标准 PCIe Resizable BAR "Control" 寄存器 (BAR0 偏移)。
-// size 字段 bits[13:8] = log2(BAR1 当前大小 / MiB); 2^13 MiB = 8 GiB = 满显存。
-// 与 EFI 端 XVE_RBAR_CTL_OFF 同一寄存器同一编码。只读, 非破坏性。
-// NVIDIA APP / 控制面板不显示 ReBAR — 这是 GPU-Z 式直接判定的读取口。
-const XveRbarCtlOffset = 0x88bc0
-
-// GPUUnlockState holds per-card measured compute/PCIe/ReBAR state.
+// GPUUnlockState holds per-card measured compute, PCIe, and ReBAR state
+// obtained without loading any third-party kernel driver.
 type GPUUnlockState struct {
-	BDF         uint32 // PCI BDF (bus<<8 | dev<<3 | fn)
-	Speed       uint32 // PCIe gen (0=unknown)
-	Width       uint32 // Negotiated link width lanes (0=unknown)
-	TLS         uint32 // Target Link Speed (0=unknown)
-	SS0         uint32
-	SS1         uint32
-	SS0OK       bool
-	Unlocked    bool
-	RebarOK     bool
-	RebarSizeMB uint32
-	RebarOn     bool
+	Domain          uint32
+	BDF             uint32 // PCI BDF (bus<<8 | dev<<3 | fn)
+	Speed           uint32 // Negotiated PCIe gen (0=unknown)
+	MaxSpeed        uint32 // Maximum advertised PCIe gen (0=unknown)
+	Width           uint32 // Negotiated link width lanes (0=unknown)
+	MaxWidth        uint32 // Maximum advertised link width lanes (0=unknown)
+	ComputeMeasured bool
+	Unlocked        bool
+	Dp4aOK          bool
+	Dp4aTOPS        float64
+	WmmaFP16OK      bool
+	WmmaFP16TFLOPS  float64
+	ComputeErr      string
+	RebarOK         bool
+	RebarSizeMB     uint32
+	RebarOn         bool
 }
 
 // FormatBDF formats a packed PCI BDF as "bb:dd.f" (lowercase hex).
@@ -45,30 +35,28 @@ func FormatBDF(bdf uint32) string {
 	return fmt.Sprintf("%02x:%02x.%x", (bdf>>8)&0xFF, (bdf>>3)&0x1F, bdf&7)
 }
 
-// UnlockState: 一次"解锁是否成功"实测快照
+// UnlockState aggregates live measurements across all detected CMP 40HX cards.
 type UnlockState struct {
-	BridgeOK  bool   // \\.\40hxBridge 可打开
-	WinRingOK bool   // \\.\WinRing0_1_2_0 可打开
-	TSOK      bool   // \\.\ThrottleStop 可打开 (v2.5 BYOVD 通道)
-	Speed     uint32 // PCIe gen (0=未知)
-	Width     uint32 // 协商链路宽度 lanes (0=未知; ×1/×2/×4/×8/×16/×32)
-	TLS       uint32 // Target only; it does not establish successful retraining.
-	SS0       uint32 // 算力标志寄存器
-	SS1       uint32
-	SS0OK     bool // 成功读到 SS0
-	Unlocked  bool // SS0 == 0x88888888
-	// ReBAR (Resizable BAR / BAR1 显存映射窗口) 实测。NVIDIA APP / 控制面板
-	// 完全不显示 ReBAR 状态 — 这里像 GPU-Z 一样读 XVE 标准 Resizable BAR
-	// Control 的 size 字段直接判定当前 BAR1 大小与是否已放大。
-	RebarOK     bool   // 成功读到 ReBAR 控制寄存器
-	RebarSizeMB uint32 // 当前 BAR1 大小 (MiB), 由 size 字段 2^N 解码 (0=未读到)
-	RebarOn     bool   // BAR1 已放大到满显存 (>=8 GiB) — 即 ReBAR 解锁生效
-	// GPUs holds per-card measurements when one or more CMP 40HX cards are found.
-	GPUs []GPUUnlockState
+	RmOK            bool   // nvlddmkm RM escape succeeded for at least one CMP 40HX
+	CudaOK          bool   // nvcuda.dll compute probe ran for at least one CMP 40HX
+	Speed           uint32 // Minimum negotiated PCIe gen across GPUs
+	MaxSpeed        uint32 // Minimum advertised max PCIe gen across GPUs
+	Width           uint32 // Minimum negotiated link width lanes across GPUs
+	MaxWidth        uint32
+	ComputeMeasured bool
+	Unlocked        bool
+	Dp4aOK          bool
+	Dp4aTOPS        float64
+	WmmaFP16OK      bool
+	WmmaFP16TFLOPS  float64
+	RebarOK         bool
+	RebarSizeMB     uint32
+	RebarOn         bool
+	TransportErrs   []string
+	CudaErr         string
+	GPUs            []GPUUnlockState
 }
 
-// 40HX 在 PCI 枚举里的 LocationInformation 形如 "PCI bus 1, device 0, function 0"
-// (中文系统为 "PCI 总线 1, 设备 0, 功能 0")。跨语言兼容: 只抽数字 bus/dev/fn。
 var locNumRe = regexp.MustCompile(`\d+`)
 
 // FindGPUBDFsFromRegistry returns all unique, sorted CMP 40HX BDFs recorded
@@ -125,10 +113,7 @@ func FindGPUBDFsFromRegistry() []uint32 {
 	return out
 }
 
-// FindGPUBDFFromRegistry: 从 Enum\PCI\VEN_10DE&DEV_1F0B 实例的
-// LocationInformation 解析 BDF。用于 PCI config 扫描够不到的设备(寨板/多级桥接/
-// 40HX 位于 bus>=8 等拓扑, issue #9 微星 B450+5600G 即此类)。
-// 找不到返回 0,false。
+// FindGPUBDFFromRegistry returns the first CMP 40HX BDF from Windows PnP Enum.
 func FindGPUBDFFromRegistry() (uint32, bool) {
 	bdfs := FindGPUBDFsFromRegistry()
 	if len(bdfs) == 0 {
@@ -137,163 +122,6 @@ func FindGPUBDFFromRegistry() (uint32, bool) {
 	return bdfs[0], true
 }
 
-// FindAllGPUPCI locates every CMP 40HX (0x1F0B10DE) on the PCI bus, sorted by
-// BDF. It probes Windows' present PCI inventory and registry candidates first
-// to avoid scanning empty buses, and falls back to a full 0..255 bus scan if
-// needed.
-func FindAllGPUPCI(wh syscall.Handle) []uint32 {
-	known := FindGPUBDFsFromRegistry()
-	present, err := presentPCIBDFs()
-	return findAllGPUPCI(func(bdf, reg uint32) (uint32, error) {
-		return PciRd(wh, bdf, reg)
-	}, known, present, err == nil)
-}
-
-func findAllGPUPCI(read func(uint32, uint32) (uint32, error), knownBDFs, presentBDFs []uint32, hasPresent bool) []uint32 {
-	matches := func(id uint32) bool { return id == 0x1F0B10DE }
-	if hasPresent {
-		seen := make(map[uint32]bool, len(presentBDFs)+len(knownBDFs))
-		candidates := make([]uint32, 0, len(presentBDFs)+len(knownBDFs))
-		for _, bdf := range presentBDFs {
-			if bdf <= 0xFFFF && !seen[bdf] {
-				seen[bdf] = true
-				candidates = append(candidates, bdf)
-			}
-		}
-		for _, bdf := range knownBDFs {
-			if bdf <= 0xFFFF && !seen[bdf] {
-				seen[bdf] = true
-				candidates = append(candidates, bdf)
-			}
-		}
-		sort.Slice(candidates, func(i, j int) bool { return candidates[i] < candidates[j] })
-		var found []uint32
-		for _, bdf := range candidates {
-			if id, err := read(bdf, 0); err == nil && matches(id) {
-				found = append(found, bdf)
-			}
-		}
-		if len(found) > 0 {
-			return found
-		}
-	}
-	var found []uint32
-	for bus := uint32(0); bus < 256; bus++ {
-		for dev := uint32(0); dev < 32; dev++ {
-			for fn := uint32(0); fn < 8; fn++ {
-				bdf := (bus << 8) | (dev << 3) | fn
-				id, err := read(bdf, 0)
-				if err != nil || id&0xFFFF == 0xFFFF || id&0xFFFF == 0 {
-					if fn == 0 {
-						break
-					}
-					continue
-				}
-				if matches(id) {
-					found = append(found, bdf)
-				}
-				if fn == 0 {
-					header, err := read(bdf, 0x0C)
-					if err == nil && header != 0xFFFFFFFF && header&(1<<23) == 0 {
-						break
-					}
-				}
-			}
-		}
-	}
-	return found
-}
-
-// FindGPUPCI verifies Windows' known location before probing other PCI devices.
-// The fallback covers all buses, including high-bus and multifunction devices.
-func FindGPUPCI(wh syscall.Handle) (uint32, bool) {
-	bdf, known := FindGPUBDFFromRegistry()
-	return findGPUPCI(func(bdf, reg uint32) (uint32, error) {
-		return PciRd(wh, bdf, reg)
-	}, bdf, known)
-}
-
-func findGPUPCI(read func(uint32, uint32) (uint32, error), knownBDF uint32, known bool) (uint32, bool) {
-	matches := func(id uint32) bool { return id == 0x1F0B10DE }
-	if known && knownBDF <= 0xFFFF {
-		if id, err := read(knownBDF, 0); err == nil && matches(id) {
-			return knownBDF, true
-		}
-	}
-	for bus := uint32(0); bus < 256; bus++ {
-		for dev := uint32(0); dev < 32; dev++ {
-			for fn := uint32(0); fn < 8; fn++ {
-				bdf := (bus << 8) | (dev << 3) | fn
-				id, err := read(bdf, 0)
-				if err != nil || id&0xFFFF == 0xFFFF || id&0xFFFF == 0 {
-					if fn == 0 {
-						break
-					} // No function 0, so no physical device.
-					continue
-				}
-				if matches(id) {
-					return bdf, true
-				}
-				if fn == 0 {
-					header, err := read(bdf, 0x0C)
-					if err == nil && header != 0xFFFFFFFF && header&(1<<23) == 0 {
-						break // A single-function device has no functions 1..7.
-					}
-				}
-			}
-		}
-	}
-	return 0, false
-}
-
-// ReadUnlockState: 打开两驱动并读 SS0/SS1/链路速率。
-// retries: 驱动未就绪(刚进桌面驱动还在加载)时的重试次数;
-// delayMs: 每次重试间隔。适合登录后立刻调用时等待驱动就绪。
-func ReadUnlockState(retries int, delayMs int) *UnlockState {
-	st := &UnlockState{}
-	bh, err1 := OpenDevice(`\\.\40hxBridge`)
-	wh, err2 := OpenDevice(`\\.\WinRing0_1_2_0`)
-	for i := 0; (err1 != nil || err2 != nil) && i < retries; i++ {
-		if err1 != nil {
-			bh, err1 = OpenDevice(`\\.\40hxBridge`)
-		}
-		if err2 != nil {
-			wh, err2 = OpenDevice(`\\.\WinRing0_1_2_0`)
-		}
-		time.Sleep(time.Duration(delayMs) * time.Millisecond)
-	}
-	if err1 != nil || err2 != nil {
-		if err1 != nil {
-			CloseHandle(bh)
-		}
-		if err2 != nil {
-			CloseHandle(wh)
-		}
-		return st
-	}
-	defer CloseHandle(bh)
-	defer CloseHandle(wh)
-	st.BridgeOK, st.WinRingOK = true, true
-
-	// PCIe gen: 先按 VEN/DEV 定位 40HX 的 BDF, 再读它的 link speed
-	// (不校验设备身份会误读其它 PCIe 设备的速率 — 多卡/非 bus1 拓扑的坑)
-	if bdf, ok := FindGPUPCI(wh); ok {
-		st.Speed = LinkSpeed(wh, bdf)
-	}
-	if v, err := Bar0Rd(bh, SS0Offset); err == nil {
-		st.SS0, st.SS0OK = v, true
-		st.Unlocked = v == 0x88888888
-	}
-	if v, err := Bar0Rd(bh, SS1Offset); err == nil {
-		st.SS1 = v
-	}
-	return st
-}
-
-// summarizeUnlockStates aggregates per-GPU snapshots into the top-level fields
-// of UnlockState. For a single GPU, all fields match that GPU directly. For
-// multiple GPUs, aggregate fields are conservative (minimum speed/width/TLS,
-// Unlocked and RebarOn true only when every GPU satisfies them).
 func summarizeUnlockStates(gpus []GPUUnlockState, st *UnlockState) {
 	st.GPUs = gpus
 	if len(gpus) == 0 {
@@ -302,51 +130,62 @@ func summarizeUnlockStates(gpus []GPUUnlockState, st *UnlockState) {
 	if len(gpus) == 1 {
 		g := gpus[0]
 		st.Speed = g.Speed
+		st.MaxSpeed = g.MaxSpeed
 		st.Width = g.Width
-		st.TLS = g.TLS
-		st.SS0 = g.SS0
-		st.SS1 = g.SS1
-		st.SS0OK = g.SS0OK
+		st.MaxWidth = g.MaxWidth
+		st.ComputeMeasured = g.ComputeMeasured
 		st.Unlocked = g.Unlocked
+		st.Dp4aOK = g.Dp4aOK
+		st.Dp4aTOPS = g.Dp4aTOPS
+		st.WmmaFP16OK = g.WmmaFP16OK
+		st.WmmaFP16TFLOPS = g.WmmaFP16TFLOPS
 		st.RebarOK = g.RebarOK
 		st.RebarSizeMB = g.RebarSizeMB
 		st.RebarOn = g.RebarOn
 		return
 	}
-	allSS0OK := true
+
+	allComputeMeasured := true
 	allUnlocked := true
-	anySS0OK := false
-	firstLockedIdx := -1
-	firstSS0Idx := -1
+	anyDp4a := false
+	anyWmma := false
+	minDp4a := 0.0
+	minWmma := 0.0
 	minSpeed := gpus[0].Speed
+	minMaxSpeed := gpus[0].MaxSpeed
 	minWidth := gpus[0].Width
-	var minTLS uint32
+	minMaxWidth := gpus[0].MaxWidth
 	anyRebarOK := false
 	allRebarOn := true
 	var minRebarMB uint32
-	for i, g := range gpus {
+
+	for _, g := range gpus {
 		if g.Speed < minSpeed {
 			minSpeed = g.Speed
+		}
+		if g.MaxSpeed < minMaxSpeed {
+			minMaxSpeed = g.MaxSpeed
 		}
 		if g.Width < minWidth {
 			minWidth = g.Width
 		}
-		if g.TLS > 0 && (minTLS == 0 || g.TLS < minTLS) {
-			minTLS = g.TLS
+		if g.MaxWidth < minMaxWidth {
+			minMaxWidth = g.MaxWidth
 		}
-		if g.SS0OK {
-			anySS0OK = true
-			if firstSS0Idx < 0 {
-				firstSS0Idx = i
-			}
+		if g.ComputeMeasured {
 			if !g.Unlocked {
 				allUnlocked = false
-				if firstLockedIdx < 0 {
-					firstLockedIdx = i
-				}
+			}
+			if g.Dp4aOK && (!anyDp4a || g.Dp4aTOPS < minDp4a) {
+				minDp4a = g.Dp4aTOPS
+				anyDp4a = true
+			}
+			if g.WmmaFP16OK && (!anyWmma || g.WmmaFP16TFLOPS < minWmma) {
+				minWmma = g.WmmaFP16TFLOPS
+				anyWmma = true
 			}
 		} else {
-			allSS0OK = false
+			allComputeMeasured = false
 			allUnlocked = false
 		}
 		if g.RebarOK {
@@ -361,99 +200,73 @@ func summarizeUnlockStates(gpus []GPUUnlockState, st *UnlockState) {
 			allRebarOn = false
 		}
 	}
+
 	st.Speed = minSpeed
+	st.MaxSpeed = minMaxSpeed
 	st.Width = minWidth
-	st.TLS = minTLS
-	st.SS0OK = anySS0OK
-	st.Unlocked = allSS0OK && allUnlocked
-	if firstLockedIdx >= 0 {
-		st.SS0 = gpus[firstLockedIdx].SS0
-		st.SS1 = gpus[firstLockedIdx].SS1
-	} else if firstSS0Idx >= 0 {
-		st.SS0 = gpus[firstSS0Idx].SS0
-		st.SS1 = gpus[firstSS0Idx].SS1
-	}
+	st.MaxWidth = minMaxWidth
+	st.ComputeMeasured = allComputeMeasured
+	st.Unlocked = allComputeMeasured && allUnlocked
+	st.Dp4aOK = anyDp4a
+	st.Dp4aTOPS = minDp4a
+	st.WmmaFP16OK = anyWmma
+	st.WmmaFP16TFLOPS = minWmma
 	st.RebarOK = anyRebarOK
 	st.RebarOn = anyRebarOK && allRebarOn
 	st.RebarSizeMB = minRebarMB
 }
 
-// ReadUnlockStateV2: v2.5 通道 — WinRing0(config: 链路/找卡/BAR0 基址) +
-// ThrottleStop(BYOVD, 读 SS0/SS1)。普通模式、无 40hx_bridge、无测试签名也能判定。
-func ReadUnlockStateV2(retries int, delayMs int) *UnlockState {
+// ProbeUnlockState queries PCIe speed/width and BAR1 size through nvlddmkm RM
+// and verifies compute unlock via nvcuda.dll PTX microbenchmarks (dp4a + WMMA FP16).
+// No third-party kernel driver is loaded.
+func ProbeUnlockState(runCompute bool) *UnlockState {
 	st := &UnlockState{}
-	wh, err2 := OpenDevice(`\\.\WinRing0_1_2_0`)
-	for i := 0; err2 != nil && i < retries; i++ {
-		wh, err2 = OpenDevice(`\\.\WinRing0_1_2_0`)
-		time.Sleep(time.Duration(delayMs) * time.Millisecond)
-	}
-	if err2 != nil {
-		return st // 无 WinRing0 就无法读 config / BAR0 基址
-	}
-	defer CloseHandle(wh)
-	st.WinRingOK = true
-
-	bdfs := FindAllGPUPCI(wh)
-	if len(bdfs) == 0 {
+	rmGPUs, trErrs := QueryRmGPUs()
+	st.TransportErrs = trErrs
+	if len(rmGPUs) == 0 {
 		return st
 	}
+	st.RmOK = true
 
-	gpus := make([]GPUUnlockState, 0, len(bdfs))
-	for _, bdf := range bdfs {
-		gpus = append(gpus, GPUUnlockState{
-			BDF:   bdf,
-			Speed: LinkSpeed(wh, bdf),
-			Width: LinkWidth(wh, bdf),
-			TLS:   TargetLinkSpeed(wh, bdf),
-		})
+	var cudaMap map[cudaKey]CudaComputeResult
+	if runCompute {
+		var cudaErr error
+		cudaMap, cudaErr = ProbeCudaCompute(rmGPUs)
+		if cudaErr != nil {
+			st.CudaErr = cudaErr.Error()
+		}
 	}
 
-	// v2.5: ThrottleStop BYOVD 通道
-	th, err3 := OpenThrottleStop()
-	for i := 0; err3 != nil && i < retries; i++ {
-		th, err3 = OpenThrottleStop()
-		time.Sleep(time.Duration(delayMs) * time.Millisecond)
-	}
-	if err3 != nil {
-		summarizeUnlockStates(gpus, st)
-		return st
-	}
-	defer CloseHandle(th)
-	st.TSOK = true
-
-	for i := range gpus {
-		bar0, err := GPUBar0(wh, gpus[i].BDF)
-		if err != nil {
-			continue
+	gpus := make([]GPUUnlockState, 0, len(rmGPUs))
+	for _, rg := range rmGPUs {
+		entry := GPUUnlockState{
+			Domain:      rg.Domain,
+			BDF:         rg.BDF,
+			Speed:       rg.Link.CurSpeed,
+			MaxSpeed:    rg.Link.MaxSpeed,
+			Width:       rg.Link.CurWidth,
+			MaxWidth:    rg.Link.MaxWidth,
+			RebarOK:     rg.RebarOK,
+			RebarSizeMB: rg.RebarSizeMB,
+			RebarOn:     rg.RebarOn,
 		}
-		if v, err := TSRead(th, bar0+SS0Offset); err == nil {
-			gpus[i].SS0, gpus[i].SS0OK, gpus[i].Unlocked = v, true, v == 0x88888888
+		if entry.MaxSpeed < rg.Link.CapGen {
+			entry.MaxSpeed = rg.Link.CapGen
 		}
-		if v, err := TSRead(th, bar0+SS1Offset); err == nil {
-			gpus[i].SS1 = v
-		}
-		// ReBAR 实测: 读 XVE 标准 Resizable BAR Control (BAR0+0x88bc0)。size 字段
-		// bits[13:8] = log2(MiB); 2^13 MiB = 8 GiB = 满显存放大 (解锁 EFI 的目标)。
-		// 只读, 与 EFI u40x_rebar_try 读同一寄存器同一编码 — 非破坏性。
-		if v, err := TSRead(th, bar0+XveRbarCtlOffset); err == nil {
-			enc := (v >> 8) & 0x3F
-			if enc < 32 { // Avoid shift overflow; 6=64 MiB stock, 13=8 GiB unlocked.
-				gpus[i].RebarOK = true
-				gpus[i].RebarSizeMB = uint32(1) << enc
-				gpus[i].RebarOn = gpus[i].RebarSizeMB >= 8192 // >=8 GiB = 满显存
+		if cr, ok := cudaMap[cudaKey{Domain: rg.Domain, Bus: rg.Bus, Slot: rg.Slot}]; ok {
+			entry.ComputeMeasured = cr.Measured
+			entry.Unlocked = cr.Unlocked
+			entry.Dp4aOK = cr.Dp4aOK
+			entry.Dp4aTOPS = cr.Dp4aTOPS
+			entry.WmmaFP16OK = cr.WmmaFP16OK
+			entry.WmmaFP16TFLOPS = cr.WmmaFP16TFLOPS
+			entry.ComputeErr = cr.Error
+			if cr.Measured {
+				st.CudaOK = true
 			}
 		}
+		gpus = append(gpus, entry)
 	}
 	summarizeUnlockStates(gpus, st)
 	return st
-}
-
-// ScServiceRunning: 查询服务是否 RUNNING (sc.exe query)
-// 返回 false 表示查询失败或未运行。
-func ScServiceRunning(name string) bool {
-	out, err := RunOut("sc.exe", "query", name)
-	if err != nil {
-		return false
-	}
-	return strings.Contains(out, "RUNNING") || strings.Contains(strings.ToLower(out), "running")
 }

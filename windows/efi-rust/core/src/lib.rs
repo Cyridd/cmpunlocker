@@ -7,6 +7,7 @@
 pub mod allocation;
 pub mod fat;
 pub mod gen2;
+pub mod gen3;
 pub mod image_path;
 pub mod log_store;
 pub mod log_write;

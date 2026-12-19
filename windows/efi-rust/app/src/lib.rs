@@ -10,6 +10,8 @@ pub mod assets;
 pub mod dma;
 #[cfg(feature = "gen2-experiment")]
 pub mod gen2;
+#[cfg(feature = "unlock")]
+pub mod gen3;
 pub mod handoff;
 pub mod hardware;
 pub mod image;

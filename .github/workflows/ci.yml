@@ -88,7 +88,7 @@ jobs:
           bash build_installer_efi.sh
           python3 tests/compare_installer_efi.py target/x86_64-unknown-uefi/release/cmp40-unlock-full.efi ../tools/inst40hx/embed/40HXUNLK.EFI
       - name: Boot the installer EFI and verify persisted logs and parked failure in QEMU
-        run: python3 tests/qemu_smoke.py --unlock --adapters --raw --rebar
+        run: python3 tests/qemu_smoke.py --unlock --adapters --raw --rebar --gen3
       - name: Check early logs and unstarted candidate images
         run: python3 tests/qemu_smoke.py --case entrycheck --case entrycheck-invalid
       - name: Build the Gen2 experiment and test fixtures

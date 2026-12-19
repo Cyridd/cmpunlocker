@@ -170,7 +170,7 @@ impl Pci {
         pci::enable_bar(self, bdf).map_err(|_| Status::DEVICE_ERROR)
     }
 
-    #[cfg(feature = "gen2-experiment")]
+    #[cfg(feature = "unlock")]
     pub fn write_control16(&mut self, bdf: Bdf, offset: u8, value: u16) -> bool {
         if offset & 1 != 0 || offset > 0xfe {
             return false;
@@ -308,7 +308,7 @@ impl RebarRoots {
             pci.write32(bridge.bdf, offset, value);
         }
     }
-    #[cfg(feature = "gen2-experiment")]
+    #[cfg(feature = "unlock")]
     pub fn write_control16(&mut self, bridge: Bridge, offset: u8, value: u16) -> bool {
         self.roots
             .get_mut(bridge.root)

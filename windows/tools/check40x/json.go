@@ -1,18 +1,4 @@
-// 40HXCheck -json: 机器可读诊断输出
-//
-// 设计约束:
-//
-//  1. 字段名与枚举值一律英文、固定 —— 它们是被脚本/工单系统消费的接口。人类可读
-//     的文本(建议、结论句)才本地化。若把语言写进 JSON, 下游解析会随 -lang 漂移,
-//     所以这里刻意不调用 tr() 生成任何字段名或状态枚举。
-//  2. 数值保留原始十六进制/十进制值, 不预格式化成 "8 GB" 之类的展示串 —— 需要
-//     展示串的调用方自己格式化, 需要比较的调用方直接用数值。
-//  3. 未知/读不到的项用指针 + omitempty 表达, 与"实测为 0"区分开。这是本工具最
-//     容易出错的地方: SS0=0x00000000(真锁定) 和"没读到"必须能分辨。
-//
-// 用法: 40HXCheck.exe -json      (需管理员, 与文本模式相同)
-//
-// 输出: stdout 为单个 JSON 文档(不混入任何其他行); 完整文本诊断仍写入 logs 目录。
+// 40HXCheck -json: machine-readable diagnostic report (driverless RM + CUDA PTX).
 package main
 
 import (
@@ -24,7 +10,6 @@ import (
 	hxcore "40hxcore"
 )
 
-// jsonReport 是 -json 模式的顶层对象。
 type jsonReport struct {
 	Schema    string          `json:"schema"`
 	Version   string          `json:"version"`
@@ -49,16 +34,17 @@ type jsonGPUReport struct {
 }
 
 type jsonGPUPCIe struct {
-	Measured    bool   `json:"measured"`
-	LinkSpeed   uint32 `json:"link_speed_gen,omitempty"`
-	LinkWidth   uint32 `json:"link_width,omitempty"`
-	TargetSpeed uint32 `json:"target_speed_gen,omitempty"`
+	Measured     bool   `json:"measured"`
+	LinkSpeed    uint32 `json:"link_speed_gen,omitempty"`
+	MaxLinkSpeed uint32 `json:"max_link_speed_gen,omitempty"`
+	LinkWidth    uint32 `json:"link_width,omitempty"`
 }
 
 type jsonGPU struct {
-	Present40HX bool    `json:"cmp40hx_present"`
-	GSP         string  `json:"gsp"`
-	BDF         *string `json:"bdf,omitempty"`
+	Present40HX     bool    `json:"cmp40hx_present"`
+	GSP             string  `json:"gsp"`
+	RMPcieLinkSpeed *uint32 `json:"rm_pcie_link_speed,omitempty"`
+	BDF             *string `json:"bdf,omitempty"`
 }
 
 type jsonFirmware struct {
@@ -72,20 +58,20 @@ type jsonFirmware struct {
 }
 
 type jsonCompute struct {
-	Measured bool    `json:"measured"`
-	Unlocked bool    `json:"unlocked"`
-	SS0      *uint32 `json:"ss0,omitempty"`
-	SS1      *uint32 `json:"ss1,omitempty"`
+	Measured       bool     `json:"measured"`
+	Unlocked       bool     `json:"unlocked"`
+	Dp4aTOPS       *float64 `json:"dp4a_tops,omitempty"`
+	WmmaFP16TFLOPS *float64 `json:"wmma_fp16_tflops,omitempty"`
 }
 
 type jsonPCIe struct {
-	Measured    bool   `json:"measured"`
-	LinkSpeed   uint32 `json:"link_speed_gen,omitempty"`
-	LinkWidth   uint32 `json:"link_width,omitempty"`
-	TargetSpeed uint32 `json:"target_speed_gen,omitempty"`
-	ASPM        string `json:"aspm"` // "off" | "on" | "unknown"
-	ASPMAC      uint32 `json:"aspm_ac,omitempty"`
-	ASPMDC      uint32 `json:"aspm_dc,omitempty"`
+	Measured     bool   `json:"measured"`
+	LinkSpeed    uint32 `json:"link_speed_gen,omitempty"`
+	MaxLinkSpeed uint32 `json:"max_link_speed_gen,omitempty"`
+	LinkWidth    uint32 `json:"link_width,omitempty"`
+	ASPM         string `json:"aspm"` // "off" | "on" | "unknown"
+	ASPMAC       uint32 `json:"aspm_ac,omitempty"`
+	ASPMDC       uint32 `json:"aspm_dc,omitempty"`
 }
 
 type jsonReBAR struct {
@@ -100,53 +86,45 @@ type jsonVerdict struct {
 	PCIe    string `json:"pcie"`
 }
 
-// verdictStatus 是一组固定枚举; README 里对它们有说明, 下游按此分支。
 const (
 	verdictUnlockOK        = "unlock_ok"
 	verdictComputeOnly     = "compute_only"
 	verdictNotUnlocked     = "not_unlocked"
-	verdictDriverNotLoaded = "driver_not_loaded"
+	verdictDriverNotReady  = "driver_not_ready"
 	verdictLegacyBoot      = "legacy_boot_no_efi"
 	verdictSecureBootBlock = "secure_boot_blocks_unsigned_efi"
 	verdictInconclusive    = "inconclusive"
 )
 
-// statusEnum 把文本模式那个大 switch 的判定结果映射到固定枚举。
-// 单独抽出来是为了让文本与 JSON 两条路径永远给出同一结论 —— 判定逻辑只有这一份。
-func statusEnum(st hxcore.UnlockState, drvOK, gpuOK, sbOn, efiSigned bool, efiDeployed bool) string {
-	return statusEnumForBoot(st, drvOK, gpuOK, sbOn, efiSigned, efiDeployed, hxcore.FirmwareIsLegacy())
+func statusEnum(st hxcore.UnlockState, gpuOK, sbOn, efiSigned, efiDeployed bool) string {
+	return statusEnumForBoot(st, gpuOK, sbOn, efiSigned, efiDeployed, hxcore.FirmwareIsLegacy())
 }
 
-func statusEnumForBoot(st hxcore.UnlockState, drvOK, gpuOK, sbOn, efiSigned, efiDeployed, legacy bool) string {
+func statusEnumForBoot(st hxcore.UnlockState, gpuOK, sbOn, efiSigned, efiDeployed, legacy bool) string {
 	switch {
 	case legacy:
 		return verdictLegacyBoot
-	// Secure Boot 开着 + 部署的 EFI 未签名 ⇒ 固件根本不会执行它, 此时报"未解锁"
-	// 会掩盖真正原因, 所以单列一类。
 	case sbOn && (!efiDeployed || !efiSigned):
 		return verdictSecureBootBlock
-	case st.Unlocked && st.SS0OK && hxcore.Gen2Reached(st.Speed):
+	case st.ComputeMeasured && st.Unlocked && hxcore.Gen3Reached(st.Speed):
 		return verdictUnlockOK
-	case st.Unlocked && st.SS0OK:
+	case st.ComputeMeasured && st.Unlocked:
 		return verdictComputeOnly
-	case st.SS0OK:
+	case st.ComputeMeasured:
 		return verdictNotUnlocked
-	case !drvOK:
-		return verdictDriverNotLoaded
+	case !st.RmOK && !st.CudaOK:
+		return verdictDriverNotReady
 	default:
 		return verdictInconclusive
 	}
 }
 
-// efiSignatureFacts 汇总"ESP 上那个 EFI 的签名状态", 供文本与 JSON 共用。
-// 只挂载一次 ESP —— 文本模式的 readDeployedEFISignature() 与本函数不能各挂一次。
 type efiFacts struct {
 	Deployed bool
 	Signed   bool
 	Signer   string
 	SelfSig  bool
-	// Line 是给文本模式用的一行说明。
-	Line string
+	Line     string
 }
 
 func collectEFIFacts() efiFacts {
@@ -189,14 +167,14 @@ func jsonGPUsFromState(gpus []hxcore.GPUUnlockState) []jsonGPUReport {
 		entry := jsonGPUReport{
 			BDF: fmt.Sprintf("%02X:%02X.%X", (g.BDF>>8)&0xFF, (g.BDF>>3)&0x1F, g.BDF&0x7),
 			Compute: jsonCompute{
-				Measured: g.SS0OK,
+				Measured: g.ComputeMeasured,
 				Unlocked: g.Unlocked,
 			},
 			PCIe: jsonGPUPCIe{
-				Measured:    g.Speed >= 1,
-				LinkSpeed:   g.Speed,
-				LinkWidth:   g.Width,
-				TargetSpeed: g.TLS,
+				Measured:     g.Speed >= 1,
+				LinkSpeed:    g.Speed,
+				MaxLinkSpeed: g.MaxSpeed,
+				LinkWidth:    g.Width,
 			},
 			ReBAR: jsonReBAR{
 				Measured: g.RebarOK,
@@ -204,22 +182,22 @@ func jsonGPUsFromState(gpus []hxcore.GPUUnlockState) []jsonGPUReport {
 				BAR1MiB:  g.RebarSizeMB,
 			},
 		}
-		if g.SS0OK {
-			ss0, ss1 := g.SS0, g.SS1
-			entry.Compute.SS0, entry.Compute.SS1 = &ss0, &ss1
+		if g.Dp4aOK {
+			v := g.Dp4aTOPS
+			entry.Compute.Dp4aTOPS = &v
+		}
+		if g.WmmaFP16OK {
+			v := g.WmmaFP16TFLOPS
+			entry.Compute.WmmaFP16TFLOPS = &v
 		}
 		out = append(out, entry)
 	}
 	return out
 }
 
-// writeJSONReport 采集状态并输出 JSON, 返回进程退出码:
-// 0 = 解锁达成, 1 = 未达成, 2 = 无法判定。脚本可据此直接分支。
-//
-// 它不自己 os.Exit —— 调用方(runJSON)在拿到码之后还要清理临时拉起的驱动。
-func writeJSONReport(st hxcore.UnlockState, drvOK bool, efi efiFacts, aspm string, aspmAC, aspmDC uint32) int {
+func writeJSONReport(st hxcore.UnlockState, efi efiFacts, aspm string, aspmAC, aspmDC uint32) int {
 	rep := jsonReport{
-		Schema:    "40hxcheck/v1",
+		Schema:    "40hxcheck/v2",
 		Version:   hxcore.Version,
 		Timestamp: time.Now().Format(time.RFC3339),
 		Admin:     isAdmin(),
@@ -238,17 +216,17 @@ func writeJSONReport(st hxcore.UnlockState, drvOK bool, efi efiFacts, aspm strin
 			UnlockEFISelfSig: efi.SelfSig,
 		},
 		Compute: jsonCompute{
-			Measured: st.SS0OK,
+			Measured: st.ComputeMeasured,
 			Unlocked: st.Unlocked,
 		},
 		PCIe: jsonPCIe{
-			Measured:    st.Speed >= 1,
-			LinkSpeed:   st.Speed,
-			LinkWidth:   st.Width,
-			TargetSpeed: st.TLS,
-			ASPM:        aspm,
-			ASPMAC:      aspmAC,
-			ASPMDC:      aspmDC,
+			Measured:     st.Speed >= 1,
+			LinkSpeed:    st.Speed,
+			MaxLinkSpeed: st.MaxSpeed,
+			LinkWidth:    st.Width,
+			ASPM:         aspm,
+			ASPMAC:       aspmAC,
+			ASPMDC:       aspmDC,
 		},
 		ReBAR: jsonReBAR{
 			Measured: st.RebarOK,
@@ -256,20 +234,27 @@ func writeJSONReport(st hxcore.UnlockState, drvOK bool, efi efiFacts, aspm strin
 			BAR1MiB:  st.RebarSizeMB,
 		},
 	}
+	if regVal, ok := hxcore.PcieLinkSpeedRegistrySetting(); ok {
+		v := regVal
+		rep.GPU.RMPcieLinkSpeed = &v
+	}
+	if st.Dp4aOK {
+		v := st.Dp4aTOPS
+		rep.Compute.Dp4aTOPS = &v
+	}
+	if st.WmmaFP16OK {
+		v := st.WmmaFP16TFLOPS
+		rep.Compute.WmmaFP16TFLOPS = &v
+	}
 	switch {
 	case !efi.Deployed:
 		rep.Firmware.UnlockEFI = "not_deployed"
 	case efi.Signed:
 		rep.Firmware.UnlockEFI = "signed"
 	case efi.Signer == "" && efi.Line != "":
-		// 部署了、但签名状态读不出来(如 PE 解析失败) — 与"明确未签名"区分开。
 		rep.Firmware.UnlockEFI = "unreadable"
 	default:
 		rep.Firmware.UnlockEFI = "unsigned"
-	}
-	if st.SS0OK {
-		ss0, ss1 := st.SS0, st.SS1
-		rep.Compute.SS0, rep.Compute.SS1 = &ss0, &ss1
 	}
 	if len(st.GPUs) > 0 {
 		bdf := st.GPUs[0].BDF
@@ -280,26 +265,27 @@ func writeJSONReport(st hxcore.UnlockState, drvOK bool, efi efiFacts, aspm strin
 		rep.GPU.BDF = &s
 	}
 
-	status := statusEnum(st, drvOK, rep.GPU.Present40HX, rep.Firmware.SecureBoot,
-		efi.Signed, efi.Deployed)
+	status := statusEnum(st, rep.GPU.Present40HX, rep.Firmware.SecureBoot, efi.Signed, efi.Deployed)
+	computeStr := "unknown"
+	if st.ComputeMeasured {
+		computeStr = map[bool]string{true: "unlocked", false: "locked"}[st.Unlocked]
+	}
 	rep.Verdict = jsonVerdict{
 		Status:  status,
-		Compute: map[bool]string{true: "unlocked", false: "locked"}[st.Unlocked && st.SS0OK],
+		Compute: computeStr,
+		PCIe:    hxcore.PcieLinkStatusString(st.Speed, st.MaxSpeed),
 	}
-	rep.Verdict.PCIe = hxcore.Gen2Status(st.Speed, st.TLS)
 
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(rep); err != nil {
-		// 编码失败时 stdout 可能已经写进去半个文档, 所以错误只往 stderr 走,
-		// 让调用方的 JSON 解析失败 + 退出码 2 一起表明"这次输出不可用"。
 		fmt.Fprintln(os.Stderr, "json encode failed:", err)
 		return 2
 	}
 	switch status {
 	case verdictUnlockOK, verdictComputeOnly:
 		return 0
-	case verdictInconclusive, verdictDriverNotLoaded:
+	case verdictInconclusive, verdictDriverNotReady:
 		return 2
 	default:
 		return 1

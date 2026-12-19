@@ -3,7 +3,7 @@
 use crate::{
     assets,
     dma::{Dma, IommuSession},
-    handoff,
+    gen3, handoff,
     hardware::{Mmio, Pci},
     output::{Output, Trace},
     policy, rebar, terminal,
@@ -24,6 +24,8 @@ use uefi::{boot, Handle, Status};
 
 struct RunOptions {
     boot: UnlockOptions,
+    rebar: bool,
+    gen3: bool,
     #[cfg(feature = "gen2-experiment")]
     gen2: Action,
 }
@@ -128,7 +130,7 @@ fn entry_variant(
         }
     };
     uefi::println!("CMPUNLOCKER: LOG_MODE trace={} GPU_WRITES=0", options.trace);
-    // Cache the policy on this image's volume before any GPU mutation.
+    // Cache the policies on this image's volume before any GPU mutation.
     let rebar_requested = policy::rebar_requested();
     #[cfg(feature = "gen2-experiment")]
     let action = {
@@ -141,8 +143,15 @@ fn entry_variant(
         uefi::println!("CMPUNLOCKER-GEN2: MODE {:?} GPU_WRITES=0", action);
         action
     };
+    #[cfg(feature = "gen2-experiment")]
+    let gen3_requested =
+        control == Control::Full && action == Action::Off && policy::gen3_requested();
+    #[cfg(not(feature = "gen2-experiment"))]
+    let gen3_requested = control == Control::Full && policy::gen3_requested();
     let options = RunOptions {
         boot: options,
+        rebar: rebar_requested,
+        gen3: gen3_requested,
         #[cfg(feature = "gen2-experiment")]
         gen2: action,
     };
@@ -187,7 +196,6 @@ fn entry_variant(
         &mut gpu_attempted,
         options,
         image,
-        rebar_requested,
     );
     let mut status = result.err().map_or(Status::SUCCESS, failure_status);
     let mut log_result = output.finish_traces(status.is_error());
@@ -229,6 +237,9 @@ fn entry_variant(
             SS0_FULL,
             SS1_FULL
         );
+        if gen3_requested {
+            uefi::println!("CMPUNLOCKER-GEN3: READY (volatile PCIe Gen3 x16 unlocked)");
+        }
     }
     if let Some(image) = windows {
         // Logs and scoped hardware protocols are closed before entering Windows.
@@ -246,7 +257,6 @@ fn run(
     gpu_attempted: &mut bool,
     options: RunOptions,
     image: ComputeImage,
-    rebar_requested: bool,
 ) -> Result<(), Status> {
     let control = image.control;
     output.checkpoint(format_args!("CMPUNLOCKER: BEGIN {:?}; FLR=off\n", control))?;
@@ -257,7 +267,11 @@ fn run(
     ))?;
     output.write(format_args!(
         "CMPUNLOCKER-REBAR: POLICY requested={}\n",
-        rebar_requested
+        options.rebar
+    ))?;
+    output.write(format_args!(
+        "CMPUNLOCKER-GEN3: POLICY requested={}\n",
+        options.gen3
     ))?;
     if gpus.len() > 1 {
         output.write(format_args!("TARGET_COUNT {}\n", gpus.len()))?;
@@ -328,15 +342,7 @@ fn run(
                 pci.bdf.function
             ))?;
         }
-        unlock_one(
-            pci,
-            iommu,
-            &mut slots,
-            output,
-            &options,
-            image,
-            rebar_requested,
-        )?;
+        unlock_one(pci, iommu, &mut slots, output, &options, image)?;
     }
     output.checkpoint(format_args!("CMPUNLOCKER: HANDOFF_READY {:?}\n", control))
 }
@@ -348,7 +354,6 @@ fn unlock_one(
     output: &mut Output,
     options: &RunOptions,
     image: ComputeImage,
-    rebar_requested: bool,
 ) -> Result<(), Status> {
     let control = image.control;
     let trace = Trace::new()?;
@@ -370,10 +375,19 @@ fn unlock_one(
         booter_wait: None,
         fwsec_result: None,
     };
+    let gen3_gates = options.gen3.then(|| gen3::capture_gates(&mut io.mmio));
     let mut txn = Transaction::new();
     // Retain even a preparation/checkpoint failure's captured observations.
     let native_result = (|| {
-        let result = prepare_and_execute(&mut io, &mut txn, &mut iommu, slots, output, image);
+        let result = prepare_and_execute(
+            &mut io,
+            &mut txn,
+            &mut iommu,
+            slots,
+            output,
+            image,
+            options.gen3,
+        );
         if result.is_err() && txn.failed_at() == Some(transaction::Phase::Fwsec) {
             let dmactl = io.mmio.read32(reg::GSP + reg::DMA);
             let dmatrfbase = io.mmio.read32(reg::GSP + 0x110);
@@ -418,17 +432,27 @@ fn unlock_one(
     ))
     })();
     output.retain_trace("UNLOCK", io.trace)?;
-    native_result?;
+    if native_result.is_err() {
+        if let Some(ref gates) = gen3_gates {
+            gen3::recover_gates(&mut io.mmio, gates, output);
+        }
+        return native_result;
+    }
     if iommu.is_active() {
         let unmapped = iommu.unmap_all();
         output.write(format_args!("IOMMU_UNMAPPED count={}\n", unmapped))?;
     }
     output.checkpoint(format_args!("CMPUNLOCKER: NATIVE_READY {:?}\n", control))?;
+    if let Some(ref gates) = gen3_gates {
+        gen3::execute(pci, &mut io.mmio, gates, output)?;
+    } else {
+        output.write(format_args!(
+            "CMPUNLOCKER-GEN3: SKIPPED no effective opt-in\n"
+        ))?;
+    }
     #[cfg(feature = "gen2-experiment")]
     let gen2_watch = crate::gen2::execute(pci, &mut io.mmio, output, options.gen2)?;
-    #[cfg(not(feature = "gen2-experiment"))]
-    let _ = options;
-    if rebar_requested {
+    if options.rebar {
         rebar::execute(pci, &mut io.mmio, output)?;
     } else {
         output.checkpoint(format_args!(
@@ -449,6 +473,7 @@ fn prepare_and_execute(
     slots: &mut HighSlots,
     output: &mut Output,
     image: ComputeImage,
+    gen3_requested: bool,
 ) -> Result<(), Status> {
     let boot0 = io.read32(0);
     let initial = Snapshot {
@@ -489,6 +514,17 @@ fn prepare_and_execute(
     timer::seed(io, rtc);
     let mut payload = Dma::allocate(slots, metadata::PAYLOAD_BYTES)?;
     payload.copy(image.payload);
+    if gen3_requested {
+        let slice: &mut [u8; metadata::PAYLOAD_BYTES] = payload
+            .bytes_mut()
+            .get_mut(..metadata::PAYLOAD_BYTES)
+            .and_then(|s| s.try_into().ok())
+            .ok_or(Status::INVALID_PARAMETER)?;
+        cmp40_efi_core::gen3::apply_gate_payload(slice).map_err(|_| Status::INVALID_PARAMETER)?;
+        output.write(format_args!(
+            "GEN3_PAYLOAD 3gate=true sha256=e49997f3f9df80ee4853a32aeaff5349717fa4644f564c21b3901ffe7505825e\n"
+        ))?;
+    }
     payload.map_iommu(iommu, false)?;
     io.flush();
     let mut booter = Dma::allocate(slots, transaction::BOOTER_BYTES)?;

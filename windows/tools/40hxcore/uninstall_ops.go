@@ -18,8 +18,8 @@ import (
 
 const bootDesc40 = "40HX Unlock"
 
-// UninstallTaskNames: 本工具历史上用过的全部计划任务名(含 40HXGen2Retry 重试任务)
-var UninstallTaskNames = []string{"40HXGen2", "40HX PCIe Gen2 Bring-up", "40HXGen2Retry", "40HXGspEnsure"}
+// UninstallTaskNames: 本工具历史上用过的全部计划任务名(含 40HXGen2Retry 重试任务与 Gen3 任务)
+var UninstallTaskNames = []string{"40HXGen2", "40HX PCIe Gen2 Bring-up", "40HXGen2Retry", "40HXGspEnsure", Gen3TaskName}
 
 // UninstallTasks: 删除计划任务, 返回实际删掉的名字
 func UninstallTasks() []string {
@@ -89,6 +89,12 @@ func UninstallEspEfi() bool {
 		removed = true
 	} else if !os.IsNotExist(err) {
 		fmt.Printf("  [ReBAR] could not remove ESP policy %s: %v\n", policy, err)
+	}
+	gen3Policy := esp + ":\\EFI\\40HX\\GEN3.CFG"
+	if err := os.Remove(gen3Policy); err == nil {
+		removed = true
+	} else if !os.IsNotExist(err) {
+		fmt.Printf("  [Gen3] could not remove ESP policy %s: %v\n", gen3Policy, err)
 	}
 	count, logErr := removeManagedLogs(esp + `:\`)
 	if count > 0 {
@@ -160,8 +166,8 @@ func UninstallDriverFiles() {
 	os.Remove(os.Getenv("SystemRoot") + "\\System32\\WinRing0x64.dll")
 }
 
-// UninstallProgramData: 清 ProgramData\40HXUnlock (gen2_status 历史缓存 + 驱动备份)。
-// gen2_status.txt 必须删 — 诊断工具会把它当"上次结果"显示, 残留 ✅ 会误导用户。
+// UninstallProgramData cleans ProgramData\40HXUnlock (status cache + legacy driver backups)
+// and removes HKLM\SOFTWARE\40HXUnlock and the installer-managed RMPcieLinkSpeed=0x5 DWORD.
 func UninstallProgramData() {
 	base := os.Getenv("ProgramData")
 	if base == "" {
@@ -169,14 +175,22 @@ func UninstallProgramData() {
 	}
 	dir := base + "\\40HXUnlock"
 	_ = os.Remove(dir + "\\gen2_status.txt")
+	_ = os.Remove(dir + "\\gen3_status.txt")
 	_ = os.RemoveAll(dir + "\\drivers")
 	if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
 		os.Remove(dir)
 	}
-	// v2.6.0 修复: 策略键一并删除 — 否则卸载后 DriverStrategy/Gen2AutoHard 等
-	// 残留, 重装会继承旧策略而非默认(README §2.5 承诺"卸载器会一并删除")。
+	if err := DisablePcieGen3Registry(); err != nil {
+		fmt.Printf("  [Gen3] could not clear RMPcieLinkSpeed: %v\n", err)
+	}
 	DeleteConfig()
 	fmt.Println(T("  Removed the policy key HKLM\\SOFTWARE\\40HXUnlock (a reinstall starts from defaults)", "  Удален ключ политики HKLM\\SOFTWARE\\40HXUnlock (переустановка начнется со значений по умолчанию)", "  策略键 HKLM\\SOFTWARE\\40HXUnlock 已删除(重装回到默认策略)"))
+}
+
+// RemoveDefenderExclusions is kept as a no-op cleanup shim for older installs:
+// current versions no longer deploy third-party kernel drivers or touch Defender exclusions.
+func RemoveDefenderExclusions() error {
+	return nil
 }
 
 // CheckLeftover: 卸载收尾的残留清单(供 GUI/卸载器展示)
@@ -268,6 +282,10 @@ func CheckLeftover() []string {
 	if _, err := os.Stat(pdDir + "\\gen2_status.txt"); err == nil {
 		rem = append(rem, T("- ProgramData\\40HXUnlock\\gen2_status.txt (diagnostic cache)", "- ProgramData\\40HXUnlock\\gen2_status.txt (кэш диагностики)", "- ProgramData\\40HXUnlock\\gen2_status.txt (诊断缓存)"))
 		fmt.Println(T("  [!] gen2_status.txt left over", "  [!] Остался gen2_status.txt", "  [!] gen2_status.txt 仍有残留"))
+	}
+	if _, err := os.Stat(pdDir + "\\gen3_status.txt"); err == nil {
+		rem = append(rem, T("- ProgramData\\40HXUnlock\\gen3_status.txt (Gen3 status cache)", "- ProgramData\\40HXUnlock\\gen3_status.txt (кэш статуса Gen3)", "- ProgramData\\40HXUnlock\\gen3_status.txt (Gen3 状态缓存)"))
+		fmt.Println(T("  [!] gen3_status.txt left over", "  [!] Остался gen3_status.txt", "  [!] gen3_status.txt 仍有残留"))
 	}
 	if _, err := os.Stat(pdDir + "\\drivers"); err == nil {
 		rem = append(rem, T("- ProgramData\\40HXUnlock\\drivers (driver backup)", "- ProgramData\\40HXUnlock\\drivers (резервная копия драйверов)", "- ProgramData\\40HXUnlock\\drivers (驱动备份)"))

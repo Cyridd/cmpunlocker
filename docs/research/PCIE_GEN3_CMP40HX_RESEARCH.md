@@ -1,14 +1,12 @@
 # CMP 40HX PCIe Gen3 research report
 
-Status: **Volatile software PCIe Gen3 x16 unlock verified on Linux.** On an
-ASUS CMP 40HX 8 GB (TU106, `10de:1f0b`, VBIOS `90.06.67.00.06`) with Linux
-kernel `7.3.9` and proprietary NVIDIA `620.70.06`, pre-driver volatile fuse
-override (`cmp40_preboot` `gen3=1`) followed by RM speed selection
-(`NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED`, Gen2 then Gen3) reached an active
+Status: **Volatile software PCIe Gen3 x16 unlock verified on Linux and Windows.** On the 
+same system and ASUS CMP 40HX 8 GB (TU106, `10de:1f0b`, VBIOS `90.06.67.00.06`) tested with Linux
+kernel `7.3.9` and proprietary NVIDIA `620.70.06`, and on Windows with NVIDIA driver `621.01`
+pre-driver volatile fuse override (`cmp40_preboot` `gen3=1` on Linux and Rust FULL EFI on Windows) 
+followed by RM speed selection (`NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED`, Gen2 then Gen3) reached an active
 `8.0 GT/s x16` link in both CPU-RM (`NVreg_EnableGpuFirmware=0`) and GSP-ON
 (`NVreg_EnableGpuFirmware=1`) modes without soldering or OTP programming.
-PCIe Gen2 x16 remains the default preboot path until other boards and driver
-versions are tested.
 
 ## Software PCIe Gen3 x16 unlock (December 19, 2026)
 
@@ -133,9 +131,8 @@ A full read-only 256-row fuse dump (`FUSECTRL = CMD_READ`, two passes with
 `pass_diff = 0`, `PMC_BOOT_0 = 0x166000a1`) on the test CMP 40HX was compared
 against 16 CMP 40HX (`10de:1f0b`), 3 RTX 2060 Super (`10de:1f06`), 5 RTX 2070
 (`10de:1f02`, `10de:1f07`) and 1 CMP 30HX (`10de:2189`, TU116) dumps from
-`https://github.com/bkfuc1234/tu106-and-tu116-fuse-map` (accessed 2026-12-18).
-Register names follow the `-0x7FF000` shift from the GA102 map in
-`https://github.com/Aubrey3281/90hx-vfi` (`artifacts/maps/ga102_fuse_map.json`,
+[bkfuc1234/tu106-and-tu116-fuse-map](https://github.com/bkfuc1234/tu106-and-tu116-fuse-map) (accessed 2026-12-18).
+Register names follow the `-0x7FF000` shift from the GA102 map in [Aubrey3281/90hx-vfi/artifacts/maps/ga102_fuse_map.json](https://github.com/Aubrey3281/90hx-vfi/blob/332fac4c6931f512113b477a8d4821c473d61c21/artifacts/maps/ga102_fuse_map.json),
 accessed 2026-12-18).
 
 ### TU106 fuse-array comparison (24 TU106 dies and 1 TU116 die)
@@ -161,8 +158,7 @@ stored only in the appendable fuseless-fuse (FF) pool (`chain=2, block=29` and
 CMP 40HX and 8 GeForce TU106 cards. Every sampled CMP 40HX has 41 to 44 blank
 spare rows in the FF pool (42 blank rows, `135..176`, on the test card). In
 Turing's 16-bit FF encoding, later records replace an earlier `(chain, block)`
-value (`https://github.com/physicsdolphin/nv-uefi-unlocker`,
-`docs/fuserow-ff-grammar.md`, accessed 2026-12-18).
+value ([physicsdolphin/nv-uefi-unlocker/docs/fuserow-ff-grammar](https://github.com/physicsdolphin/nv-uefi-unlocker/blob/main/docs/fuserow-ff-grammar.md), accessed 2026-12-18).
 
 ### Reversible L0 register tests
 
@@ -231,12 +227,10 @@ remaining software and board questions:
   `info = 0x0000d01a`, `ext = 0x014f`). On the live CMP 40HX,
   `NV_PMGR_GPIO_OUTPUT_CNTL[26]` (`0x00d678`) reads `0x00000070`. The ASUS
   CG161P boardview netlist in
-  `https://github.com/tinhnguyenxuan/ASUS-CMP40HX-TU106-Reverse-Engineering`
-  (`d3_pcb_chains.json`, accessed 2026-12-18) connects GPU ball `BE7` to
+  [tinhnguyenxuan/ASUS-CMP40HX-TU106-Reverse-Engineering](https://github.com/tinhnguyenxuan/ASUS-CMP40HX-TU106-Reverse-Engineering/blob/main/evidence/original/CMP40HX_INDEPENDENT_REVIEW/input/ASTRA_CMP40HX_HANDOFF/01_BOARDVIEW/d3_pcb_chains.json), accessed 2026-12-18) connects GPU ball `BE7` to
   `GPIO26_FP_FUSE` (`R274` to `GND`) and ball `BD14` to `FP_FUSE_GPU` (`C181`
   to `GND`). On a reference TU106 netlist
-  (`https://github.com/Lightiam/tapeout_07`,
-  `08_fab_release/netlist/msi_reference/msi_rtx2070_netlist.csv`, accessed
+  ([Lightiam/tapeout_07/08_fab_release/netlist/msi_reference/msi_rtx2070_netlist.csv](https://github.com/Lightiam/tapeout_07/08_fab_release/netlist/msi_reference/msi_rtx2070_netlist.csv]), accessed
   2026-12-18), a 6-pin load switch (`U518`) gates `1V8_AON` onto `FP_FUSE_GPU`
   when `GPIO26_FP_FUSE` is asserted. Physical inspection of the test ASUS CMP
   40HX PCB (and six additional ASUS CMP 40HX boards shown in public teardowns)
@@ -257,7 +251,7 @@ remaining software and board questions:
   byte 8 of the 12-byte `LPWR_PCIE` entry. It cannot cause the pre-driver Gen1
   `LNKCAP` clamp, but it remains a candidate to check if the driver ever caps
   P-state link speed after the fuses are cleared.
-- Upstream `open-gpu-kernel-modules-620.70.06` contains no `0x1f0b` PCIe speed
+- Upstream [open-gpu-kernel-modules-620.70.06](https://github.com/NVIDIA/open-gpu-kernel-modules/tree/620.70.06) contains no `0x1f0b` PCIe speed
   cap and exposes `NVreg_EnablePCIeGen3=1` (`RMPcieLinkSpeed`). In proprietary
   `nv-kernel.o_binary` (`620.70.06`), the 1521-entry SKU-flags table at
   `0x055c3220..0x055cc0b8` assigns `0x00000440` to `0x1e09` (CMP 50HX),
@@ -295,12 +289,6 @@ support the Gen3-veto interpretation but do not trace GSP logical reads or
 prove fuse-shadow writability. The first phase was after earlier driver/POST
 actions, rather than immediately after hardware reset.
 
-Source-log SHA256 values for that observation:
-
-| Log | SHA256 |
-| --- | --- |
-| `kernel-test.log` | `8a4b259919c4323d40edb71aa42714b5cd123e65276223069d2e0b6aa6012a73` |
-| `nvidia-smi-test.txt` | `b59250d55129a718f89946de547d935e15294d86757741c99c9e91d9a9b51c37` |
 
 The reviewed CMP and RTX 2060 Super BIT V tables share 15 register records
 and 16 fields; CMP adds ID 23 at `0x214ac[11:0]`. They contain none of the
@@ -331,13 +319,6 @@ Neither difference resolves TU106's override gate, protected-shadow retention
 or sampling time. GA100 fuse addresses and permanent RIR repair procedures
 cannot be assumed valid for TU106.
 
-Pinned inputs for the offline conclusions:
-
-| Input | SHA256 |
-| --- | --- |
-| GSP inner ELF, 615.78.08 | `f4bfaa6aa20a167df9e6cdeb5e67673901119a104b51308eeb9eecea32760157` |
-| Host `nv-kernel.o_binary`, 615.78.08 | `034e1cd85361b264f02e4462e9abeb80b8ae96683c560c59a6d122592e0828d6` |
-| Open kernel source archive, 615.78.08 | `eac0ecd52facab28ad2963cf7e03ae8d2289d596ad590c703b5f72d65899e2bf` |
 
 ## Scope and test systems
 
@@ -513,9 +494,10 @@ The decisive pre-Booter test was:
 PRE_BOOTER_88050 BEFORE=00000002 AFTER=00000002
 ```
 
-This shows that the obvious CMP-specific gate is already locked by the time
-the stock Booter path begins. It is not a missing host delay or an ordinary
-PCI configuration-space permission issue.
+This shows that `0x88050` is already locked by the time the stock Booter path
+begins, so it is not a missing host delay or an ordinary PCI
+configuration-space permission issue. It is not itself a Gen3 speed lock (see
+the `0x088050` mirror test above); the Gen3 gate is the fuse shadows.
 
 ## VBIOS comparison
 
@@ -531,10 +513,11 @@ R[0x08c040] ... |= 0x00040000
 R[0x08c1c0] ... |= 0x00020000
 ```
 
-The available RTX 2060 Super ROM has different values at the corresponding
-locations, including zeroes at `0x88050`, `0x8c040`, and `0x8c1c0`. This is a
-useful hypothesis source, but it is not proof that copying those values would
-be safe or sufficient: the boards have different board/SKU straps and
+The available RTX 2060 Super ROM has the same speed-selection branches; the
+only write difference in its devinit script is `0x88610` (`0x1` vs `0x1001`).
+This is a useful hypothesis source, but it is not proof that a ROM diff
+explains the Gen1 clamp or that copying values between ROMs would be safe or
+sufficient: the boards have different board/SKU straps and
 firmware assumptions, and a ROM diff does not reveal the live sampled state.
 
 ## What this does not prove
@@ -565,8 +548,10 @@ blocker on TU106 to three bits in the appendable FF pool (`chain=2, block=29
 bit 0` for `0x021250` and `chain=2, block=61 bits 1:0` for `0x02157c` and
 `0x021580`), with no IFF lock, no PCIe OTP defective bit, 42 blank FF rows,
 and 8 blank RIR rows on the test card. Remaining hardware barriers for any
-fuse-level route are the `WDATA_WR_SECURE` / `FUSEWDATA_PLM` gate (`0x02148c =
+permanent fuse-programming route are the `WDATA_WR_SECURE` / `FUSEWDATA_PLM` gate (`0x02148c =
 1`, `0x0210f4 = 0xffffff8f`), the unpopulated (`DNP`/`NO_STUFF`) `FP_FUSE_GPU`
 (`VQPS`) supply circuit on stock ASUS CMP 40HX boards (confirmed at `C181` and
 `R274`), and the unverified Turing Row 0 bit layout and RIR record encoding.
-The tested kernel, GSP and MMIO overrides do not provide a safe Gen3 unlock.
+Runtime kernel, GSP and MMIO overrides applied after driver load do not
+provide a Gen3 unlock; only the pre-driver volatile fuse-shadow override
+described at the top of this report does.

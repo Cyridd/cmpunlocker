@@ -251,6 +251,22 @@ refusals without accessing a real registry or GPU. The negative hardware
 results do not verify the model's failure/rollback paths on Windows. The guide
 also covers restoration after the manually tested value 1.
 
+## Default volatile PCIe Gen3 unlock
+
+`cmp40-unlock-full.efi` runs the volatile PCIe Gen3 x16 unlock by default for `FULL`. Writing `CMP40HX_GEN3_V1=0\n` to `\EFI\40HX\GEN3.CFG` on the EFI image's own volume, or passing `nogen3` or `--no-gen3` in load options, disables it. Passing `--experimental-gen3` forces it on when `GEN3.CFG` contains `0`, unless `nogen3` or `--no-gen3` is also present. `ZERO` and the `gen2-experiment` entries ignore this option.
+
+When active, the EFI derives the minimal 3-gate payload in place from `v67_payload.bin` (`0x0210e0`, `0x088ab4`, `0x08e1b0`) and checks its SHA-256 digest (`e49997f3f9df80ee4853a32aeaff5349717fa4644f564c21b3901ffe7505825e`) before DMA staging. After native compute completion, `cmp40_efi_core::gen3::run` snapshots the 960 fuse shadow registers (`0x021100..0x021ffc`), resenses Row 0/1 with `DEBUGCTRL` bit 5 set (`0x20`) to clear `DISABLE_SW_OVERRIDE`, enables `EN_SW_OVERRIDE`, restores non-masked shadows (skipping `0xbadf*` and `0xffffffff` so SEC2 and GSP return to production mode), clears `0x021250`, `0x02157c`, and `0x021580`, applies the Gen3 XVE/XP_PL/XP3G policy, seeds `LnkCtl2.TLS = 3`, and closes all three PLM gates. `FUSE_WDATA` (`0x02100c`) is never written and must remain zero throughout; `CMD_WRITE` is never issued. If Booter or Gen3 fails after opening gates, the EFI attempts best-effort gate closure before entering the parked failure path.
+
+On Windows, `40HXInstaller.exe` and `40HXCheck.exe` no longer embed or load `WinRing0x64.sys` or `ThrottleStop.sys`:
+
+- Default installation (`40HXInstaller.exe`) deploys `40HXUNLK.EFI`, removes legacy Gen2 tasks and BYOVD driver services if present, writes `GEN3.CFG`, sets `RMPcieLinkSpeed = 0x5` (DWORD) on the CMP 40HX Display Class key so `nvlddmkm` keeps Gen3 link capabilities at driver load, and registers the `40HX PCIe Gen3 Bring-up` SYSTEM logon task.
+- `40HXInstaller.exe -gen3` queries the CMP 40HX through `nvlddmkm` RM escapes (`\\.\NvAdminDevice` with `D3DKMTEscape` fallback) and requests `NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` (`0x20801805`) for Gen2 then Gen3 with retries for transient RM initialization statuses.
+- `40HXInstaller.exe -gen3-status` prints current and maximum PCIe link speed, width, and BAR1 size reported by RM without changing link state.
+- `40HXInstaller.exe -gen3-disable` writes `CMP40HX_GEN3_V1=0\n`, removes the installer-managed `RMPcieLinkSpeed = 0x5` DWORD, and deletes the Gen3 logon task.
+- `40HXCheck.exe` reads PCIe link state and BAR1 (ReBAR) size via `nvlddmkm` RM escapes (`NV2080_CTRL_CMD_BUS_GET_INFO_V2` and `NV2080_CTRL_CMD_BUS_GET_PCI_BAR_INFO`) and verifies compute unlock via lightweight `nvcuda.dll` PTX microbenchmarks (INT8 `dp4a` and Tensor Core FP16 WMMA, thresholds `>= 5.0 TOPS` and `>= 10.0 TFLOPS`).
+
+Live Windows testing on NVIDIA `621.01` with this EFI and RM path trained the CMP 40HX to PCIe Gen3 x16 (`8.0 GT/s`), reached `12.80 GB/s` send / `12.59 GB/s` receive / `28.85 TIOPs/s` INT8 `dp4a` in OpenCL-Benchmark (with an undervolt of 800 mV at 1755 MHz), and ran 30 minutes of Cyberpunk 2077 with zero PCIe errors reported in HWiNFO64. Core unit tests (`core/tests/gen3.rs`), `40hxcore` wire/PTX tests (`rm_wire_test.go`, `cuda_ptx_test.go`), and six QEMU policy cases (`qemu_smoke.py --gen3`) cover the offline logic. The driverless `40HXCheck.exe` and updated `40HXInstaller.exe` GUI still require live testing on Windows.
+
 ## Build the installer EFI
 
 The installer uses FULL with compute unlock, opt-in ReBAR and managed ESP logs.

@@ -66,12 +66,8 @@ jobs:
           OUT: ${{ github.workspace }}/windows/release
         run: |
           set -euo pipefail
-          mkdir -p "$OUT/gen2/drivers" "$OUT/files"
+          mkdir -p "$OUT/files"
           cp windows/tools/inst40hx/embed/40HXUNLK.EFI "$OUT/files/40HXUNLK.EFI"
-          cp windows/tools/inst40hx/embed/ThrottleStop.sys "$OUT/gen2/drivers/ThrottleStop.sys"
-          cp windows/tools/inst40hx/embed/WinRing0x64.sys "$OUT/gen2/drivers/WinRing0x64.sys"
-          cp windows/tools/inst40hx/embed/WinRing0x64.sys "$OUT/files/WinRing0x64.sys"
-          cp windows/40HX_Gen2_Windows/source/WinRing0-master/LICENSE "$OUT/WinRing0-LICENSE.txt"
           cp windows/FORK_CHANGES.md "$OUT/FORK_CHANGES.md"
           cp windows/release-files/README.md "$OUT/README.md"
           cp windows/release-files/EFI应急修复指南.md "$OUT/"
