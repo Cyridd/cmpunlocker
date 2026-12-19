@@ -15,11 +15,10 @@ temporary Booter heap and complete native Booter handoff. It keeps return-to-boo
 ReBAR resource relocation now requires an explicit experimental opt-in.
 The Rust EFI also passed a [Windows test with GSP enabled](https://github.com/Cyridd/cmpunlocker/blob/main/docs/results.md#gsp-enabled-on-linux-and-windows).
 The installer preserves GSP by default. Selecting **Disable GSP** writes
-`EnableGpuFirmware=0` after the EFI check. Upgrades redirect existing Gen2 login entries to the current installer. Gen2 no longer changes GSP; the obsolete GSP-ensure task is removed
-on installation. See [the report](https://github.com/Cyridd/cmpunlocker/blob/main/docs/research/CPU_RM_SMALL_WPR.md).
+`EnableGpuFirmware=0` after the EFI check. Upgrades remove the old Gen2 login entries and the obsolete GSP-ensure task. See [the report](https://github.com/Cyridd/cmpunlocker/blob/main/docs/research/CPU_RM_SMALL_WPR.md).
 
-The integrated installer and its upgrade path were tested: Disable GSP replaces
-an existing `EnableGpuFirmware=1` with `0`, and the Gen2 task leaves it at `0`.
+An earlier build of the integrated installer and its upgrade path were tested: Disable GSP replaced
+an existing `EnableGpuFirmware=1` with `0`, and the old Gen2 task left it at `0`.
 The notice asking for manual boot-order setup uses an information icon.
 
 1. GSP registry fallback is hardware-bound. A display name such as `RTX 2060`
@@ -56,7 +55,7 @@ The notice asking for manual boot-order setup uses an information icon.
 7. ReBAR resource relocation is experimental and disabled by default, including
    full installation and USB/fallback boot. The unchecked installer component
    or `-rebar` adds `--experimental-rebar` to the EFI entry; `-norebar` disables
-   it. Compute unlock and Gen2 do not require relocation. See the
+   it. Compute unlock does not require relocation. See the
    [disk/PCI audit](https://github.com/Cyridd/cmpunlocker/blob/main/docs/research/WINDOWS_DISK_PCI_AUDIT.md).
 8. Secure Boot can stay enabled. `tools/unlock40x/sign_efi.sh` signs the built
    EFI with the operator's own `db` key (`sbctl`, or `sbsign`), and the installer
@@ -68,6 +67,33 @@ The notice asking for manual boot-order setup uses an information icon.
    "Secure Boot is on and the deployed EFI is unsigned" as its own verdict,
    because that combination otherwise looks identical to a silent failure to
    unlock. See the *Secure Boot* section of the [Windows guide](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md#secure-boot).
+9. The Rust FULL EFI runs a volatile PCIe Gen3 x16 unlock by default
+   (`windows/efi-rust/core/src/gen3.rs`, `windows/efi-rust/app/src/policy.rs`). It
+   clears the three Gen3 disable fuse shadows before the driver loads and never
+   writes a fuse. `\EFI\40HX\GEN3.CFG` containing `CMP40HX_GEN3_V1=0`, or the
+   `nogen3` / `--no-gen3` load option, turns it off. The rebuilt embedded
+   `40HXUNLK.EFI` has SHA-256
+   `8f61dff8ce0b6af534cbc57d48e146e8f4f22625ccdb25b3ed5cdf16970c45f6`, and the
+   upgrade test in `tools/inst40hx/efi_upgrade_test.go` pins it.
+10. The Windows tools load no third-party kernel driver. The WinRing0 and
+    ThrottleStop binaries, the `windows/40HX_Gen2_Windows/` folder, the old
+    Gen2 code (`tsdrv.go`, `regs.go`, `drvstate.go`, `defender.go`, `av.go`,
+    `gen2_*.go`) and the `.sys` packaging step in the release workflow are gone.
+    `tools/40hxcore/uninstall_ops.go` still removes the old services, files and
+    Gen2 tasks when you upgrade or uninstall.
+11. `tools/40hxcore` has a shared RM and CUDA PTX engine. It reads PCIe speed
+    and width (`NV2080_CTRL_CMD_BUS_GET_INFO_V2`) and the BAR1 size
+    (`NV2080_CTRL_CMD_BUS_GET_PCI_BAR_INFO`, `0x20801803`), and requests the speed
+    change (`NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED`, Gen2 then Gen3) through
+    `\\.\NvAdminDevice`, with `D3DKMTEscape` as a fallback. Built-in PTX 6.5
+    (`sm_75`) micro-benchmarks run through the system `nvcuda.dll`: INT8 `dp4a`
+    (threshold 5.0 TOPS) and Tensor Core FP16 WMMA (threshold 10.0 TFLOPS).
+12. `40HXInstaller.exe` and `40HXCheck.exe` were updated to use that engine.
+    The installer deploys the EFI, writes `GEN3.CFG`, sets
+    `RMPcieLinkSpeed = 0x5` and registers the `40HX PCIe Gen3 Bring-up` SYSTEM
+    task. Its GUI no longer offers driver-loading strategies or Defender
+    handling. The checker reports compute, PCIe and ReBAR without any driver and
+    writes JSON schema `40hxcheck/v2`.
 
 ## Returning to a boot manager (grub / Limine / rEFInd)
 
@@ -86,32 +112,26 @@ unlock state is lost.
 
 ## Research boundaries
 
-- The PCIe Gen3 work remains research-only. The CMP 40HX endpoint still
-  materializes Gen1/Gen2 capability shadows and rolls back a Gen3 request;
-  this fork does not advertise Gen3 support.
-- The Windows Gen2 path uses signed but vulnerable helper drivers. They are
-  loaded on demand and normally removed after use. This fork does not disable
-  Secure Boot, HVCI, Defender, anti-cheat, or the vulnerable-driver blocklist
-  automatically.
+- The PCIe Gen3 unlock is volatile and was verified on one card, one VBIOS and
+  NVIDIA `621.01` on Windows. Permanent fuse programming is not possible on
+  stock boards, because the `FP_FUSE_GPU` supply circuit is unpopulated. See the
+  [Gen3 report](https://github.com/Cyridd/cmpunlocker/blob/main/docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md).
+- This fork no longer ships or loads WinRing0, ThrottleStop or any other
+  third-party kernel driver.
 - EFI, driver, and firmware changes are volatile hardware experiments. Keep a
   recovery path (Windows installer USB or a second boot entry) before testing.
 
 ## Build and verification
 
 On Windows, run `windows/tools/build_release.bat`. It builds the three Go
-utilities with the GUI subsystem, packages the embedded EFI and helper drivers,
+utilities with the GUI subsystem, packages the embedded EFI,
 and writes `SHA256SUMS.txt` to `windows/release-fork/` (a build output, not
 tracked in git). `windows/tools/verify_source.ps1` checks that the expected
 source inputs are present and prints the embedded image hash. In an extracted
 package, the same script checks the files listed in `SHA256SUMS.txt`.
 
-## Gen2 PL0 parity with upstream v3.2.0 by PZH1gdmu (`tools/inst40hx/gen2_pl0_v2.go`)
+## Removed Gen2 helper
 
-- PL0 register table now matches 3.2.0: new `PL_LINK_RATE` (0x8C1C0) write and
-  read-modify-write for `LINK_CONFIG_0` / `PL_LINK_RATE` (the fork previously wrote
-  `LINK_CONFIG_0` as the constant `0x80085800`).
-- BAR0 / BOOT_0 validation now runs on every PL0 write (including after Link Disable
-  and PnP), not only once at start.
-- `Gen2AutoHard` default changed from on to off (matches 3.2.0). Manual `-hard` is unchanged.
-- New PnP fallback between Stage 1 and Stage 2 (`Gen2PnpFallback`, default on).
-- New read-only `-gen2dry` mode and a 100 ms log fsync loop (`setupLog`).
+The Gen2 PL0 helper (`tools/inst40hx/gen2_pl0_v2.go`) tracked upstream v3.2.0
+by PZH1gdmu. It went away with the other driver-based code, and the PCIe Gen3
+path replaces it.

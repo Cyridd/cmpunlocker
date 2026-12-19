@@ -4,8 +4,8 @@ UEFI and Windows tools for NVIDIA CMP 40HX (TU106, PCI ID `10de:1f0b`). This is
 the Windows half of [`cmpunlocker`](../README.md); the Linux kernel-module
 patches live at the repository root.
 
-The project restores the compute/Tensor path and brings the endpoint to PCIe
-Gen2 when the platform and firmware allow it.
+The project restores the compute/Tensor path and raises the PCIe link to Gen3
+x16 when the platform and driver allow it.
 
 This is a volatile boot-time unlock. It does not flash the VBIOS and must be
 applied again after a full GPU reset or power cycle.
@@ -15,17 +15,16 @@ applied again after a full GPU reset or power cycle.
 | Area | Observed result |
 | --- | --- |
 | Compute | `SS0=0x88888888`, `SS1=0x00000008`; Tensor Core FP16 from about 1.1 to about 72 TFLOPS (clpeak WMMA) and INT8 `dp4a` from about 1 to about 34 TOPS on the reference card; see [`docs/results.md`](../docs/results.md) |
-| PCIe | Gen2 x16 when the platform accepts the retrain |
+| PCIe | Gen3 x16 (`8.0 GT/s`) after the EFI unlock and the driver's RM speed request; tested on NVIDIA `621.01` |
 | ReBAR | BAR1 enlarged from 64 MiB to 8 GiB; confirmed on hardware in GPU-Z and `40HXCheck.exe` with the ESP-policy build |
 | NVIDIA driver | FULL compute unlock tested with GSP on and off. The GSP-on test used the Rust EFI |
 
-PCIe Gen3 and RT-core unlocks are research topics and are not advertised as
-working features. This tree targets CMP 40HX only.
+The RT-core unlock is not implemented. This tree targets CMP 40HX only.
 
 ## ReBAR / 8 GiB BAR1
 
 The default EFI path keeps the firmware-assigned BARs and bridge windows.
-Compute unlock and Gen2 do not require ReBAR relocation.
+Compute unlock does not require ReBAR relocation.
 
 The **Experimental ReBAR relocation (8 GB BAR1)** checkbox is unchecked by
 default; full installation also leaves it disabled. To opt in after testing
@@ -74,7 +73,8 @@ assembles a package into `release-fork/` from the following inputs:
   [clpeak](https://github.com/krrishnarraj/clpeak) (CUDA backend) or
   [OpenCL-Benchmark](https://github.com/ProjectPhysX/OpenCL-Benchmark).
 
-The installer embeds Rust FULL from [`efi-rust/`](efi-rust/README.md).
+The installer embeds only Rust FULL from [`efi-rust/`](efi-rust/README.md), with
+the Gen3 unlock on by default. It embeds and loads no kernel driver.
 The old C implementation in [`tools/unlock40x/`](tools/unlock40x/) supplies
 firmware inputs and reference functions for the Rust tests.
 Fork-specific changes and research boundaries are documented in
@@ -209,29 +209,38 @@ certificate's Common Name, which should be the key you enrolled.
 
 Run `40HXInstaller.exe` as Administrator. The GUI scans the current state and
 preselects missing or outdated components. A complete installation preserves
-the configured GSP policy. It installs the EFI entry and Gen2 helper, registers
-the login task, and disables Windows Fast Startup and PCIe ASPM.
+the configured GSP policy and does the following:
 
-Earlier installation tests reproduced an explicit GSP-OFF upgrade by setting
-`EnableGpuFirmware=1` first: **Disable GSP** changed it to `0`, and the Gen2
-login task left it at `0`.
+- deploys `40HXUNLK.EFI` and registers the firmware boot entry, with the
+  volatile Gen3 unlock on by default;
+- writes `\EFI\40HX\GEN3.CFG` to enable Gen3 and sets
+  `RMPcieLinkSpeed = 0x5` (DWORD) on the CMP 40HX display class key, so
+  `nvlddmkm` keeps its Gen3 link capability at driver load;
+- registers the `40HX PCIe Gen3 Bring-up` SYSTEM logon task, which runs
+  `40HXInstaller.exe -gen3 -silent` 15 seconds after logon;
+- removes the old Gen2 tasks (`40HXGen2`, `40HX PCIe Gen2 Bring-up`,
+  `40HXGen2Retry`), the obsolete `40HXGspEnsure` task, the old Run key, and any
+  ThrottleStop or WinRing0 services and files left by an earlier release;
+- disables Windows Fast Startup and PCIe ASPM.
 
-When upgrading, install the **new EFI and new installer together**. The GUI
+Earlier installer builds were tested with an explicit GSP-OFF upgrade. With
+`EnableGpuFirmware=1` set first, **Disable GSP** changed it to `0`, and the old
+Gen2 login task left it at `0`.
+
+When upgrading, install the new EFI and the new installer together. The GUI
 recognizes an outdated ESP image and preselects Compute EFI. Only an explicit
-**Disable GSP** selection writes `EnableGpuFirmware=0` on the CMP40HX adapter.
-A stale EFI blocks that change. Uninstall also preserves the current value.
-Existing Gen2 login entries are redirected to the new installer, and the obsolete
-`40HXGspEnsure` task is removed. The Gen2 task no longer writes the GSP setting.
-If you use Secure Boot, sign the new EFI and select it with `-efi` or the
-signed sidecar described above.
+**Disable GSP** selection writes `EnableGpuFirmware=0` on the CMP40HX adapter,
+and a stale EFI blocks that change. Uninstall preserves the current value. If
+you use Secure Boot, sign the new EFI and select it with `-efi` or the signed
+sidecar described above.
 
 In checker JSON, `gpu.gsp` describes the registry policy. Values are
 `enabled`, `disabled`, `default` (no override), and `unknown` (unreadable or
 unrecognized). To check the running firmware, use `nvidia-smi -q`.
 
 After installation, reboot. The EFI screen should appear briefly before
-Windows starts. After login, the Gen2 task performs the link operation and
-normally removes its helper driver when finished.
+Windows starts. About 15 seconds after login, the Gen3 task asks the NVIDIA
+driver to move the link to Gen3. It loads no helper driver.
 
 The installer UI and log support three languages:
 
@@ -244,45 +253,71 @@ The installer UI and log support three languages:
 `CMP40HX_LANG=en|ru|zh` can be used instead of the command-line option. The
 selection applies to the GUI and translated legacy log messages.
 
+## Turning PCIe Gen3 off
+
+The EFI skips the Gen3 step when `\EFI\40HX\GEN3.CFG` on its own volume
+contains `CMP40HX_GEN3_V1=0` followed by a newline, or when the load options
+contain `nogen3` or `--no-gen3`. `--experimental-gen3` forces the unlock on when
+`GEN3.CFG` holds `0`, unless `nogen3` or `--no-gen3` is also present. The ZERO
+image and the Gen2 experiment images ignore all of these options.
+
+`40HXInstaller.exe -gen3-disable` writes the `0` file, removes the
+`RMPcieLinkSpeed = 0x5` value the installer set, and deletes the logon task.
+`-gen3-enable` reverses all three.
+
 ## Command Line
 
 ```text
-40HXInstaller.exe              # open the management GUI
-40HXInstaller.exe -task        # register the Gen2 login task
-40HXInstaller.exe -gen2        # run Gen2 once now
-40HXInstaller.exe -gen2 -hard  # allow the Link Disable fallback
-40HXInstaller.exe -status      # print the current status
-40HXInstaller.exe -uninstall   # uninstall the components
-40HXInstaller.exe -efi <path>  # deploy your own signed EFI (see Secure Boot)
+40HXInstaller.exe                 # open the management GUI
+40HXInstaller.exe -y              # unattended installation (EFI, Gen3 setting, logon task)
+40HXInstaller.exe -gen3           # ask the driver for Gen3 now
+40HXInstaller.exe -gen3-status    # print link speed, width and BAR1 size (read-only)
+40HXInstaller.exe -gen3-enable    # write GEN3.CFG, set RMPcieLinkSpeed, register the task
+40HXInstaller.exe -gen3-disable   # undo the three steps above
+40HXInstaller.exe -task           # set RMPcieLinkSpeed and register the Gen3 logon task
+40HXInstaller.exe -rebar          # opt in to experimental ReBAR
+40HXInstaller.exe -norebar        # clear the ReBAR opt-in
+40HXInstaller.exe -status         # print unlock, PCIe and CUDA compute status
+40HXInstaller.exe -uninstall      # uninstall the components
+40HXInstaller.exe -efi <path>     # deploy your own signed EFI (see Secure Boot)
 ```
 
-The default Gen2 strategy is use-and-remove. The optional retry and resident
-strategies are configurable in the GUI or through `HKLM\SOFTWARE\40HXUnlock`:
+`-gen3` reaches the driver through `\\.\NvAdminDevice` and falls back to
+`D3DKMTEscape`. It requests `NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` (`0x20801805`)
+for Gen2 and then Gen3, and retries while the RM reports transient
+initialization statuses. The logon task runs the same command with `-silent`.
 
-| Value | Meaning |
-| --- | --- |
-| `DriverStrategy=0` | Load the helper only for the operation, then remove it. |
-| `DriverStrategy=1` | Retry failed Gen2 bring-up according to the retry settings. |
-| `DriverStrategy=2` | Keep the helper and let the login task monitor the link. |
-| `Gen2AutoHard=1` | Automatically run the Link Disable fallback (Stage 2) when retrain fails. Default is `0` (off); a manual `-hard` run is unaffected. |
-| `Gen2PnpFallback=0` | Skip the PnP disable/enable fallback that runs between Stage 1 and Stage 2 (default `1`, on). |
-| `Gen2Pl0EfiRmw=1` | A/B only: use the EFI-unlock read-modify-write for PRIV_MISC_1 / CYA_0 instead of the 3.2.0 constants (default `0`). |
-| `Gen2WriteLtssmOvr=0` | Skip the XVE_OVR (0x8872C) write (default `1`). |
-| `Gen2WritePlLinkRate=0` | Skip the PL_LINK_RATE (0x8C1C0) write (default `1`). |
-| `Gen2RetryCount` | Number of automatic retries. |
-| `Gen2RetryIntervalMin` | Delay between retries in minutes. |
+The `HKLM\SOFTWARE\40HXUnlock` policy values from earlier releases
+(`DriverStrategy`, `Gen2AutoHard` and the other Gen2 settings) no longer do
+anything. The uninstaller removes that key.
 
 ## Verify the Unlock
 
 After Windows login, run `40HXCheck.exe` as Administrator. A healthy result
 shows:
 
-- compute selectors `SS0=0x88888888` and `SS1=0x00000008`;
-- an observed Gen2 link when the platform completed retraining;
+- INT8 `dp4a` and Tensor Core FP16 WMMA measurements above their thresholds;
+- a Gen3 x16 link (`8.0 GT/s`) once the logon task has run;
 - GSP and ReBAR status without Code 43;
 - an `Unlock EFI:` line reporting whether the image deployed on the ESP is
   signed, and by which certificate. With Secure Boot on and an unsigned image,
   the verdict says so directly rather than reporting a generic "not unlocked".
+
+The checker loads no driver. It runs two small PTX 6.5 (`sm_75`) kernels
+through the system `nvcuda.dll`. The INT8 `dp4a` test passes at `5.0 TOPS` or
+more (stock is about 1, unlocked cards measured about 25 to 34). The Tensor Core
+FP16 WMMA test passes at `10.0 TFLOPS` or more (stock is about 1.1, unlocked
+cards about 41 to 72). The checker first warms the GPU from P8 to P0, and both
+tests together take about 0.45 s. PCIe speed, width and BAR1 size come from the
+NVIDIA RM through `NV2080_CTRL_CMD_BUS_GET_INFO_V2` and
+`NV2080_CTRL_CMD_BUS_GET_PCI_BAR_INFO`. The EFI log also records the compute
+selectors (`SS0=0x88888888` and `SS1=0x00000008` on success).
+
+`40HXCheck.exe -json` prints schema `40hxcheck/v2`. `verdict.status` is
+`unlock_ok` when compute is unlocked and the link reached Gen3, and
+`compute_only` when compute is unlocked but the link is below Gen3. The other
+values are `not_unlocked`, `driver_not_ready`, `legacy_boot_no_efi`,
+`secure_boot_blocks_unsigned_efi` and `inconclusive`.
 
 The checker saves its report and EFI log in
 `%LOCALAPPDATA%\40HXUnlock\logs\`. When the unlock EFI is present, the checker copies the
@@ -291,54 +326,19 @@ mounted ESP, including an interrupted run. If it finds no managed record, it
 looks for the C EFI's `40hx_log.txt` in the ESP root. When reporting a failure,
 include `diagnose.txt` and the EFI log named in that report.
 
-An idle GPU can temporarily report Gen1 because of link power management. The
-target link speed and a sustained-load measurement are more useful than one
-idle snapshot.
+An idle GPU can report a lower link speed because of link power management.
+The maximum link speed and a measurement under sustained load are more useful
+than one idle snapshot.
 
-`TLS=Gen2` means the target is set. It does not prove that the link reached
-Gen2 or that a Gen1 reading is an idle downshift. Text diagnostics and JSON
-keep these states separate: `gen2_target_set` is unconfirmed, while
-`gen2_reached` requires a valid negotiated-speed reading. With compute
-unlocked but only the Gen2 target set, JSON reports `compute_only`, not
-`unlock_ok`.
-
-Ordinary Gen2 retraining discovers the immediate root or downstream port
-on enumerated buses below the GPU bus. A GPU at `10:00.0` can connect directly
-to a bus-0 CPU root port; the GPU's bus number alone does not describe the
-topology. A chipset slot may instead have a downstream port on another bus.
-The selected port must serve only the GPU and its own non-storage NVIDIA
-functions. Before reading PCI configuration to look for a port, the tools
-skip devices on later buses and devices whose Windows PCI class IDs rule
-out a PCI-to-PCI bridge. Failed reads of a possible bridge, the GPU or its
-sibling functions stop discovery. Shared subtrees and ambiguous bridges
-also stop discovery. A chipset uplink cannot serve as the GPU's leaf port.
-
-The upstream port must advertise and accept the Gen2 target. After GPU
-register preparation, a CMP 40HX with a live PCIe v2 or newer capability may
-still advertise only Gen1. On a verified direct bus-0 root link, retraining
-can proceed if the GPU's Link Control 2 word still reads back unchanged
-with a Gen1 target. If the link stays at Gen1, the installer can reinitialize
-the GPU through PnP when `Gen2PnpFallback` is enabled. Success requires both
-ends to agree on the negotiated speed and preserve the initial width
-(including x4). Failed attempts restore the saved targets when topology
-and configuration reads permit it. Link Disable requires an exclusive
-direct bus-0 root port.
-
-For a chipset-slot report, run `40HXInstaller.exe -gen2dry` as Administrator
-first and retain its log. It reads the GPU/port registers without issuing
-unlock or retrain writes, while temporarily using the helper drivers. The
-checker also includes the immediate port's raw registers or the reason it
-could not establish a suitable port. Stop GPU workloads before a subsequent
-`-gen2` attempt, then check the CMP specifically under sustained load. The
-chipset path has offline topology and retrain tests; issue #24 still needs
-validation on the reported Windows system.
+If the link stays below Gen3, run `40HXInstaller.exe -gen3-status` to see what
+the driver reports, then run `40HXInstaller.exe -gen3` again. Include the
+`-gen3-status` output and the EFI log in a bug report.
 
 ## Optional: power and voltage tuning
 
 [cmp-voltage](https://github.com/Cyridd/cmp-voltage) is a separate tool for the
 power limit, clock offsets and V/F lock of the CMP 40HX. It works through the
-installed NVIDIA driver, does not depend on the EFI unlock, and does not use
-the Gen2 helper drivers described above.
+installed NVIDIA driver and does not depend on the EFI unlock.
 
 ## Recovery
 
@@ -379,7 +379,7 @@ after the application returns, the unlock state is lost.
 | `tools/inst40hx` | Installer GUI and command-line entry point |
 | `tools/check40x` | Status and diagnostic utility |
 | `tools/uninstall40x` | Component-level uninstaller |
-| `tools/40hxcore` | Shared Windows operations and Gen2 logic |
+| `tools/40hxcore` | Shared Windows operations: NVIDIA RM calls, CUDA PTX probes, task and ESP handling |
 | `efi-rust` | Current Rust EFI and its tests |
 | `tools/unlock40x` | Old C EFI, its build script and shared firmware inputs |
 | `tools/unlock40x/sign_efi.sh` | Signs the built EFI with your own Secure Boot key |
@@ -387,7 +387,6 @@ after the application returns, the unlock state is lost.
 | `tools/build_release.bat` | Packages `release-fork/` with a SHA-256 manifest |
 | `tools/verify_source.ps1` | Checks source inputs in a checkout or file hashes in an extracted package |
 | `release-files` | Documents and helpers packaged with the binaries |
-| `40HX_Gen2_Windows` | Legacy standalone Gen2 scripts, helper drivers, and WinRing0 source |
 
 ## Build the Go Tools
 
@@ -414,9 +413,8 @@ cd ../check40x
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-H=windowsgui -s -w" -o 40HXCheck.exe .
 ```
 
-`tools/inst40hx` embeds `embed/40HXUNLK.EFI`, `embed/ThrottleStop.sys`, and
-`embed/WinRing0x64.sys` with `//go:embed`, so those files must be present for
-the installer to build.
+`tools/inst40hx` embeds `embed/40HXUNLK.EFI` with `//go:embed`, so that file
+must be present for the installer to build.
 
 Run `tools/build_release.bat` on Windows to create a package with a SHA-256
 manifest in `release-fork/`. The script checks the embedded Rust FULL image
@@ -483,21 +481,24 @@ installer payload. See [the report](../docs/research/CPU_RM_SMALL_WPR.md).
 
 The production path is CMP 40HX/TU106. Legacy GA102 helpers remain in the
 source only as historical research code and are not a claim of support for
-another CMP model. PCIe Gen3 and RT-core unlocks remain unverified research.
+another CMP model. The old C EFI has no PCIe Gen3 unlock (it lives in the Rust
+FULL image), and the RT-core unlock is not implemented.
 
 The EFI also contains the optional experimental ReBAR allocator described
-above. It is disabled by default and is not required for Compute or Gen2.
+above. It is disabled by default and is not required for Compute.
 
 ## Scope and Safety
 
 - This tree is for CMP 40HX hardware and the tested TU106 firmware path.
 - The unlock is not permanent and can be cleared by POST, FLR, driver reset,
   or a power cycle.
-- The Gen2 helper uses signed low-level drivers with known vulnerabilities.
-  They are loaded on demand by default; keep Secure Boot/HVCI and the
-  vulnerable-driver blocklist policy in mind for your system. This project does
-  not disable Secure Boot, HVCI, Defender, anti-cheat, or the blocklist
-  automatically.
+- The installer and checker load no third-party kernel driver. Earlier releases
+  bundled WinRing0 and ThrottleStop for the Gen2 helper; upgrading or
+  uninstalling removes any leftovers of both. This project does not disable
+  Secure Boot, HVCI, Defender, anti-cheat, or the vulnerable-driver blocklist.
+- The Gen3 unlock overrides protected fuse-shadow registers before the NVIDIA
+  driver loads. It is volatile: no fuse write is ever issued and no fuse is
+  programmed.
 - Do not use the installer on another GPU family without a separate port and
   hardware validation.
 

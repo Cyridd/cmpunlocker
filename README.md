@@ -3,7 +3,7 @@
 Hardware-research project for the NVIDIA CMP 40HX (TU106, PCI device ID `10de:1f0b`), covering both Linux and Windows.
 
 - **Linux** — open-kernel-module patches for NVIDIA `580.173.02`, `610.57.04`, `615.71.09`, `615.78.08` and `620.70.06` (default), installed by `install.sh` (with optional `--profiling` and `--pipeline-unlock`); a separate [pre-driver compute unlock](linux/preboot/README.md) validated on `610.43.03`, `615.78.08` and `620.70.06`; and a version-independent [`LD_PRELOAD` RM pipeline shim](linux/rm_pipeline_shim/README.md).
-- **Windows / UEFI** ([`windows/`](windows/)) — a Rust UEFI unlock application and Go installer/checker/uninstaller tools. See [`windows/README.md`](windows/README.md).
+- **Windows / UEFI** ([`windows/`](windows/)): a Rust UEFI unlock application and Go installer, checker and uninstaller tools. None of them loads a third-party kernel driver. See [`windows/README.md`](windows/README.md).
 
 ## Which path to choose
 
@@ -11,7 +11,7 @@ Hardware-research project for the NVIDIA CMP 40HX (TU106, PCI device ID `10de:1f
 | --- | --- | --- |
 | Linux gaming, Vulkan, 8 GiB ReBAR, or CUPTI profiling | Open kernel modules ([`docs/linux-install.md`](docs/linux-install.md)) | Compute, PCIe Gen2, 8 GiB ReBAR, optional `--pipeline-unlock` and `--profiling` (GSP ON) |
 | Proprietary Linux driver, CUDA/AI, or Proxmox/GRID hosts | Pre-driver module ([`linux/preboot/README.md`](linux/preboot/README.md)) | Compute unlock before NVIDIA loads (GSP ON or OFF), DKMS, initramfs hooks, runtime Gen2 helper/`systemd` unit, plus optional [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) |
-| Windows 10 / 11 (UEFI/GPT) | Windows installer and Rust EFI ([`windows/README.md`](windows/README.md)) | Boot-time compute unlock (GSP preserved by default, optional GSP OFF), Windows Gen2 helper, opt-in experimental 8 GiB ReBAR |
+| Windows 10 / 11 (UEFI/GPT) | Windows installer and Rust EFI ([`windows/README.md`](windows/README.md)) | Boot-time compute unlock (GSP preserved by default, optional GSP OFF), PCIe Gen3 x16 unlock on by default, opt-in experimental 8 GiB ReBAR, no third-party drivers |
 | Power limit, clock offsets, voltage readout, V/F curve | Separate tool: [cmp-voltage](https://github.com/Cyridd/cmp-voltage) | Independent GUI/CLI tuner for Linux and Windows x64 |
 
 The Linux pre-driver module and Windows Rust EFI share the published CMP40HX selector payload and small-WPR strategy.
@@ -20,13 +20,14 @@ The Linux pre-driver module and Windows Rust EFI share the published CMP40HX sel
 
 - **Compute / SM configuration unlock** — changes the protected GSP/SEC2 initialization state used by the tested compute paths.
 - **PCIe Gen2 x16 unlock** — raises the link from the stock PCIe Gen1 x16 (2.5 GT/s) to Gen2 x16 (5 GT/s) using the GSP/RM policy path plus a real link retrain.
+- **PCIe Gen3 x16 unlock** (Windows EFI by default, Linux pre-driver module on request): clears the Gen3 disable fuse shadows before the NVIDIA driver loads, then asks the driver's RM to move the link from Gen2 to Gen3 (8 GT/s). The override is volatile and no fuse is programmed. See [`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md).
 - **Resizable BAR unlock** — enables an 8 GiB BAR1 aperture.
 - **Pipeline bind / MME throttle unlock** (Linux, optional) — removes the artificial delay executed on classic `vkCmdBindPipeline` paths by clearing RM `0x20810107` response byte 1 (either in the open kernel module with `install.sh --pipeline-unlock`, or via the [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) `LD_PRELOAD` shim for proprietary drivers). The older local `libnvidia-glcore.so` binary patcher remains in [`cmp_glcore_patch/`](cmp_glcore_patch/README.md).
 
 None of these modifications flashes the VBIOS. Compute can be unlocked by
 patched open modules, the Linux pre-driver module, or the Windows EFI.
-The proprietary Linux path covers compute and an optional runtime Gen2
-helper. ReBAR and the profiling patch require the open-module path on Linux.
+The proprietary Linux path covers compute, an optional runtime Gen2
+helper and an opt-in Gen3 mode. The Windows EFI covers compute and Gen3. ReBAR and the profiling patch require the open-module path on Linux.
 The optional pipeline unlock clears RM `0x20810107` response byte 1 in the open
 kernel module or through an `LD_PRELOAD` shim, while the older `cmp_glcore_patch`
 tool patches a local copy of `libnvidia-glcore.so`. Hardware unlocks are
@@ -44,6 +45,14 @@ with zero error. Successful Windows ZERO/FULL initialization, FULL unlock,
 and the installer's GSP-OFF upgrade are confirmed. See
 [Small-WPR results](docs/research/CPU_RM_SMALL_WPR.md).
 The screenshots below describe the earlier Windows GSP-ON setup.
+
+The Gen3 unlock reached `8.0 GT/s x16` on Linux (proprietary `620.70.06`) and
+Windows (NVIDIA `621.01`). On Linux, a pinned 256 MiB host-to-device copy went
+from `3.45 GB/s` at Gen1 to `12.47 GB/s` in CPU-RM mode and `11.62 GB/s` with
+GSP on. Windows reached `12.80 GB/s` send and `12.59 GB/s` receive in
+OpenCL-Benchmark. See the
+[Gen3 report](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md) and the
+[Rust EFI guide](windows/efi-rust/README.md#default-volatile-pcie-gen3-unlock).
 
 Measured with the independent [clpeak](https://github.com/krrishnarraj/clpeak) (CUDA backend) on one Windows system, NVIDIA driver `617.14`:
 
@@ -107,7 +116,7 @@ other metrics and Nsight Compute still need validation. See
 
 ### Windows
 
-Download the Windows ZIP from the [Releases page](https://github.com/Cyridd/cmpunlocker/releases), verify its checksum against the attached `SHA256SUMS.txt`, and extract the entire archive. Then follow [`windows/README.md`](windows/README.md) for firmware prerequisites, installation, verification and recovery. The EFI application is unsigned, so Secure Boot must be off or you must sign it yourself.
+Download the Windows ZIP from the [Releases page](https://github.com/Cyridd/cmpunlocker/releases), verify its checksum against the attached `SHA256SUMS.txt`, and extract the entire archive. Then follow [`windows/README.md`](windows/README.md) for firmware prerequisites, installation, verification and recovery. The EFI application is unsigned, so Secure Boot must be off or you must sign it yourself. A default installation turns the PCIe Gen3 unlock on; `windows/README.md` also explains how to turn it off.
 
 Hosting links use the `Cyridd/cmpunlocker` repository.
 
@@ -128,9 +137,9 @@ validation notes: [driver support and hardware validation](https://github.com/Cy
 
 - **Linux:** open-gpu-kernel-modules `580.173.02`, `610.57.04`, `615.71.09` (Ubuntu `nvidia-*-615-server-open`), `615.78.08` and `620.70.06` (default); 620 compute, ReBAR and CUPTI counters passed runtime tests. Other versions need porting and revalidation. Secure Boot must be disabled or the modules signed. Rebuild after a kernel update.
 - **Proprietary Linux, earlier GSP-OFF tests:** `610.43.03`, `615.78.08` and `620.70.06`, GSP OFF, 8 GiB TU106. The 620 tests confirmed compute, numerical WMMA and runtime Gen2 after driver unload.
-- **Windows:** UEFI/GPT, Above 4G Decoding on, Secure Boot and CSM off.
+- **Windows:** UEFI/GPT, Above 4G Decoding on, Secure Boot and CSM off. The installer and checker load no third-party kernel drivers.
 - **Windows GSP setting:** installation preserves the driver setting by default. The GUI offers an explicit GSP-OFF option.
-- **PCIe Gen2 x16 is verified; Gen3 and RT-core unlocks are not implemented.**
+- **PCIe Gen3 x16 is verified on the Windows Rust EFI and in the Linux pre-driver module. PCIe Gen2 x16 is verified on the Linux paths. The RT-core unlock is not implemented.**
 - The CMP 40HX has no display outputs; graphics use needs a headless, secondary-GPU or remote-display setup.
 
 Full list: [`docs/compatibility.md`](docs/compatibility.md).
@@ -142,7 +151,7 @@ Full list: [`docs/compatibility.md`](docs/compatibility.md).
 | [`docs/linux-install.md`](docs/linux-install.md) | Linux prerequisites, installer options, verification, removal |
 | [`linux/preboot/README.md`](linux/preboot/README.md) | Proprietary Linux driver: firmware, pre-driver module, guarded handoff |
 | [`windows/README.md`](windows/README.md) | Windows/UEFI guide: prerequisites, installation, Secure Boot, recovery |
-| [`docs/how-it-works.md`](docs/how-it-works.md) | Technical description of the four unlocks |
+| [`docs/how-it-works.md`](docs/how-it-works.md) | Technical description of the unlocks |
 | [`docs/results.md`](docs/results.md) | Benchmark screenshots and measured results |
 | [`docs/compatibility.md`](docs/compatibility.md) | Supported versions, platform notes, known issues |
 | [`docs/file-structure.md`](docs/file-structure.md) | What each file and directory is |
@@ -159,11 +168,11 @@ UEFI unlock is in turn built on the Windows CMP90HX codebase from
 [`WildFlash1st/cmp90hx-unlock-for-windows`](https://github.com/WildFlash1st/cmp90hx-unlock-for-windows),
 while its CMP40HX-specific boot flow, register state, and cleanup logic
 substantially build on the CMP40HX research and implementation published in
-this repository. Changes made in this fork — hardware-bound GSP matching,
+this repository. Changes made in this fork include hardware-bound GSP matching,
 correct Windows command-line quoting under UAC elevation, the runtime
 `--return-to-bootloader` EFI handoff, the 8 GiB ReBAR path with a GPU-Z-style
-ReBAR readout in the checker, and a reproducible packaging/verification flow —
-are documented in
+ReBAR readout in the checker, the default PCIe Gen3 unlock with a driverless
+bring-up, and a reproducible packaging/verification flow. They are documented in
 [`windows/FORK_CHANGES.md`](windows/FORK_CHANGES.md). See
 [Licensing](#licensing) and [`docs/licensing.md`](docs/licensing.md) for the third-party components it redistributes.
 
@@ -175,12 +184,12 @@ are documented in
 - The legacy `cmp_glcore_patch` tool creates a modified local copy of the matching `libnvidia-glcore.so.<version>`; never overwrite the original system library, so rollback stays trivial.
 - NVIDIA licensing, warranty, and support terms may be affected.
 - Keep a way to boot without the patched modules so the official driver can be restored.
-- On Windows, the unlock runs from a UEFI application and the Gen2 helper loads
-  signed low-level drivers with known vulnerabilities. Keep a Windows installer
-  or recovery USB available before installing the EFI entry, and review the
-  Secure Boot / HVCI / vulnerable-driver-blocklist notes in
-  [`windows/README.md`](windows/README.md).
+- On Windows, the unlock runs from a UEFI application. Keep a Windows installer
+  or recovery USB available before installing the EFI entry, and read the
+  Secure Boot and recovery notes in [`windows/README.md`](windows/README.md).
+  Earlier releases shipped vulnerable signed drivers for the Gen2 helper; the
+  current installer ships and loads none.
 
 ## Licensing
 
-The repository's own license is the MIT License in [`LICENSE`](LICENSE). The repository also contains code derived from other projects and redistributes third-party components (a GPL-3.0 driver, a proprietary signed driver, NVIDIA firmware images) that keep their original terms, so the repository as a whole is not distributable under MIT alone. See [`docs/licensing.md`](docs/licensing.md) for the per-component list.
+The repository's own license is the MIT License in [`LICENSE`](LICENSE). The repository also contains code derived from other projects (including GPL-2.0-only pre-driver module code) and redistributes NVIDIA firmware images that keep their original terms, so the repository as a whole is not distributable under MIT alone. See [`docs/licensing.md`](docs/licensing.md) for the per-component list.

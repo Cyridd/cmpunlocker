@@ -164,6 +164,27 @@ The PCIe result is a real trained link state, not just a spoofed capability
 value. The FPS change is an observed workload result, not a guaranteed
 consequence of Gen2 on every system.
 
+### PCIe Gen3 unlock
+
+Linux, proprietary NVIDIA `620.70.06`, pre-driver fuse-shadow override followed by
+the RM speed request (pinned 256 MiB transfers, 20 repeats):
+
+| Driver mode | Active link | Host to device | Device to host | Replays / AER / Xid |
+|---|---|---|---|---|
+| Baseline, before the speed request | `2.5 GT/s x16` | `3.45 GB/s` | `3.39 GB/s` | `0 / 0 / 0` |
+| CPU-RM (`NVreg_EnableGpuFirmware=0`) | `8.0 GT/s x16` | `12.47 GB/s` | `13.17 GB/s` | `0 / 0 / 0` |
+| GSP on (`NVreg_EnableGpuFirmware=1`) | `8.0 GT/s x16` | `11.62 GB/s` | `13.18 GB/s` | `0 / 0 / 0` |
+
+Integrity checks passed in all three modes, and the link stayed at Gen3 after
+returning from P0 to P8.
+
+Windows, NVIDIA `621.01`, Rust EFI plus the RM speed request: the link trained to
+`8.0 GT/s x16`. [OpenCL-Benchmark](https://github.com/ProjectPhysX/OpenCL-Benchmark) reported `12.80 GB/s` send, `12.59 GB/s` receive
+and `28.85 TIOPs/s` INT8 `dp4a` (with an 800 mV undervolt at 1755 MHz). A
+30-minute Cyberpunk 2077 session produced no PCIe errors in HWiNFO64. These are
+single-system observations from [the Rust EFI guide](../windows/efi-rust/README.md#default-volatile-pcie-gen3-unlock);
+the driverless installer GUI and checker are not covered by them.
+
 ### Resizable BAR unlock
 
 Verified on real hardware:
@@ -248,7 +269,7 @@ matched 163,840 outputs with maximum error 0 and passed again after a fresh
 FULL unlock. The earlier 610 pair used the recorded 184 W default limit.
 
 Successful Windows ZERO/FULL initialization and FULL unlock are confirmed
-with the 960 KiB EFI. Integrated installer tests reproduced an upgrade: Disable GSP changed `EnableGpuFirmware=1` to `0`, and the Gen2 task
+with the 960 KiB EFI. Integrated installer tests reproduced an upgrade: Disable GSP changed `EnableGpuFirmware=1` to `0`, and the old Gen2 task
 left it at `0`. GRID/vGPU support has not been independently validated.
 The exact geometry, controls, full table, provenance and limitations are in
 [CPU_RM_SMALL_WPR.md](research/CPU_RM_SMALL_WPR.md).

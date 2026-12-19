@@ -1,5 +1,9 @@
 # Windows installer audit for v2.1.1
 
+This audit covers v2.1.1, which still shipped the WinRing0 and ThrottleStop Gen2
+helper. Current releases ship and load neither driver, so the findings below
+describe code that has been removed.
+
 ## Findings and changes
 
 - **Duplicate Gen2 execution.** `windows.CreateMutex` returns

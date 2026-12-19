@@ -82,7 +82,7 @@ failure analysis and validation procedure.
 - The compute unlock changes the GSP/SEC2 boot payload. The VBIOS and VRAM are not modified.
 - The PCIe patch changes the GSP/RM PCIe policy and retrains the link. It does not modify the VBIOS.
 - **PCIe Gen2 x16 is verified.**
-- **PCIe Gen3 is not currently unlocked.**
+- The open-module patches do not unlock Gen3. The opt-in `gen3=1` mode of the pre-driver module does; see [the pre-driver guide](../linux/preboot/README.md#opt-in-pcie-gen3-unlock-volatile-fuse-shadow-override).
 - Secure Boot must be disabled or the custom kernel modules must be signed with a trusted key.
 - After a kernel update, rebuild and reinstall the patched modules.
 
@@ -95,7 +95,7 @@ sudo ./install.sh --no-download
 ## Windows
 
 - Requires a UEFI/GPT installation with **Above 4G Decoding** enabled and
-  **Secure Boot** and **CSM** disabled — the EFI application is unsigned.
+  **Secure Boot** and **CSM** disabled, because the EFI application is unsigned.
 - The unlock is volatile and is reapplied at every boot by the EFI entry. POST,
   FLR, a driver reset, or a power cycle clears it.
 - The Windows Rust EFI also passed the [GSP-enabled test](results.md#gsp-enabled-on-linux-and-windows). The Go installer preserves the GSP setting by default. Its optional **Disable GSP** action writes `EnableGpuFirmware=0` after checking the deployed EFI. ZERO/FULL initialization, FULL
@@ -104,12 +104,15 @@ sudo ./install.sh --no-download
   the exact final Windows driver version was not recorded.
 - Earlier GSP-ON measurements reported about 8024 MB CUDA VRAM instead of
   8191 MB stock. Those are historical measurements, not a GSP requirement.
-- The PCIe Gen2 bring-up depends on the platform accepting the retrain, and the
-  8 GiB ReBAR path needs a free 8 GiB-aligned 64-bit MMIO span in the
-  root-complex topology. Both fail closed and roll back.
-- The Gen2 helper loads signed but known-vulnerable drivers on demand. HVCI and
-  Microsoft's vulnerable-driver blocklist can block them.
-- PCIe Gen3 and RT-core unlocks are not implemented here either.
+- The PCIe Gen3 unlock runs by default in the Rust FULL EFI and reached
+  `8.0 GT/s x16` on NVIDIA `621.01`. It needs a driver that accepts the RM speed
+  request. `\EFI\40HX\GEN3.CFG`, `nogen3` and `--no-gen3` turn it off. See
+  [the Gen3 report](research/PCIE_GEN3_CMP40HX_RESEARCH.md).
+- The 8 GiB ReBAR path needs a free 8 GiB-aligned 64-bit MMIO span in the
+  root-complex topology. It fails closed and rolls back.
+- The installer and checker load no third-party kernel driver, so HVCI and the
+  vulnerable-driver blocklist no longer affect them.
+- The RT-core unlock is not implemented.
 
 ## Both platforms
 

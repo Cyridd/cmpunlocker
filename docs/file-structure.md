@@ -16,7 +16,7 @@
 | `tools/check-cmp40-booters.py` | Verifies the signed 610 Booter embedded by the 615/620 compute patches, header reproducibility, native Booter preservation and stock signature cleanup; used by CI |
 | `tools/cmp40-profiling-support.cpp` | CUPTI range-profiling support query for before/after hardware validation |
 | `docs/research/CMP40_PROFILING.md` | Profiling patch, CUPTI support validation and counter-collection checks |
-| `docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md` | Gen3 capability/policy investigation and negative results |
+| `docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md` | Gen3 capability investigation, the volatile fuse-shadow unlock and negative results |
 | `docs/research/PCIE_LINK_DISABLE_AUDIT.md` | Evidence and limitations of the Link Disable experiment |
 | `tools/cmp40hx-alder-lake-link-disable-test.sh` | Manual, explicitly-confirmed research reproducer |
 | `tools/check-linux-patches.sh` | Verifies that each version's patch set still applies to its pinned NVIDIA source, in both PCIe modes where available; used by CI and runnable locally |
@@ -45,14 +45,13 @@ helpers. `build/` and compiled modules are local outputs and are not committed.
 | `windows/tools/unlock40x/` | Old C EFI implementation, its build script, and the firmware blobs used by Rust |
 | `windows/efi-rust/` | Current EFI implementation, including the installer’s Rust FULL image, the ZERO control and QEMU tests |
 | `docs/research/RUST_EFI_PORT.md` | Rust port baseline, completed stage and remaining validation |
-| `windows/tools/inst40hx/` | Installer GUI/CLI (`40HXInstaller.exe`) and its embedded EFI/drivers |
+| `windows/tools/inst40hx/` | Installer GUI/CLI (`40HXInstaller.exe`) and its embedded EFI |
 | `windows/tools/check40x/` | Status and diagnostic utility (`40HXCheck.exe`) |
 | `windows/tools/uninstall40x/` | Component-level uninstaller (`40HXUninstaller.exe`) |
-| `windows/tools/40hxcore/` | Shared Windows operations and Gen2 link logic |
+| `windows/tools/40hxcore/` | Shared Windows operations: NVIDIA RM calls, CUDA PTX probes, task and ESP handling |
 | `windows/tools/build_release.bat` | Packages a release with a SHA-256 manifest |
 | `windows/tools/verify_source.ps1` | Checks source inputs in a checkout or verifies the SHA-256 manifest in a package |
 | `windows/release-files/` | Recovery guide, FAT32 USB helper, and other packaged documents |
-| `windows/40HX_Gen2_Windows/` | Legacy standalone Gen2 scripts, helper drivers, and WinRing0 source |
 
 ## Build outputs that are not committed
 

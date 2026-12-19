@@ -1,6 +1,6 @@
 # How it works
 
-Technical background for the four unlocks. For measured numbers see
+Technical background for the unlocks. For measured numbers see
 [`results.md`](results.md); for installation see [`linux-install.md`](linux-install.md)
 and [`../windows/README.md`](../windows/README.md).
 
@@ -112,11 +112,40 @@ experimental systemd unit is also available for testing before the display
 manager starts. The full evidence, safeguards and installation procedure are in
 [`PCIE_GEN2_DIAGNOSTIC.md`](research/PCIE_GEN2_DIAGNOSTIC.md).
 
-> PCIe Gen3 is **not** currently implemented by this project. The CMP 40HX
-> investigation found that the endpoint advertises only Gen1 before the stock
-> Booter and canonicalizes runtime capability writes to Gen2. See
-> [`PCIE_GEN3_CMP40HX_RESEARCH.md`](research/PCIE_GEN3_CMP40HX_RESEARCH.md) for the
-> collected evidence and the remaining VBIOS/FWSEC research boundary.
+## PCIe Gen3 unlock
+
+The CMP 40HX endpoint advertises only Gen1 before the stock Booter runs, and
+runtime capability writes are canonicalized to Gen2. The cause is three fuse
+shadows that read `1` on the CMP card and `0` on GeForce TU106 cards:
+`OPT_DISABLE_GEN3_SPEED` (`0x021250`), `OPT_PCIE_BOOT_GEN23_DISABLE`
+(`0x02157c`) and `OPT_PCIE_BOOT_GEN3_DISABLE` (`0x021580`). The silicon
+`DISABLE_SW_OVERRIDE` latch stops the host from overriding them directly.
+
+The unlock runs before the NVIDIA driver loads:
+
+1. Open three readable PLM gates (`0x0210e0`, `0x088ab4`, `0x08e1b0`) and
+   snapshot the 960 fuse-shadow registers.
+2. Re-sense fuse Row 0 and Row 1 as zero with `DEBUGCTRL` bit 5 set. This clears
+   the `DISABLE_SW_OVERRIDE` latch.
+3. Set `EN_SW_OVERRIDE`, restore the shadows that must keep their values so SEC2
+   and GSP stay in production mode, and write `0` to the three Gen3 disable
+   shadows.
+4. Apply the Gen3 XVE, XP_PL and XP3G policy, set `LnkCtl2.TLS = 3` and close the
+   three gates.
+
+After the driver loads, an RM request (`NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED`,
+Gen2 and then Gen3) trains the link. On Windows the installer also sets
+`RMPcieLinkSpeed = 0x5`; on Linux the module parameters
+`NVreg_EnablePCIeGen3=1` and `NVreg_RegistryDwords="RMPcieLinkSpeed=0x5"` do the
+same. The sequence never writes `FUSEWDATA` and never issues `CMD_WRITE`, so the
+unlock is volatile and no fuse is programmed. Programming the fuses permanently
+would need a supply circuit (`FP_FUSE_GPU`) that stock ASUS CMP 40HX boards leave
+unpopulated.
+
+The Windows Rust EFI runs this by default, and the Linux pre-driver module runs
+it with `gen3=1`. The open-module patches do not include it. The evidence,
+including the negative probes, is in
+[`PCIE_GEN3_CMP40HX_RESEARCH.md`](research/PCIE_GEN3_CMP40HX_RESEARCH.md).
 
 ## Resizable BAR unlock
 
@@ -211,13 +240,16 @@ kernel module, it runs an independently implemented Rust UEFI application
 ([`windows/efi-rust/`](../windows/efi-rust/README.md)) before Windows boots and
 chainloads the OS (or returns to a parent boot manager with
 `--return-to-bootloader`). Go utilities handle installation, status checks,
-post-driver PCIe Gen2 retraining, and cleanup:
+the post-driver PCIe Gen3 request, and cleanup. None of them loads a
+third-party kernel driver:
 
 - compute/Tensor unlock through the Rust FULL UEFI image (`40HXUNLK.EFI`),
   using the 960 KiB small-WPR layout tested with GSP enabled and disabled;
 - opt-in experimental 8 GiB Resizable BAR relocation in the same EFI image
   (disabled by default, controlled via `\EFI\40HX\REBAR.CFG` and boot options);
-- optional PCIe Gen2 bring-up after the NVIDIA driver loads;
+- a volatile PCIe Gen3 x16 unlock in the same EFI image (on by default, controlled
+  via `\EFI\40HX\GEN3.CFG` and the `nogen3` option), followed by an RM speed
+  request from a logon task after the NVIDIA driver loads;
 - GUI, command-line, status-check, and uninstall tools in English, Russian, and
   Chinese. Installation preserves the adapter's GSP setting by default and
   offers an explicit **Disable GSP** option.

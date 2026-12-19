@@ -8,7 +8,7 @@ body:
       value: |
         Use this for anything under `windows/` — `40HXInstaller.exe`,
         `40HXCheck.exe`, `40HXUninstaller.exe`, the `40HXUNLK.EFI` boot entry,
-        or the Gen2 login task.
+        or the PCIe Gen3 logon task.
 
         For the Linux kernel-module patches and `install.sh`, use the
         **Build problem** or **Unlock not working** templates instead.
@@ -135,7 +135,7 @@ body:
     id: security
     attributes:
       label: Which of these are active on the system?
-      description: These can block the Gen2 helper drivers from loading. Check Core Isolation in Windows Security, and `msinfo32` for the blocklist state.
+      description: Security features can interfere with installers and scheduled tasks. Check Core Isolation in Windows Security, and `msinfo32` for the blocklist state.
       multiple: true
       options:
         - "HVCI / Memory integrity (Core isolation)"

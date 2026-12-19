@@ -14,7 +14,7 @@ on the affected system, so its cause remains unresolved.
 | EFI logger | Replace, write, flush and close `\40hx_log.txt` | Filesystem containing the loaded EFI image |
 | Windows handoff | `LoadImage` and `StartImage` for `\EFI\Microsoft\Boot\bootmgfw.efi` | The Windows loader is prepared before GPU mutation; another filesystem is tried if necessary |
 | Installer | Deploy primary/fallback EFI images, backup and ReBAR policy | System ESP mounted with `mountvol /S` |
-| Gen2 and checker | Deploy helper drivers; write status and diagnostic logs | Windows driver directory and project log directories |
+| Gen3 task and checker | Write status and diagnostic logs. Earlier releases also deployed helper drivers | Project log directories (and, in earlier releases, the Windows driver directory) |
 | Uninstaller and USB helper | Remove project files or restore a verified fallback backup | System ESP or the explicitly selected USB drive |
 
 Verified: the shipped C EFI entry does not call the historical FAT32,

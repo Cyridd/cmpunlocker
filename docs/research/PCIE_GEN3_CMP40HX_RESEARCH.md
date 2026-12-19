@@ -133,7 +133,7 @@ against 16 CMP 40HX (`10de:1f0b`), 3 RTX 2060 Super (`10de:1f06`), 5 RTX 2070
 (`10de:1f02`, `10de:1f07`) and 1 CMP 30HX (`10de:2189`, TU116) dumps from
 [bkfuc1234/tu106-and-tu116-fuse-map](https://github.com/bkfuc1234/tu106-and-tu116-fuse-map) (accessed 2026-12-18).
 Register names follow the `-0x7FF000` shift from the GA102 map in [Aubrey3281/90hx-vfi/artifacts/maps/ga102_fuse_map.json](https://github.com/Aubrey3281/90hx-vfi/blob/332fac4c6931f512113b477a8d4821c473d61c21/artifacts/maps/ga102_fuse_map.json),
-accessed 2026-12-18).
+(accessed 2026-12-18).
 
 ### TU106 fuse-array comparison (24 TU106 dies and 1 TU116 die)
 
@@ -151,6 +151,8 @@ accessed 2026-12-18).
 | `0x021168` | `OPT_SM_TTU_EN` | `0` | `1` | `0` | OTP `row 2/3, bit 21` (`0x00200000`) |
 | `0x021184` | `OPT_FUSE_UCODE_SEC2_REV` | `3` | `2` | `2` | OTP `row 4/5, bit 1` (`0x00000002`) |
 
+> `OPT_SM_TTU_EN` is the RT-core enable fuse (Tree Traversal Unit).
+ 
 All three PCIe Gen3 disable fuses (`0x021250`, `0x02157c`, `0x021580`) are
 stored only in the appendable fuseless-fuse (FF) pool (`chain=2, block=29` and
 `block=61`). No OTP `*_DEFECTIVE` fuse applies to PCIe speed, and the IFF pool

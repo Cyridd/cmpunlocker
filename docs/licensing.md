@@ -41,14 +41,10 @@ their original terms.
   which builds on [`WildFlash1st/cmp90hx-unlock-for-windows`](https://github.com/WildFlash1st/cmp90hx-unlock-for-windows).
   Upstream terms apply to the inherited code; see [`windows/FORK_CHANGES.md`](../windows/FORK_CHANGES.md)
   for what this fork changed.
-- **WinRing0** — `WinRing0x64.sys` and its source under
-  `windows/40HX_Gen2_Windows/source/WinRing0-master/` are licensed under the
-  **GNU GPL v3.0** (see that directory's `LICENSE`). The source is kept in the
-  repository so the corresponding source for the redistributed driver binary is
-  available, as GPL-3.0 requires.
-- **ThrottleStop** — `ThrottleStop.sys` is a redistributed third-party
-  proprietary signed driver. It is not covered by this repository's MIT license
-  and remains the property of the ThrottleStop developer.
+- The Windows tools no longer redistribute any third-party kernel driver.
+  Earlier releases shipped WinRing0 (GPL-3.0) and ThrottleStop (proprietary,
+  signed); both binaries and the WinRing0 source were removed from the tree.
+  Those earlier release archives keep their original terms.
 - The TU106/GA102 firmware blobs under `windows/tools/unlock40x/` are NVIDIA
   firmware images and remain subject to NVIDIA's terms. They are present as
   research inputs to the EFI build.
@@ -60,6 +56,6 @@ their original terms.
 - Remaining fork-specific changes are licensed under the MIT License; see
   [`LICENSE`](../LICENSE) for the copyright notice.
 
-Because the Windows tree redistributes a GPL-3.0 driver and a proprietary
-driver, the repository as a whole is not distributable under MIT alone. Honour
-each component's terms when redistributing.
+Because the repository contains GPL-2.0-only Linux module code and NVIDIA
+firmware images next to the MIT-licensed code, it is not distributable under MIT
+alone as a whole. Honour each component's terms when redistributing.

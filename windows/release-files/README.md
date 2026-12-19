@@ -1,8 +1,8 @@
 # CMP 40HX Windows Unlock - Release Package
 
 This package is for NVIDIA CMP 40HX (TU106, PCI ID `10de:1f0b`). It restores
-the compute/Tensor path and can bring the PCIe endpoint to Gen2 after Windows
-loads the NVIDIA driver.
+the compute/Tensor path and raises the PCIe link to Gen3 x16 after Windows
+loads the NVIDIA driver. It contains no third-party kernel driver.
 
 ## Quick Start
 
@@ -12,8 +12,8 @@ loads the NVIDIA driver.
    Select **Compute EFI** when upgrading. Select **Disable GSP** only if you
    want to switch the driver to GSP OFF.
 3. Reboot and allow the `40HXUNLK.EFI` entry to run before Windows.
-4. After login, let the Gen2 task finish, then run `40HXCheck.exe` as
-   Administrator.
+4. After login, give the Gen3 task about 15 seconds to run, then run
+   `40HXCheck.exe` as Administrator.
 
 The installer GUI and logs support `-lang en`, `-lang ru`, and `-lang zh`.
 English is the default. The same choice can be made with
@@ -21,16 +21,16 @@ English is the default. The same choice can be made with
 
 This package uses the Rust FULL EFI with a 960 KiB Booter heap. Installation preserves
 the CMP40HX registry setting by default and updates existing login
-entries to use this installer. The Gen2 task no longer writes GSP settings.
+entries to use this installer. The installer also removes old Gen2 tasks and
+any WinRing0 or ThrottleStop leftovers.
 
 ## Files
 
 - `40HXInstaller.exe` - install and configure the components.
 - `40HXUninstaller.exe` - remove the components and restore the boot entry.
-- `40HXCheck.exe` - verify compute selectors, GSP, ReBAR, and PCIe status.
+- `40HXCheck.exe` - verify compute throughput, GSP, ReBAR, and PCIe status.
 - `files/40HXUNLK.EFI` - UEFI unlock application.
 - `make_usb_efi.bat` and `copy_efi_verified.ps1` - prepare a FAT32 USB fallback.
-- `WinRing0-LICENSE.txt` - the GPLv3 license for the bundled [WinRing0 driver](https://github.com/Cyridd/cmpunlocker/tree/main/windows/40HX_Gen2_Windows/source/WinRing0-master).
 
 No benchmark is bundled. For an independent compute check, use a third-party
 tool such as [clpeak](https://github.com/krrishnarraj/clpeak) (CUDA backend) or
@@ -42,7 +42,7 @@ it. No VBIOS flash is required or recommended.
 ## ReBAR
 
 ReBAR relocation is **experimental and disabled by default**. Compute unlock
-and Gen2 keep working with the firmware-assigned BARs. Boots without an
+keeps working with the firmware-assigned BARs. Boots without an
 explicit command-line or ESP-policy opt-in retain stock BARs.
 
 Deploy the current Compute EFI and select **Experimental ReBAR relocation
@@ -78,13 +78,17 @@ record, even if that run was interrupted. It looks for the old C EFI log
 include `diagnose.txt` and the EFI log it names from
 `%LOCALAPPDATA%\40HXUnlock\logs\`.
 
-If Gen2 is not reached, run `40HXInstaller.exe -gen2` or use the GUI's Gen2
-controls. `-gen2 -hard` enables the optional Link Disable fallback.
+If the link does not reach Gen3, run `40HXInstaller.exe -gen3-status` to see what
+the driver reports, then `40HXInstaller.exe -gen3` to request Gen3 again.
+
+The EFI runs the Gen3 unlock by default. To turn it off, run
+`40HXInstaller.exe -gen3-disable`, write `CMP40HX_GEN3_V1=0` and a newline to
+`\EFI\40HX\GEN3.CFG`, or pass `nogen3` or `--no-gen3` as a load option.
 
 For full BIOS, recovery, boot-manager handoff, build, and limitation
 documentation, see the
 [Windows guide](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md).
 
-PCIe Gen3 and RT-core unlocks are research-only and are not guaranteed by this
-release. Do not use this package on another GPU family without independent
-hardware validation.
+The PCIe Gen3 unlock depends on the platform and the NVIDIA driver. The
+RT-core unlock is not implemented. Do not use this package on another GPU
+family without independent hardware validation.
