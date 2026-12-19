@@ -32,10 +32,6 @@ if errorlevel 1 goto :fail
 
 echo [3/5] Copying package files...
 copy /y "%ROOT%\tools\inst40hx\embed\40HXUNLK.EFI" "%OUT%\files\40HXUNLK.EFI" >nul || goto :fail
-copy /y "%ROOT%\tools\inst40hx\embed\ThrottleStop.sys" "%OUT%\gen2\drivers\ThrottleStop.sys" >nul || goto :fail
-copy /y "%ROOT%\tools\inst40hx\embed\WinRing0x64.sys" "%OUT%\gen2\drivers\WinRing0x64.sys" >nul || goto :fail
-copy /y "%ROOT%\tools\inst40hx\embed\WinRing0x64.sys" "%OUT%\files\WinRing0x64.sys" >nul || goto :fail
-copy /y "%ROOT%\40HX_Gen2_Windows\source\WinRing0-master\LICENSE" "%OUT%\WinRing0-LICENSE.txt" >nul || goto :fail
 copy /y "%ROOT%\FORK_CHANGES.md" "%OUT%\FORK_CHANGES.md" >nul || goto :fail
 copy /y "%ROOT%\release-files\README.md" "%OUT%\README.md" >nul || goto :fail
 copy /y "%ROOT%\release-files\EFI*.md" "%OUT%\" >nul || goto :fail
