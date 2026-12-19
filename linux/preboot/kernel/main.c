@@ -51,6 +51,12 @@ MODULE_PARM_DESC(unload_full_wpr, "Diagnostic: substitute complete planned Boote
 static bool small_wpr_heap = true;
 module_param(small_wpr_heap, bool, 0444);
 MODULE_PARM_DESC(small_wpr_heap, "Driver handoff: 1-MiB Booter WPR heap instead of 88 MiB; required for the tested proprietary path");
+static bool gen3;
+module_param(gen3, bool, 0444);
+MODULE_PARM_DESC(gen3, "Opt-in pre-driver volatile PCIe Gen3 fuse-shadow unlock (mode=unlock only; never burns fuses)");
+static bool gen3_ready;
+module_param(gen3_ready, bool, 0444);
+MODULE_PARM_DESC(gen3_ready, "Pre-driver Gen3 capability and Row-0 security restore verified with PLM gates closed");
 static bool loader_control;
 module_param(loader_control, bool, 0444);
 MODULE_PARM_DESC(loader_control, "Diagnostic: run an internal DMEM marker/EXIT NS probe through the native generic SEC2 loader");
@@ -127,6 +133,12 @@ static int __init cmp40_preboot_init(void)
     if (unload_full_wpr && !unload_before_down)
         return -EINVAL;
     if (!strcmp(mode, "unlock") && small_wpr_heap && (!stock_handoff || !driver_handoff || signed_unload || loader_boundary))
+        return -EINVAL;
+    if (gen3 && (strcmp(mode, "unlock") || do_gen2 || !stock_handoff || !driver_handoff ||
+                 !small_wpr_heap || locked_control || signed_unload || loader_control ||
+                 mmu_invalidate || unload_before_down || unload_full_wpr ||
+                 loader_fb_control || loader_virtual_control || loader_native_fbif ||
+                 loader_native_addresses || loader_native_physical || loader_boundary))
         return -EINVAL;
     if (l3_audit && (!stock_handoff || !driver_handoff || !small_wpr_heap ||
                      locked_control || signed_unload || loader_control ||
@@ -224,10 +236,11 @@ static int __init cmp40_preboot_init(void)
         if (do_gen2)
             cmp40_gen2_snapshot(pdev, "before_compute");
         ret = turing_unlock_card(pdev, &resources_retained, driver_handoff,
-                                 stock_handoff, locked_control, signed_unload, loader_control, mmu_invalidate, unload_before_down, loader_fb_control, loader_virtual_control, loader_native_fbif, loader_native_addresses, loader_native_physical, loader_boundary, unload_full_wpr, small_wpr_heap, l3_audit);
+                                 stock_handoff, locked_control, signed_unload, loader_control, mmu_invalidate, unload_before_down, loader_fb_control, loader_virtual_control, loader_native_fbif, loader_native_addresses, loader_native_physical, loader_boundary, unload_full_wpr, small_wpr_heap, l3_audit, gen3, &gen3_ready);
         if (!ret)
             pci_info(pdev, "CMPUNLOCKER: %s\n",
                      l3_audit ? "L3_AUDIT_PASS (read-only fuse gate audit; verify L3_AUDIT gate restoration)" :
+                     gen3 ? "PRE_DRIVER_UNLOCK_GEN3_PASS (load NVIDIA with Gen3 enabled, then run gen3.sh)" :
                      locked_control ? "PRE_DRIVER_CONTROL_PASS (verify native driver and workload next)" :
                                       "PRE_DRIVER_UNLOCK_PASS (verify native driver and workload next)");
         /* turing_unlock_card has already freed DMA and restored device state.

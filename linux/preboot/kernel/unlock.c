@@ -49,28 +49,50 @@
 #define TU_V67_SIZE 0xfa00u
 #define TU_SEC2_BL_SIZE 768u
 
-/* Read-only L3 audit: fuse controller and link register windows. */
+/* Read-only / reversible L3 audit: fuse controller and link register windows. */
 #define FUSE_BASE 0x00021000u
 #define FUSE_CTRL (FUSE_BASE + 0x000u)
 #define FUSE_ADDR (FUSE_BASE + 0x004u)
 #define FUSE_RDATA (FUSE_BASE + 0x008u)
 #define FUSE_WDATA (FUSE_BASE + 0x00cu)
+#define FUSE_PRIV2INTFC (FUSE_BASE + 0x028u)
 #define FUSE_EN_SW_OVERRIDE (FUSE_BASE + 0x040u)
 #define FUSE_IFF_RECORD (FUSE_BASE + 0x050u)
+#define FUSE_21054 (FUSE_BASE + 0x054u)
 #define FUSE_DEBUGCTRL (FUSE_BASE + 0x060u)
+#define FUSE_21064 (FUSE_BASE + 0x064u)
+#define FUSE_SPARE_ADDR_START (FUSE_BASE + 0x068u)
+#define FUSE_SPARE_ENDIS_ADDR_START (FUSE_BASE + 0x06cu)
 #define FUSE_EN_PROGRAM (FUSE_BASE + 0x078u)
 #define FUSE_DIS_PROGRAM (FUSE_BASE + 0x07cu)
 #define FUSE_STATUS_80 (FUSE_BASE + 0x080u)
 #define FUSE_DISABLE_SW_OVERRIDE_STATUS (FUSE_BASE + 0x084u)
 #define FUSE_STATUS_88 (FUSE_BASE + 0x088u)
+#define FUSE_PLM_START (FUSE_BASE + 0x0d4u)
+#define FUSE_PLM_END (FUSE_BASE + 0x0fcu)
+#define FUSE_SHADOW_START (FUSE_BASE + 0x100u)
+#define FUSE_SHADOW_COUNT ((0x00022000u - FUSE_SHADOW_START) / 4u)
+#define FUSE_OPT_DBG_FEAT_SW_OVR_EN (FUSE_BASE + 0x148u)
+#define FUSE_OPT_DISABLE_GEN3_SPEED (FUSE_BASE + 0x250u)
 #define FUSE_OPT_FEATURES_OVERRIDE_DISABLE (FUSE_BASE + 0x3f0u)
+#define FUSE_OPT_PRIV_SEC_EN (FUSE_BASE + 0x434u)
 #define FUSE_WDATA_WR_SECURE (FUSE_BASE + 0x48cu)
+#define FUSE_OPT_PCIE_MAGIC_D (FUSE_BASE + 0x520u)
+#define FUSE_OPT_PCIE_BOOT_GEN23_DIS (FUSE_BASE + 0x57cu)
+#define FUSE_OPT_PCIE_BOOT_GEN3_DIS (FUSE_BASE + 0x580u)
+#define FUSE_OPT_DEVID_SW_OVR_DIS (FUSE_BASE + 0x584u)
+#define FUSE_OPT_GSP_DEBUG_DIS (FUSE_BASE + 0x74cu)
+#define FUSE_OPT_DEBUGCTRL_WR_SECURE (FUSE_BASE + 0xb7cu)
+#define FUSE_OPT_DBG_SW_OVR_EN (FUSE_BASE + 0xe20u)
 #define FUSE_DEBUGCTRL_RWL 2u
+#define FUSE_DEBUGCTRL_SENSE_ZERO 0x20u
 #define FUSE_CTRL_CMD_READ 1u
+#define FUSE_CTRL_CMD_SENSE_CTRL 3u
 #define FUSE_CTRL_CMD_MASK 3u
 #define FUSE_CTRL_STATE_MASK (0x1fu << 16)
 #define FUSE_CTRL_STATE_IDLE (4u << 16)
 #define FUSE_RIR_ROWS 8u
+#define SCP_CTL_STAT_DEBUG_MODE (1u << 20)
 
 struct l3_audit_gate {
 	u32 addr;
@@ -120,7 +142,9 @@ struct tu_work {
 	bool stock_handoff;
 	bool locked_control;
 	bool l3_audit;
+	bool gen3_unlock;
 	bool audit_armed;
+	u32 audit_en_sw_before;
 	u32 audit_before[ARRAY_SIZE(l3_audit_gates)];
 	u32 audit_restore[ARRAY_SIZE(l3_audit_gates)];
 	bool unload_before_down;
@@ -298,29 +322,93 @@ restore:
 		rd(w, FUSE_CTRL), rd(w, FUSE_ADDR), rd(w, FUSE_DEBUGCTRL), rd(w, FUSE_WDATA));
 }
 
+static bool audit_looks_like_closed_plm(u32 v)
+{
+	u32 lo = v & 0xffu;
+
+	if (audit_poison(v) || v == 0xffffffffu)
+		return false;
+	if ((v & 0xffffff00u) == 0xffffff00u &&
+	    (lo == 0x8fu || lo == 0xcfu || lo == 0xefu || lo == 0xfcu || lo == 0x0fu || lo == 0x88u))
+		return true;
+	return lo == 0x8fu && (v & 0x0000ff00u) == 0x0000cb00u;
+}
+
+static void audit_scan_pcie_plms(struct tu_work *w)
+{
+	static const struct {
+		u32 start;
+		u32 end;
+		const char *name;
+	} ranges[] = {
+		{ 0x00088000u, 0x00088ffcu, "XVE" },
+		{ 0x0008c000u, 0x0008cffcu, "XP_PL" },
+		{ 0x0008e000u, 0x0008effcu, "XP3G" },
+	};
+	unsigned int i, hits = 0;
+
+	for (i = 0; i < ARRAY_SIZE(ranges); i++) {
+		u32 off;
+
+		for (off = ranges[i].start; off <= ranges[i].end; off += 4) {
+			u32 v = rd(w, off);
+
+			if (!audit_looks_like_closed_plm(v))
+				continue;
+			if (hits < 64)
+				GU_NOTE("L3_AUDIT: PCIE_PLM_CAND block=%s reg=%#x value=%#x\n",
+					ranges[i].name, off, v);
+			hits++;
+		}
+	}
+	GU_NOTE("L3_AUDIT: PCIE_PLM_SCAN_TOTAL hits=%u\n", hits);
+}
+
 static void audit_link_regs(struct tu_work *w)
 {
 	static const struct {
 		u32 off;
 		const char *name;
 	} regs[] = {
+		{ 0x00085080u, "PCIE_85080" },
+		{ 0x00085084u, "PCIE_85084" },
 		{ 0x00088050u, "XVE_8050" },
 		{ 0x00088084u, "XVE_LINK_CAP" },
 		{ 0x00088088u, "XVE_LINK_STATUS" },
 		{ 0x000880a4u, "XVE_LINK_CAP2" },
 		{ 0x000880a8u, "XVE_LINK_CTRL2" },
+		{ 0x000881c0u, "XVE_881C0" },
 		{ 0x0008841cu, "XVE_PRIV_MISC1" },
 		{ 0x0008860cu, "XVE_VSEC_DEVICE" },
 		{ 0x00088610u, "XVE_VSEC_HIERARCHY" },
 		{ 0x00088708u, "XVE_8708" },
 		{ 0x0008872cu, "XVE_FUSE_OVERRIDE" },
+		{ 0x00088ce0u, "XVE_88CE0" },
+		{ 0x00088ce4u, "XVE_88CE4" },
 		{ 0x00088dccu, "XVE_8DCC" },
-		{ 0x0008e13cu, "XP3G_8E13C" },
+		{ 0x0008c040u, "XP_LINK_CFG0" },
+		{ 0x0008c044u, "XP_LINK_CFG1" },
+		{ 0x0008c048u, "XP_LINK_CFG2" },
+		{ 0x0008c04cu, "XP_LINK_CFG3" },
+		{ 0x0008c1c0u, "XP_PL_LINK_RATE" },
+		{ 0x0008c2c0u, "XP_PL_CYA0" },
 		{ 0x0008e100u, "XP3G_STATUS0" },
+		{ 0x0008e104u, "XP3G_STATUS1" },
+		{ 0x0008e108u, "XP3G_STATUS2" },
 		{ 0x0008e10cu, "XP3G_STATUS3" },
 		{ 0x0008e110u, "XP3G_OVR0" },
+		{ 0x0008e114u, "XP3G_OVR1" },
+		{ 0x0008e118u, "XP3G_OVR2" },
+		{ 0x0008e11cu, "XP3G_OVR3" },
 		{ 0x0008e120u, "XP3G_VAL0" },
+		{ 0x0008e124u, "XP3G_VAL1" },
+		{ 0x0008e128u, "XP3G_VAL2" },
+		{ 0x0008e12cu, "XP3G_VAL3" },
 		{ 0x0008e130u, "XP3G_8E130" },
+		{ 0x0008e13cu, "XP3G_8E13C" },
+		{ 0x0008e1b4u, "XP3G_PLM4" },
+		{ 0x0008e1b8u, "XP3G_PLM8" },
+		{ 0x0008e1bcu, "XP3G_PLMC" },
 	};
 	unsigned int i;
 	u32 off;
@@ -333,6 +421,7 @@ static void audit_link_regs(struct tu_work *w)
 		GU_NOTE("L3_AUDIT: XP3G_HIDDEN reg=%#x value=%#x%s\n", off, v,
 			audit_poison(v) ? " blocked" : "");
 	}
+	audit_scan_pcie_plms(w);
 }
 
 static bool audit_gate_open(u32 v)
@@ -350,6 +439,59 @@ static bool audit_bar_ready(struct tu_work *w)
 	u32 boot = rd(w, 0);
 
 	return !bad(boot) && ((boot >> 20) & 0x1ffu) == 0x166u;
+}
+
+static int turing_pcie_rd16(struct pci_dev *dev, int reg, u16 *val)
+{
+	int pos = pci_pcie_cap(dev), ret;
+
+	if (!pos)
+		return -EOPNOTSUPP;
+	ret = pci_read_config_word(dev, pos + reg, val);
+	return ret ? -EIO : (*val == 0xffffu ? -ENODEV : 0);
+}
+
+static int turing_pcie_rd32(struct pci_dev *dev, int reg, u32 *val)
+{
+	int pos = pci_pcie_cap(dev), ret;
+
+	if (!pos)
+		return -EOPNOTSUPP;
+	ret = pci_read_config_dword(dev, pos + reg, val);
+	return ret ? -EIO : (*val == ~0u ? -ENODEV : 0);
+}
+
+static int turing_pcie_wr16(struct pci_dev *dev, int reg, u16 val)
+{
+	int pos = pci_pcie_cap(dev);
+
+	if (!pos)
+		return -EOPNOTSUPP;
+	return pci_write_config_word(dev, pos + reg, val) ? -EIO : 0;
+}
+
+static int tu_fuse_sense_ctrl(struct tu_work *w)
+{
+	unsigned int i;
+
+	if (rd(w, FUSE_WDATA) != 0)
+		return -EPERM;
+	wr(w, FUSE_CTRL, FUSE_CTRL_CMD_SENSE_CTRL);
+	for (i = 0; i < 5000; i++) {
+		u32 c = rd(w, FUSE_CTRL);
+
+		if (bad(c)) {
+			wr(w, FUSE_CTRL, 0u);
+			return -EIO;
+		}
+		if (i > 5 && (c & FUSE_CTRL_STATE_MASK) == FUSE_CTRL_STATE_IDLE) {
+			wr(w, FUSE_CTRL, 0u);
+			return rd(w, FUSE_WDATA) == 0 ? 0 : -EPERM;
+		}
+		udelay(10);
+	}
+	wr(w, FUSE_CTRL, 0u);
+	return -ETIMEDOUT;
 }
 
 static int audit_gate_restore(struct tu_work *w)
@@ -411,6 +553,12 @@ static void audit_recover_gates(struct tu_work *w)
 			rd(w, 0));
 		return;
 	}
+	if (!audit_poison(w->audit_en_sw_before) &&
+	    rd(w, FUSE_EN_SW_OVERRIDE) != w->audit_en_sw_before) {
+		wr(w, FUSE_EN_SW_OVERRIDE, w->audit_en_sw_before);
+		GU_NOTE("L3_AUDIT: ERROR_PATH_RESTORE EN_SW_OVERRIDE after=%#x wanted=%#x\n",
+			rd(w, FUSE_EN_SW_OVERRIDE), w->audit_en_sw_before);
+	}
 	for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
 		const struct l3_audit_gate *g = &l3_audit_gates[i];
 		u32 before = w->audit_before[i];
@@ -430,6 +578,7 @@ static void audit_recover_gates(struct tu_work *w)
 static int run_l3_audit(struct tu_work *w)
 {
 	unsigned int i;
+	u32 off;
 
 	for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
 		u32 v = rd(w, l3_audit_gates[i].addr);
@@ -441,20 +590,189 @@ static int run_l3_audit(struct tu_work *w)
 	audit_note_reg(w, "FUSEADDR", FUSE_ADDR);
 	audit_note_reg(w, "FUSERDATA", FUSE_RDATA);
 	audit_note_reg(w, "FUSEWDATA", FUSE_WDATA);
+	audit_note_reg(w, "PRIV2INTFC", FUSE_PRIV2INTFC);
 	audit_note_reg(w, "EN_SW_OVERRIDE", FUSE_EN_SW_OVERRIDE);
 	audit_note_reg(w, "IFF_RECORD", FUSE_IFF_RECORD);
+	audit_note_reg(w, "FUSE_21054", FUSE_21054);
 	audit_note_reg(w, "DEBUGCTRL", FUSE_DEBUGCTRL);
+	audit_note_reg(w, "FUSE_21064", FUSE_21064);
+	audit_note_reg(w, "SPARE_ADDR_START", FUSE_SPARE_ADDR_START);
+	audit_note_reg(w, "SPARE_ENDIS_ADDR_START", FUSE_SPARE_ENDIS_ADDR_START);
 	audit_note_reg(w, "FUSE_EN_PROGRAM", FUSE_EN_PROGRAM);
 	audit_note_reg(w, "FUSE_DIS_PROGRAM", FUSE_DIS_PROGRAM);
 	audit_note_reg(w, "FUSE_STATUS_80", FUSE_STATUS_80);
 	audit_note_reg(w, "DISABLE_SW_OVERRIDE_STATUS", FUSE_DISABLE_SW_OVERRIDE_STATUS);
 	audit_note_reg(w, "FUSE_STATUS_88", FUSE_STATUS_88);
+	audit_note_reg(w, "OPT_DBG_FEAT_SW_OVR_EN", FUSE_OPT_DBG_FEAT_SW_OVR_EN);
+	audit_note_reg(w, "OPT_DISABLE_GEN3_SPEED", FUSE_OPT_DISABLE_GEN3_SPEED);
 	audit_note_reg(w, "FUSE_OPT_FEATURES_OVERRIDE_DISABLE",
 		       FUSE_OPT_FEATURES_OVERRIDE_DISABLE);
 	audit_note_reg(w, "WDATA_WR_SECURE", FUSE_WDATA_WR_SECURE);
+	audit_note_reg(w, "OPT_PCIE_MAGIC_D", FUSE_OPT_PCIE_MAGIC_D);
+	audit_note_reg(w, "OPT_PCIE_BOOT_GEN23_DIS", FUSE_OPT_PCIE_BOOT_GEN23_DIS);
+	audit_note_reg(w, "OPT_PCIE_BOOT_GEN3_DIS", FUSE_OPT_PCIE_BOOT_GEN3_DIS);
+	audit_note_reg(w, "OPT_DEVID_SW_OVR_DIS", FUSE_OPT_DEVID_SW_OVR_DIS);
+	audit_note_reg(w, "OPT_DEBUGCTRL_WR_SECURE", FUSE_OPT_DEBUGCTRL_WR_SECURE);
+	audit_note_reg(w, "OPT_DBG_SW_OVR_EN", FUSE_OPT_DBG_SW_OVR_EN);
+	for (off = FUSE_PLM_START; off <= FUSE_PLM_END; off += 4)
+		GU_NOTE("L3_AUDIT: FUSE_PLM reg=%#x value=%#x\n", off, rd(w, off));
+
+	/* Restore EN_SW_OVERRIDE after observing the L3 shadow-override test. */
+	if (!audit_poison(w->audit_en_sw_before) &&
+	    rd(w, FUSE_EN_SW_OVERRIDE) != w->audit_en_sw_before) {
+		wr(w, FUSE_EN_SW_OVERRIDE, w->audit_en_sw_before);
+		GU_NOTE("L3_AUDIT: EN_SW_OVERRIDE_RESTORED after=%#x wanted=%#x\n",
+			rd(w, FUSE_EN_SW_OVERRIDE), w->audit_en_sw_before);
+	}
+
 	audit_fuse_rir(w);
 	audit_link_regs(w);
 	return audit_gate_restore(w);
+}
+
+/* Volatile software PCIe Gen3 fuse-shadow unlock for TU106 CMP 40HX.
+ * Never writes FUSEWDATA or issues CMD_WRITE: clears DISABLE_SW_OVERRIDE by
+ * resensing Row 0/1 with DEBUGCTRL bit 5 set, restores every non-masked Row-0
+ * shadow under EN_SW_OVERRIDE=1 (returning SEC2 and GSP to production mode),
+ * clears the three PCIe Gen3 disable shadows, applies Gen3 XVE/XP/XP3G policy,
+ * and closes all three PLM gates before handoff to the native driver.
+ */
+static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready)
+{
+	struct pci_dev *port = pci_upstream_bridge(w->pdev);
+	u32 *pre = NULL;
+	u32 orig_dbg, ctrl, hier, cya, cfg, pl;
+	u32 sec2_scp, gsp_scp, lcap, lcap2, p_cap = 0, p_cap2 = 0;
+	u16 g_ctl2 = 0, p_ctl2 = 0;
+	unsigned int i, restored = 0;
+	int ret, gate_ret;
+
+	*gen3_ready = false;
+	ctrl = rd(w, FUSE_CTRL);
+	orig_dbg = rd(w, FUSE_DEBUGCTRL);
+	if (!audit_bar_ready(w) ||
+	    !audit_gate_open(rd(w, 0x000210e0u)) ||
+	    !audit_gate_open(rd(w, 0x00088ab4u)) ||
+	    !audit_gate_open(rd(w, 0x0008e1b0u)) ||
+	    audit_poison(ctrl) || (ctrl & FUSE_CTRL_STATE_MASK) != FUSE_CTRL_STATE_IDLE ||
+	    (ctrl & FUSE_CTRL_CMD_MASK) != 0 || rd(w, FUSE_WDATA) != 0 ||
+	    audit_poison(orig_dbg)) {
+		GU_ERROR("GEN3: preflight failed ctrl=%#x dbg=%#x wdata=%#x\n",
+			 ctrl, orig_dbg, rd(w, FUSE_WDATA));
+		ret = -EBUSY;
+		goto close_gates;
+	}
+
+	pre = kvcalloc(FUSE_SHADOW_COUNT, sizeof(*pre), GFP_KERNEL);
+	if (!pre) {
+		ret = -ENOMEM;
+		goto close_gates;
+	}
+	for (i = 0; i < FUSE_SHADOW_COUNT; i++)
+		pre[i] = rd(w, FUSE_SHADOW_START + i * 4u);
+
+	wr(w, FUSE_DEBUGCTRL, orig_dbg | FUSE_DEBUGCTRL_SENSE_ZERO);
+	ret = tu_fuse_sense_ctrl(w);
+	wr(w, FUSE_DEBUGCTRL, orig_dbg);
+	if (ret) {
+		GU_ERROR("GEN3: CMD_SENSE_CTRL failed ret=%d ctrl=%#x\n",
+			 ret, rd(w, FUSE_CTRL));
+		goto close_gates;
+	}
+
+	wr(w, FUSE_EN_SW_OVERRIDE, 1u);
+	for (i = 0; i < FUSE_SHADOW_COUNT; i++) {
+		u32 off = FUSE_SHADOW_START + i * 4u;
+
+		if (off == FUSE_OPT_DISABLE_GEN3_SPEED ||
+		    off == FUSE_OPT_PCIE_BOOT_GEN23_DIS ||
+		    off == FUSE_OPT_PCIE_BOOT_GEN3_DIS)
+			continue;
+		if (audit_poison(pre[i]) || pre[i] == ~0u)
+			continue;
+		if (rd(w, off) != pre[i]) {
+			wr(w, off, pre[i]);
+			if (rd(w, off) == pre[i])
+				restored++;
+		}
+	}
+	wr(w, FUSE_OPT_DISABLE_GEN3_SPEED, 0u);
+	wr(w, FUSE_OPT_PCIE_BOOT_GEN23_DIS, 0u);
+	wr(w, FUSE_OPT_PCIE_BOOT_GEN3_DIS, 0u);
+	udelay(100);
+
+	sec2_scp = rd(w, 0x00840408u);
+	gsp_scp = rd(w, 0x00110408u);
+	GU_NOTE("GEN3: shadows restored=%u en=%#x g3=%#x g23=%#x bg3=%#x priv_sec=%#x gsp_dbg=%#x scp_sec2=%#x scp_gsp=%#x wdata=%#x\n",
+		restored, rd(w, FUSE_EN_SW_OVERRIDE),
+		rd(w, FUSE_OPT_DISABLE_GEN3_SPEED),
+		rd(w, FUSE_OPT_PCIE_BOOT_GEN23_DIS),
+		rd(w, FUSE_OPT_PCIE_BOOT_GEN3_DIS),
+		rd(w, FUSE_OPT_PRIV_SEC_EN), rd(w, FUSE_OPT_GSP_DEBUG_DIS),
+		sec2_scp, gsp_scp, rd(w, FUSE_WDATA));
+	if (rd(w, FUSE_EN_SW_OVERRIDE) != 1u ||
+	    rd(w, FUSE_OPT_DISABLE_GEN3_SPEED) != 0u ||
+	    rd(w, FUSE_OPT_PCIE_BOOT_GEN23_DIS) != 0u ||
+	    rd(w, FUSE_OPT_PCIE_BOOT_GEN3_DIS) != 0u ||
+	    rd(w, FUSE_OPT_PRIV_SEC_EN) != 1u ||
+	    rd(w, FUSE_OPT_GSP_DEBUG_DIS) != 1u ||
+	    bad(sec2_scp) || bad(gsp_scp) ||
+	    (sec2_scp & SCP_CTL_STAT_DEBUG_MODE) ||
+	    (gsp_scp & SCP_CTL_STAT_DEBUG_MODE) ||
+	    rd(w, FUSE_WDATA) != 0u) {
+		GU_ERROR("GEN3: shadow or production-mode verification failed\n");
+		ret = -EIO;
+		goto close_gates;
+	}
+
+	hier = rd(w, 0x00088610u);
+	cya = rd(w, 0x0008c2c0u);
+	cfg = rd(w, 0x0008c040u);
+	pl = rd(w, 0x0008c1c0u);
+	if (bad(hier) || bad(cya) || bad(cfg) || bad(pl)) {
+		ret = -EIO;
+		goto close_gates;
+	}
+	wr(w, 0x00088610u, (hier & ~(1u << 12)) | 1u);
+	wr(w, 0x0008841cu, 0x60b4ad00u);
+	wr(w, 0x0008e120u, 0x00000000u);
+	wr(w, 0x0008e110u, 0x00000001u);
+	wr(w, 0x0008c2c0u, cya & ~((1u << 2) | (1u << 3)));
+	wr(w, 0x0008c040u, (cfg & ~0x000c0000u) | 0x000c0000u);
+	wr(w, 0x0008c1c0u, (pl & ~0x00060000u) | 0x00060000u);
+	udelay(200);
+
+	if (!turing_pcie_rd16(w->pdev, PCI_EXP_LNKCTL2, &g_ctl2))
+		turing_pcie_wr16(w->pdev, PCI_EXP_LNKCTL2,
+				 (g_ctl2 & ~PCI_EXP_LNKCTL2_TLS) | PCI_EXP_LNKCTL2_TLS_8_0GT);
+	if (port &&
+	    !turing_pcie_rd32(port, PCI_EXP_LNKCAP, &p_cap) &&
+	    !turing_pcie_rd32(port, PCI_EXP_LNKCAP2, &p_cap2) &&
+	    (p_cap & PCI_EXP_LNKCAP_SLS) >= 3u &&
+	    (p_cap2 & PCI_EXP_LNKCAP2_SLS_8_0GB) &&
+	    !turing_pcie_rd16(port, PCI_EXP_LNKCTL2, &p_ctl2))
+		turing_pcie_wr16(port, PCI_EXP_LNKCTL2,
+				 (p_ctl2 & ~PCI_EXP_LNKCTL2_TLS) | PCI_EXP_LNKCTL2_TLS_8_0GT);
+
+	ret = 0;
+close_gates:
+	kvfree(pre);
+	gate_ret = audit_gate_restore(w);
+	if (!ret && gate_ret)
+		ret = gate_ret;
+	if (ret)
+		return ret;
+	lcap = rd(w, 0x00088084u);
+	lcap2 = rd(w, 0x000880a4u);
+	GU_NOTE("GEN3: verified LCAP=%#x LCAP2=%#x VSEC=%#x xp0=%#x\n",
+		lcap, lcap2, rd(w, 0x0008860cu), rd(w, 0x0008e100u));
+	if (bad(lcap) || bad(lcap2) || (lcap & 0xfu) < 3u || !(lcap2 & 0x8u)) {
+		GU_ERROR("GEN3: capability did not persist after gate restore LCAP=%#x LCAP2=%#x\n",
+			 lcap, lcap2);
+		return -EIO;
+	}
+	*gen3_ready = true;
+	return 0;
 }
 
 static int wait_gfw(struct tu_work *w)
@@ -1456,7 +1774,8 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
                        bool loader_fb_control, bool loader_virtual_control,
                        bool loader_native_fbif, bool loader_native_addresses,
                        bool loader_native_physical, unsigned int loader_boundary,
-                       bool unload_full_wpr, bool small_wpr_heap, bool l3_audit)
+                       bool unload_full_wpr, bool small_wpr_heap, bool l3_audit,
+                       bool gen3_unlock, bool *gen3_ready)
 {
 	struct tu_work *w;
 	u16 command;
@@ -1464,6 +1783,8 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	int ret, cleanup, audit_ret = 0;
 
 	*retained = false;
+	if (gen3_ready)
+		*gen3_ready = false;
 	w = kzalloc(sizeof(*w), GFP_KERNEL);
 	if (!w)
 		return -ENOMEM;
@@ -1471,6 +1792,7 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	w->stock_handoff = stock_handoff;
 	w->locked_control = locked_control;
 	w->l3_audit = l3_audit;
+	w->gen3_unlock = gen3_unlock;
 	w->unload_before_down = unload_before_down;
 	w->unload_full_wpr = unload_full_wpr;
 	w->small_wpr_heap = small_wpr_heap;
@@ -1503,7 +1825,7 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 			goto out;
 	}
 	ret = turing_unlock_request_scoped(&pdev->dev, &w->v67_fw,
-		l3_audit ? L3_AUDIT_FILE :
+		(l3_audit || gen3_unlock) ? L3_AUDIT_FILE :
 		(locked_control ? LOCKED_CONTROL_FILE : (stock_handoff ? STOCK_HANDOFF_FILE : V67_FILE)));
 	if (ret)
 		goto out;
@@ -1768,7 +2090,7 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 		if (ret)
 			goto out;
 	}
-	if (l3_audit) {
+	if (l3_audit || gen3_unlock) {
 		u32 ctrl = rd(w, FUSE_CTRL), wdata = rd(w, FUSE_WDATA);
 
 		if (bad(ctrl) || (ctrl & FUSE_CTRL_STATE_MASK) != FUSE_CTRL_STATE_IDLE ||
@@ -1778,6 +2100,7 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 			ret = GU_DIAG(-EBUSY);
 			goto out;
 		}
+		w->audit_en_sw_before = rd(w, FUSE_EN_SW_OVERRIDE);
 		for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
 			u32 v = rd(w, l3_audit_gates[i].addr);
 
@@ -1818,6 +2141,16 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 			ret = GU_DIAG(audit_ret);
 			goto out;
 		}
+	} else if (gen3_unlock) {
+		bool ready = false;
+
+		audit_ret = tu_unlock_gen3(w, &ready);
+		if (gen3_ready)
+			*gen3_ready = ready;
+		if (audit_ret) {
+			ret = GU_DIAG(audit_ret);
+			goto out;
+		}
 	}
 	ss0 = rd(w, TU_FEAT_SS0);
 	ss1 = rd(w, TU_FEAT_SS1);
@@ -1844,7 +2177,7 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	if (!ret && mmu_invalidate)
 		ret = invalidate_mmu_handoff(w);
 out:
-	if (ret && l3_audit && w->audit_armed && w->bar)
+	if (ret && (l3_audit || gen3_unlock) && w->audit_armed && w->bar)
 		audit_recover_gates(w);
 	if (ret && w->bar && (w->gsp_started || w->sec_started)) {
 		cleanup = tu_flr(w);

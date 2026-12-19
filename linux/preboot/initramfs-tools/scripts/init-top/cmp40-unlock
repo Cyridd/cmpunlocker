@@ -60,11 +60,17 @@ fail() {
     exit 1
 }
 
+gen3=0
 if [ -r /proc/cmdline ]; then
     cmdline=$(cat /proc/cmdline)
     case " $cmdline " in
         *" cmp40.skip "*)
             skip "cmp40.skip requested on kernel command line"
+            ;;
+    esac
+    case " $cmdline " in
+        *" cmp40.gen3 "*)
+            gen3=1
             ;;
     esac
 fi
@@ -93,13 +99,21 @@ modprobe -n cmp40_preboot >/dev/null 2>&1 || skip "cmp40_preboot is not availabl
 
 # Leave the guard installed if modprobe, the wrapper or init is interrupted.
 block_drivers || fail "could not install the driver block; unlock was not attempted"
-msg 6 "unlocking $gpu (stock handoff, small WPR heap)"
+if [ "$gen3" -eq 1 ]; then
+    msg 6 "unlocking $gpu (stock handoff, small WPR heap, gen3)"
+else
+    msg 6 "unlocking $gpu (stock handoff, small WPR heap)"
+fi
 modprobe cmp40_preboot target="$gpu" mode=unlock driver_handoff=1 stock_handoff=1 small_wpr_heap=1 \
-    gen2=off gen2_policy=rmw || fail "modprobe cmp40_preboot failed for $gpu"
+    gen2=off gen2_policy=rmw gen3="$gen3" || fail "modprobe cmp40_preboot failed for $gpu"
 
 p=/sys/module/cmp40_preboot/parameters
 ue=$(rd "$p/unlock_error")
 rr=$(rd "$p/resources_retained")
 [ "$ue" = "0" ] && [ "$rr" = "N" ] || fail "unlock_error=$ue resources_retained=$rr on $gpu"
+if [ "$gen3" -eq 1 ]; then
+    g3=$(rd "$p/gen3_ready")
+    [ "$g3" = "Y" ] || fail "gen3_ready=$g3 on $gpu"
+fi
 rm -f -- "$block" || fail "could not remove the driver block after successful unlock"
 msg 6 "pre-driver unlock completed on $gpu; verify with nvidia-smi after boot"

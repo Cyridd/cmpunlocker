@@ -18,6 +18,8 @@ INITRAMFS_HOOK = PREBOOT / "initramfs-tools/hooks/cmp40-unlock"
 INITRAMFS_TOP = PREBOOT / "initramfs-tools/scripts/init-top/cmp40-unlock"
 GEN2_BOOT = PREBOOT / "systemd/cmp40-gen2-boot.sh"
 GEN2_SERVICE = PREBOOT / "systemd/cmp40-gen2.service"
+GEN3_BOOT = PREBOOT / "systemd/cmp40-gen3-boot.sh"
+GEN3_SERVICE = PREBOOT / "systemd/cmp40-gen3.service"
 
 MODPROBE_STUB = r'''#!/bin/sh
 printf '%s\n' "$*" >> "$TEST_CALLS"
@@ -38,6 +40,11 @@ fi
 mkdir -p "$TEST_PARAMETERS"
 [ "$TEST_RESULT" = "missing-error" ] || printf '%s\n' "$TEST_ERROR" > "$TEST_PARAMETERS/unlock_error"
 [ "$TEST_RESULT" = "missing-retained" ] || printf '%s\n' "$TEST_RETAINED" > "$TEST_PARAMETERS/resources_retained"
+if [ "$TEST_RESULT" = "gen3-not-ready" ]; then
+    printf 'N\n' > "$TEST_PARAMETERS/gen3_ready"
+else
+    printf 'Y\n' > "$TEST_PARAMETERS/gen3_ready"
+fi
 '''
 
 DRACUT_HARNESS = r'''
@@ -198,7 +205,7 @@ class PackagingTests(unittest.TestCase):
 
     def _run_initrd_runtime(self, shell, source_text, include_cmdline=False):
         cases = [
-            "success", "no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
+            "success", "gen3-ok", "gen3-not-ready", "no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
             "unavailable", "no-firmware", "previous-guard", "load-error", "unlock-error",
             "retained", "missing-error", "missing-retained", "guard-error", "interrupt",
         ]
@@ -228,7 +235,12 @@ class PackagingTests(unittest.TestCase):
                     (root / "lib/firmware/cmp40-preboot/610.43.03").mkdir(parents=True)
                 cmdline = root / "proc/cmdline"
                 cmdline.parent.mkdir(parents=True)
-                cmdline.write_text("quiet cmp40.skip splash\n" if case == "cmdline-skip" else "quiet splash\n")
+                if case == "cmdline-skip":
+                    cmdline.write_text("quiet cmp40.skip splash\n")
+                elif case in ("gen3-ok", "gen3-not-ready"):
+                    cmdline.write_text("quiet cmp40.gen3 splash\n")
+                else:
+                    cmdline.write_text("quiet splash\n")
                 guard = root / "run/modprobe.d/cmp40-block-nvidia.conf"
                 if case == "previous-guard":
                     guard.parent.mkdir(parents=True)
@@ -265,9 +277,10 @@ class PackagingTests(unittest.TestCase):
                     },
                 )
                 attempted = calls.exists() and "mode=unlock" in calls.read_text()
-                if case == "success":
+                if case in ("success", "gen3-ok"):
                     self.assertEqual(res.returncode, 0, res)
                     self.assertTrue(attempted)
+                    self.assertIn("gen3=1" if case == "gen3-ok" else "gen3=0", calls.read_text())
                     self.assertFalse(guard.exists())
                 elif case in skipped:
                     self.assertEqual(res.returncode, 0, res)
@@ -358,6 +371,81 @@ class PackagingTests(unittest.TestCase):
                     self.assertNotEqual(res.returncode, 0, res)
                     self.assertFalse(gen2_out.exists())
                     if case in ("retained-refuse", "unlock-error-refuse", "wrong-mode-refuse", "guard-exists"):
+                        self.assertFalse(calls.exists())
+
+    def test_systemd_gen3_boot_wrapper(self):
+        unit_text = GEN3_SERVICE.read_text()
+        self.assertIn("ConditionKernelCommandLine=!cmp40.skip", unit_text)
+        self.assertIn("ConditionKernelCommandLine=!cmp40.nogen3", unit_text)
+        cases = (
+            "unloaded-ok", "unload-completed-ok", "explicit-gpu-multi",
+            "no-gpu", "two-gpus", "guard-exists", "retained-refuse",
+            "unlock-error-refuse", "gen3-not-ready-refuse", "wrong-mode-refuse", "unload-fail",
+        )
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="cmp40-gen3boot-") as directory:
+                root = Path(directory)
+                pci = root / "pci"
+                pci.mkdir()
+                count = 0 if case == "no-gpu" else 2 if case in ("two-gpus", "explicit-gpu-multi") else 1
+                for i in range(count):
+                    dev = pci / f"0000:0{i + 1}:00.0"
+                    dev.mkdir()
+                    (dev / "vendor").write_text("0x10de\n")
+                    (dev / "device").write_text("0x1f0b\n")
+                mod = root / "mod"
+                if case in ("unload-completed-ok", "retained-refuse", "unlock-error-refuse",
+                            "gen3-not-ready-refuse", "wrong-mode-refuse", "unload-fail"):
+                    params = mod / "parameters"
+                    params.mkdir(parents=True)
+                    (params / "mode").write_text("inspect\n" if case == "wrong-mode-refuse" else "unlock\n")
+                    (params / "unlock_error").write_text("-5\n" if case == "unlock-error-refuse" else "0\n")
+                    (params / "resources_retained").write_text("Y\n" if case == "retained-refuse" else "N\n")
+                    (params / "gen3").write_text("Y\n")
+                    (params / "gen3_ready").write_text("N\n" if case == "gen3-not-ready-refuse" else "Y\n")
+                guard = root / "guard.conf"
+                if case == "guard-exists":
+                    guard.write_text("blocked\n")
+                gen3_out = root / "gen3_calls"
+                fake_gen3 = root / "gen3.sh"
+                fake_gen3.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "{gen3_out}"\n')
+                fake_gen3.chmod(0o755)
+                fake_tool = root / "cmp40_pcie_speed"
+                fake_tool.write_text("#!/usr/bin/env bash\nexit 0\n")
+                fake_tool.chmod(0o755)
+                bins = root / "bin"
+                bins.mkdir()
+                calls = root / "modprobe_calls"
+                probe = bins / "modprobe"
+                probe.write_text(MODPROBE_STUB)
+                probe.chmod(0o755)
+                env = {
+                    **os.environ,
+                    "PATH": f"{bins}:{os.environ['PATH']}",
+                    "CMP40_GEN3_SCRIPT": str(fake_gen3),
+                    "CMP40_SPEED_TOOL": str(fake_tool),
+                    "CMP40_GUARD_FILE": str(guard),
+                    "CMP40_SYS_PCI": str(pci),
+                    "CMP40_SYS_MODULE": str(mod),
+                    "TEST_CALLS": str(calls),
+                    "TEST_UNLOAD": "fail" if case == "unload-fail" else "ok",
+                }
+                if case == "explicit-gpu-multi":
+                    env["CMP40_GPU"] = "0000:02:00.0"
+                res = subprocess.run(["bash", str(GEN3_BOOT)], capture_output=True, text=True, env=env)
+                if case in ("unloaded-ok", "unload-completed-ok", "explicit-gpu-multi"):
+                    self.assertEqual(res.returncode, 0, res)
+                    expected_gpu = "0000:02:00.0" if case == "explicit-gpu-multi" else "0000:01:00.0"
+                    self.assertEqual(gen3_out.read_text().strip(), f"--gpu {expected_gpu} --speed-tool {fake_tool}")
+                    if case == "unload-completed-ok":
+                        self.assertIn("-r cmp40_preboot", calls.read_text())
+                    else:
+                        self.assertFalse(calls.exists())
+                else:
+                    self.assertNotEqual(res.returncode, 0, res)
+                    self.assertFalse(gen3_out.exists())
+                    if case in ("retained-refuse", "unlock-error-refuse", "gen3-not-ready-refuse",
+                                "wrong-mode-refuse", "guard-exists"):
                         self.assertFalse(calls.exists())
 
 

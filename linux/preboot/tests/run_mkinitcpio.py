@@ -60,6 +60,7 @@ fi
 mkdir -p "$TEST_PARAMETERS"
 [[ $TEST_RESULT == missing-error ]] || printf '%s\n' "$TEST_ERROR" > "$TEST_PARAMETERS/unlock_error"
 [[ $TEST_RESULT == missing-retained ]] || printf '%s\n' "$TEST_RETAINED" > "$TEST_PARAMETERS/resources_retained"
+[[ $TEST_RESULT == gen3-not-ready ]] && printf 'N\n' > "$TEST_PARAMETERS/gen3_ready" || printf 'Y\n' > "$TEST_PARAMETERS/gen3_ready"
 '''
 
 
@@ -103,7 +104,7 @@ class HookTests(unittest.TestCase):
                 self.assertEqual(subprocess.run(["bash", "-n", str(wrapper)]).returncode, 0)
 
     def test_runtime(self):
-        cases = ("success", "no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
+        cases = ("success", "gen3-ok", "gen3-not-ready", "no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
                  "unavailable", "no-firmware", "previous-guard", "load-error", "unlock-error",
                  "retained", "missing-error", "missing-retained", "guard-error", "interrupt")
         skipped = {"no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
@@ -127,6 +128,9 @@ class HookTests(unittest.TestCase):
                 firmware = root / "firmware/cmp40-preboot/610.43.03"
                 if case != "no-firmware":
                     firmware.mkdir(parents=True)
+                cmdline = root / "proc/cmdline"
+                cmdline.parent.mkdir(parents=True)
+                cmdline.write_text("quiet cmp40.gen3 splash\n" if case in ("gen3-ok", "gen3-not-ready") else "quiet splash\n")
                 guard = root / "run/modprobe.d/cmp40-block-nvidia.conf"
                 if case == "previous-guard":
                     guard.parent.mkdir(parents=True)
@@ -138,6 +142,7 @@ class HookTests(unittest.TestCase):
                 script = script.replace("/usr/lib/firmware/", str(root / "firmware") + "/")
                 script = script.replace("/run/modprobe.d/", str(root / "run/modprobe.d") + "/")
                 script = script.replace("/dev/kmsg", str(root / "kmsg"))
+                script = script.replace("/proc/cmdline", str(cmdline))
                 wrapper = root / "runtime.sh"
                 wrapper.write_text(script)
                 binaries = root / "bin"
@@ -155,9 +160,10 @@ class HookTests(unittest.TestCase):
                          "TEST_RETAINED": "Y" if case == "retained" else "N"},
                 )
                 attempted = calls.exists() and "mode=unlock" in calls.read_text()
-                if case == "success":
+                if case in ("success", "gen3-ok"):
                     self.assertEqual(result.returncode, 0, result)
                     self.assertTrue(attempted)
+                    self.assertIn("gen3=1" if case == "gen3-ok" else "gen3=0", calls.read_text())
                     self.assertFalse(guard.exists())
                     self.assertIn("pre-driver unlock completed", (root / "kmsg").read_text())
                 elif case in skipped:

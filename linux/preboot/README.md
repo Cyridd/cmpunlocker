@@ -440,6 +440,87 @@ Retrain Link, without Link Disable or driver reprobe. The existing
 `tools/cmp40hx-driver-reprobe-gen2.sh` depends on the patched open driver's
 Gen2 setup running again at probe time, so use the runtime Gen2 helper for this path.
 
+## Opt-in PCIe Gen3 unlock (volatile fuse-shadow override)
+
+An explicit opt-in PCIe Gen3 x16 path is available for TU106 CMP 40HX without
+soldering or OTP programming. The default compute unlock (`gen3=0`) and the
+Gen2 helper remain unchanged.
+
+The Gen3 path reuses the 3-gate `v67-tu106-l3-audit-610.43.03.bin` asset
+(`DEBUGCTRL_PLM`, `XVE_B_PLM`, `XP3G_PLM0`); `WDATA_PLM` and `FUSETIME_PLM`
+stay closed at L3 and `FUSEWDATA` is never written. During `mode=unlock
+gen3=1`, `cmp40_preboot` snapshots `0x021100..0x021ffc`, clears the silicon
+`DISABLE_SW_OVERRIDE` latch by resensing Row 0/1 with `DEBUGCTRL` bit 5 set,
+enables `EN_SW_OVERRIDE = 1`, restores all non-masked Row-0 security shadows
+(returning SEC2 and GSP `SCP_CTL_STAT` to production mode), clears the three
+Gen3 disable fuse shadows (`0x021250`, `0x02157c`, `0x021580`), applies Gen3
+XVE/XP/XP3G policy, and closes all three PLM gates before driver handoff.
+
+Build the module and the standalone RM speed helper (`build/cmp40_pcie_speed`):
+
+```bash
+make -C linux/preboot
+```
+
+Run the three-step sequence from a cold boot with no GPU driver bound:
+
+```bash
+sudo ./linux/preboot/unlock.sh --gpu 0000:10:00.0 --gen3
+sudo modprobe -r cmp40_preboot
+sudo modprobe nvidia NVreg_EnablePCIeGen3=1 NVreg_RegistryDwords="RMPcieLinkSpeed=0x5"
+sudo ./linux/preboot/gen3.sh --gpu 0000:10:00.0
+```
+
+Passing `--load-nvidia` together with `--gen3` to `unlock.sh` loads `nvidia`
+with `NVreg_EnablePCIeGen3=1` and `NVreg_RegistryDwords="RMPcieLinkSpeed=0x5"`
+automatically. `gen3.sh` checks driver health and live Gen3 capability, then
+calls `build/cmp40_pcie_speed` to request Gen2 followed by Gen3 via
+`NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` (`0x20801805`). Immediately after
+`modprobe nvidia`, RM can briefly return `0x56` (`NV_ERR_NOT_SUPPORTED`) while
+PCIe link management settles; `cmp40_pcie_speed` retries transient statuses
+(`0x56`, `0x53`, `0x0c`, `0x5e`) up to 15 times at 1 s intervals by default
+(configurable via `--retries` and `--retry-delay-ms`).
+
+### Automatic boot-time Gen3 (initramfs and systemd)
+
+The `mkinitcpio`, `dracut`, and `initramfs-tools` hooks keep `gen3=0` by
+default. To run the volatile Gen3 fuse-shadow unlock automatically at boot:
+
+1. Rebuild and install `cmp40_preboot`, the 3-gate `v67-tu106-l3-audit-610.43.03.bin`
+   asset, and your initramfs image.
+2. Add `cmp40.gen3` to the kernel command line. The initramfs wrapper passes
+   `gen3=1` and checks `gen3_ready=Y` before removing the driver failure guard.
+3. Configure NVIDIA Gen3 registry parameters in `/etc/modprobe.d/`:
+
+```text
+options nvidia NVreg_EnablePCIeGen3=1 NVreg_RegistryDwords="RMPcieLinkSpeed=0x5"
+```
+
+4. Install and enable the optional systemd unit in [`systemd/`](systemd/)
+   (disable `cmp40-gen2.service` if it was previously enabled):
+
+```bash
+sudo install -Dm755 linux/preboot/gen3.sh /usr/lib/cmp40-unlock/gen3.sh
+sudo install -Dm755 linux/preboot/build/cmp40_pcie_speed /usr/lib/cmp40-unlock/cmp40_pcie_speed
+sudo install -Dm755 linux/preboot/systemd/cmp40-gen3-boot.sh /usr/lib/cmp40-unlock/cmp40-gen3-boot.sh
+sudo install -Dm644 linux/preboot/systemd/cmp40-gen3.service /etc/systemd/system/cmp40-gen3.service
+sudo systemctl daemon-reload
+sudo systemctl enable cmp40-gen3.service
+```
+
+Add `cmp40.nogen3` or `cmp40.skip` to the kernel command line to bypass
+`cmp40-gen3.service` for one boot. Set `CMP40_GPU=0000:xx:xx.0` in
+`/etc/default/cmp40-gen3` if more than one `10de:1f0b` GPU is present.
+
+Validated on one ASUS CMP 40HX 8 GB (VBIOS `90.06.67.00.06`) with Linux kernel
+`7.3.9` and proprietary NVIDIA `620.70.06` in both CPU-RM
+(`NVreg_EnableGpuFirmware=0`: 12.47 GB/s H2D, 13.17 GB/s D2H) and GSP-ON
+(`NVreg_EnableGpuFirmware=1`: 11.62 GB/s H2D, 13.18 GB/s D2H) modes, with
+hardware Gen3 equalization (`LnkSta2: EqualizationComplete+`), zero PCIe
+replays, and zero AER/NVRM errors. See
+[`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`](../../docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md)
+for the hardware measurements and caveats.
+
 ## Boot ordering and removal
 
 To reproduce the earlier GSP-OFF tests, select the driver mode in modprobe configuration:

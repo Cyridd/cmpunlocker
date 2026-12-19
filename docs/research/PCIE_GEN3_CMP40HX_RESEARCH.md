@@ -1,9 +1,131 @@
 # CMP 40HX PCIe Gen3 research report
 
-Status: **Gen3 unlock not achieved.** The validated production path remains
-PCIe Gen2 x16. This document records the Gen3 investigation so that future
-work can start from the observed hardware boundary instead of repeating the
-same runtime experiments.
+Status: **Volatile software PCIe Gen3 x16 unlock verified on Linux.** On an
+ASUS CMP 40HX 8 GB (TU106, `10de:1f0b`, VBIOS `90.06.67.00.06`) with Linux
+kernel `7.3.9` and proprietary NVIDIA `620.70.06`, pre-driver volatile fuse
+override (`cmp40_preboot` `gen3=1`) followed by RM speed selection
+(`NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED`, Gen2 then Gen3) reached an active
+`8.0 GT/s x16` link in both CPU-RM (`NVreg_EnableGpuFirmware=0`) and GSP-ON
+(`NVreg_EnableGpuFirmware=1`) modes without soldering or OTP programming.
+PCIe Gen2 x16 remains the default preboot path until other boards and driver
+versions are tested.
+
+## Software PCIe Gen3 x16 unlock (December 19, 2026)
+
+### Mechanism
+
+Three readable PLM gates are sufficient for the pre-driver step:
+`DEBUGCTRL_PLM` (`0x0210e0`), `XVE_B_PLM` (`0x088ab4`), and `XP3G_PLM0`
+(`0x08e1b0`). `FUSETIME_PLM` (`0x0210e4`) and `WDATA_PLM` (`0x0210f4`) stay
+closed at L3, `FUSEWDATA` (`0x02100c`) stays `0`, and `FUSECTRL = CMD_WRITE`
+(`2`) is never issued.
+
+1. Snapshot the 960 fuse-shadow registers across `0x021100..0x021ffc`.
+2. Set `NV_FUSE_DEBUGCTRL` (`0x021060`) bit 5 (`0x20`). On TU106 at stock read
+   timings (`FUSETIME_RD1 = 0x00030303`, `FUSETIME_RD2 = 0x0000001e`), OTP
+   reads with bit 5 set return `0x00000000`.
+3. Issue `FUSECTRL = CMD_SENSE_CTRL` (`0x021000 = 3`) while `DEBUGCTRL = 0x20`,
+   poll until `FUSECTRL` returns to `STATE_IDLE` (`0x40000`, about 60 us), and
+   clear `DEBUGCTRL` back to `0`. This re-senses only Row 0 and Row 1 as zero,
+   which clears the silicon `DISABLE_SW_OVERRIDE` latch while leaving the rest
+   of the fuse array and fuseless-fuse shift chain untouched (`DEVIDA/B`,
+   `GPC`, `FBP`, `TPC`).
+4. Set `EN_SW_OVERRIDE = 1` (`0x021040 = 1`), restore every non-masked Row-0
+   shadow register from the pre-sense snapshot, and write `0` to the three
+   Gen3 disable shadows: `OPT_DISABLE_GEN3_SPEED` (`0x021250`),
+   `OPT_PCIE_BOOT_GEN23_DISABLE` (`0x02157c`), and
+   `OPT_PCIE_BOOT_GEN3_DISABLE` (`0x021580`).
+5. Apply the Gen3 XVE, XP_PL, and XP3G policy (`0x088610`, `0x08841c`,
+   `0x08e120 = 0`, `0x08e110 = 1`, `0x08c2c0`, `0x08c040`, `0x08c1c0`), set
+   `LnkCtl2.TLS = 3`, and close the three PLM gates (`0x0210e0`, `0x088ab4`,
+   `0x08e1b0`).
+
+Both `EN_SW_OVERRIDE = 1` and `DISABLE_SW_OVERRIDE = 0` must stay active.
+Clearing `EN_SW_OVERRIDE` back to `0` or running a normal `CMD_SENSE_CTRL`
+immediately reverts `0x021250`, `0x02157c`, and `0x021580` to `1` and drops
+`LnkCap` back to Gen1 (`0x00453d01`).
+
+### Row-0 shadow restore and falcon production mode
+
+Zeroing Row 0 (`0x001fd63d`) flips `SCP_CTL_STAT` bit 20 (`DEBUG_MODE`) from
+`0` to `1` on SEC2 (`0x00840408`: `0x2` to `0x100002`) and GSP (`0x00110408`:
+`0x0` to `0x100000`). Without restoring the Row-0 debug-disable shadows,
+proprietary NVIDIA `620.70.06` fails `gpuStateLoad` with
+`RmInitAdapter failed! (0x25:0xffff:1834)` and `SEC2_MAILBOX0 = 0x11`.
+
+Scanning all 960 dwords in `0x021100..0x021ffc` before and after
+`DEBUGCTRL = 0x20` plus `CMD_SENSE_CTRL` isolated 21 changed offsets:
+
+- Eight security shadows that drop from `1` to `0` and restore cleanly under
+  `EN_SW_OVERRIDE = 1`: `0x21410` (`SECURE_PRI_SRC_ISO_EN`), `0x21434`
+  (`PRIV_SEC_EN`), `0x2163c` (`SECURE_SECENG_DEBUG_DIS`), `0x21640`
+  (`SECURE_PMU_DEBUG_DIS`), `0x21644` (`SECURE_NVDEC_DEBUG_DIS`), `0x216fc`
+  (`SECURE_MINION_DEBUG_DIS`), `0x2174c` (`SECURE_GSP_DEBUG_DIS`), and
+  `0x21778`. Restoring these returns SEC2 (`0x2`) and GSP (`0x0`) to
+  production mode (`DEBUG_MODE = 0`).
+- Seven PLM read-blocked offsets (`0x21178`, `0x212d4`, `0x214a8`, `0x214ac`,
+  `0x214b0`, `0x21578`, `0x21e08`) that read `0xbadf510c` when `PRIV_SEC_EN`
+  is `1` and return to `0xbadf510c` once `PRIV_SEC_EN` is restored.
+- Four registers (`0x21210`, `0x21214`, `0x2121c`, `0x21238`) that read
+  `0xffffffff` under stock `PRIVKEY_ACC_DIS` (`0x21324 = 0x4`) and
+  `SFK_ACC_DIS` (`0x215a8 = 0x1`), then expose their hardware values once
+  Row 0 is zeroed. Writing `0xffffffff` back to those four registers under
+  `EN_SW_OVERRIDE = 1` corrupts them and causes `RmInitAdapter` to fail with
+  `SEC2_MAILBOX0 = 0x31`. Skipping `pre[i] == 0xffffffff` and `0xbadf*` leaves
+  them intact and allows `nvidia` to initialize cleanly.
+- Two non-overridable Row-0 shadows (`0x21324` and `0x215a8`) that stay `0`
+  while Row 0 is zeroed.
+
+### Live driver and bandwidth verification
+
+After the pre-driver sequence closes all three PLM gates, the endpoint
+advertises `LCAP = 0x00453d03` (`8.0 GT/s x16`), `LCAP2 = 0x0000000e`
+(`2.5-8 GT/s`), and `VSEC_DEVICE = 0x00001801` (`NV_GEN3_PCIE` bit 12 and
+`NV_GEN2_PCIE` bit 0 both set).
+
+Loading proprietary NVIDIA `620.70.06` without Gen3 registry flags caused RM
+to clamp `LnkCap` back to `5.0 GT/s`. Loading `nvidia` with
+`NVreg_EnablePCIeGen3=1` and `NVreg_RegistryDwords="RMPcieLinkSpeed=0x5"`
+preserved `LnkCap = 8GT/s` and `LnkCap2 = 2.5-8GT/s`, with the link idling at
+Gen1 (`2.5 GT/s`, `nvidia-smi` reporting `Max: 3`, `Current: 1`). External
+upstream `Retrain Link` remained at Gen1 (`0x1101`).
+
+Issuing `NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` (`0x20801805`) through
+`/dev/nvidiactl` with speed `2` (5.0 GT/s) followed by speed `3` (8.0 GT/s)
+returned `NV_OK` (`0x0`) on both calls and trained the link to Gen3 x16 with
+hardware equalization (`LnkSta: Speed 8GT/s, Width x16`,
+`LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+`).
+
+| Driver mode (`620.70.06`) | Active link | Pinned H2D (256 MiB x 20) | Pinned D2H (256 MiB x 20) | 256 MiB integrity | Replays / AER / Xid |
+| --- | --- | --- | --- | --- | --- |
+| Baseline Gen1 (before `SET_PCIE_SPEED`) | `2.5 GT/s x16` | `3.45 GB/s` | `3.39 GB/s` | PASS | `0 / 0 / 0` |
+| CPU-RM (`NVreg_EnableGpuFirmware=0`) | `8.0 GT/s x16` | `12.47 GB/s` | `13.17 GB/s` | PASS | `0 / 0 / 0` |
+| GSP-ON (`NVreg_EnableGpuFirmware=1`) | `8.0 GT/s x16` | `11.62 GB/s` | `13.18 GB/s` | PASS | `0 / 0 / 0` |
+
+In both modes the link stayed at Gen3 (`Current: 3`, `Device Current: 3`)
+after returning from P0 to P8 idle. No runtime `cmp40_preboot` policy rewrite
+was required after driver load.
+
+### Negative probes ruled out before the Row-0 sense bypass
+
+Earlier reversible L3 tests on the same TU106 card confirmed that these
+alternatives do not unlock Gen3:
+
+- Writing `0x021250`, `0x02157c`, or `0x021580` from Booter L3 while
+  `DISABLE_SW_OVERRIDE = 1` leaves the shadows at `1`.
+- Sweeping all 16 values of `NV_XVE_FUSE_OVERRIDE[3:0]` (`0x08872c`) with
+  `XVE_B_PLM` and `XP3G_PLM0` open and `XP3G_OVR0..3 = 0xf` caps capability at
+  Gen2 (`0x2, 0x6, 0xa, 0xe` give `0x00453d02`; all other values give Gen1).
+- Scanning `0x088000..0x088ffc`, `0x08c000..0x08cffc`, and
+  `0x08e000..0x08effc` found zero additional closed PCIe PLM gates.
+- Setting `DEBUGCTRL.SKIP_RECORDS` (`0x80`) with `PRIV2INTFC = 1` skips the
+  FF shift phase (`shift_low = 0`), but shift-chain flip-flops keep their
+  previous values.
+- Setting `DEBUGCTRL.RWL` (`0x02`) during `CMD_SENSE_CTRL` or `PRIV2INTFC`
+  does not redirect hardware control-row resensing.
+- Shortening `FUSETIME_RD1` and `FUSETIME_RD2` to non-zero values (with
+  `MARGIN_READ` and `PMARGIN0/1`) produced zero Row 0/1 bit drops; setting
+  `FUSETIME_RD2 = 0` wrapped the 16-bit read counter and timed out.
 
 ## Fuse array, RIR, VBIOS and driver findings (December 18, 2026)
 
