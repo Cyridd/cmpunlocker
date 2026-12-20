@@ -162,7 +162,7 @@ Full list: [`docs/compatibility.md`](docs/compatibility.md).
 | [`ROADMAP.md`](ROADMAP.md) | Research directions and plans |
 | [cmp-voltage](https://github.com/Cyridd/cmp-voltage) | Separate tool: power limit, offsets, voltage readout and V/F curve (independent of the unlock) |
 
-**Origin and attribution.** This tree is a fork of
+**Origin and attribution.** This tree is derived from, and has since been largely rewritten
 [`PZH1gdmu/CMP40HX-Unlock`](https://github.com/PZH1gdmu/CMP40HX-Unlock), whose
 UEFI unlock is in turn built on the Windows CMP90HX codebase from
 [`WildFlash1st/cmp90hx-unlock-for-windows`](https://github.com/WildFlash1st/cmp90hx-unlock-for-windows),

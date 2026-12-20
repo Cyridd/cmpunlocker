@@ -1,6 +1,6 @@
 # Fork notes
 
-The Windows/UEFI tree in `windows/` originates as a fork of
+The Windows/UEFI tree in `windows/` originates from
 [`PZH1gdmu/CMP40HX-Unlock`](https://github.com/PZH1gdmu/CMP40HX-Unlock). It
 keeps the experimentally validated CMP 40HX EFI payload and adds small,
 auditable changes around it. The `40HXUnlock_v3.2.0` package available
@@ -73,7 +73,7 @@ The notice asking for manual boot-order setup uses an information icon.
    writes a fuse. `\EFI\40HX\GEN3.CFG` containing `CMP40HX_GEN3_V1=0`, or the
    `nogen3` / `--no-gen3` load option, turns it off. The rebuilt embedded
    `40HXUNLK.EFI` has SHA-256
-   `8f61dff8ce0b6af534cbc57d48e146e8f4f22625ccdb25b3ed5cdf16970c45f6`, and the
+   `ae14253106c704a6f467ed147aafd52da20021b42defdab4f10704c90362f055`, and the
    upgrade test in `tools/inst40hx/efi_upgrade_test.go` pins it.
 10. The Windows tools load no third-party kernel driver. The WinRing0 and
     ThrottleStop binaries, the `windows/40HX_Gen2_Windows/` folder, the old

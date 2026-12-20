@@ -37,10 +37,10 @@ their original terms.
   (MIT OR Apache-2.0) and the dependencies pinned in its Cargo.lock. Host tests
   compile selected functions from the existing C EFI as a reference; this does not relicense
   the inherited C code or third-party inputs listed below.
-- The tree is a fork of [`PZH1gdmu/CMP40HX-Unlock`](https://github.com/PZH1gdmu/CMP40HX-Unlock),
+- The tree is derived from, and has since been largely rewritten [`PZH1gdmu/CMP40HX-Unlock`](https://github.com/PZH1gdmu/CMP40HX-Unlock),
   which builds on [`WildFlash1st/cmp90hx-unlock-for-windows`](https://github.com/WildFlash1st/cmp90hx-unlock-for-windows).
   Upstream terms apply to the inherited code; see [`windows/FORK_CHANGES.md`](../windows/FORK_CHANGES.md)
-  for what this fork changed.
+  for what this tree changed.
 - The Windows tools no longer redistribute any third-party kernel driver.
   Earlier releases shipped WinRing0 (GPL-3.0) and ThrottleStop (proprietary,
   signed); both binaries and the WinRing0 source were removed from the tree.
