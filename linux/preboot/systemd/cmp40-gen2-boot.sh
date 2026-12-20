@@ -41,4 +41,6 @@ if [[ -d $sys_mod ]]; then
     fi
 fi
 
+modprobe nvidia || die "could not load NVIDIA"
+
 exec bash "$gen2_script" --gpu "$gpu"

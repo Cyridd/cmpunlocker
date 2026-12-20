@@ -378,7 +378,8 @@ Gen2 after the first native NVIDIA initialization, before GPU clients start.
 An optional systemd unit and boot wrapper live in [`systemd/`](systemd/). The
 wrapper checks that no failure guard exists, unloads `cmp40_preboot` only when
 it is already loaded in `mode=unlock` with `unlock_error=0` and
-`resources_retained=N`, and runs `gen2.sh` before display managers,
+`resources_retained=N`, loads `nvidia` (udev may bind it only after the unit
+starts) and runs `gen2.sh` before display managers,
 `nvidia-persistenced`, container runtimes, and `pve-guests`. Add `cmp40.nogen2`
 or `cmp40.skip` to the kernel command line to skip it for one boot. To install
 and enable it after confirming manual `gen2.sh` works on your system:
