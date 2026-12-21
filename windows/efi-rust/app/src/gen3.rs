@@ -154,12 +154,14 @@ pub fn execute(
     }
     output.retain_trace("GEN3", backend.trace)?;
     output.write(format_args!(
-        "GEN3_SHADOWS restored={} en={:x} g3={:x} g23={:x} bg3={:x} priv_sec={:x} gsp_dbg={:x} scp_sec2={:08x} scp_gsp={:08x} wdata={:x}\n",
+        "GEN3_SHADOWS restored={} en={:x} g3={:x} g23={:x} bg3={:x} ttu={:x} ss_or={:x} priv_sec={:x} gsp_dbg={:x} scp_sec2={:08x} scp_gsp={:08x} wdata={:x}\n",
         report.shadows_restored,
         report.en_sw,
         report.disable_gen3,
         report.boot_gen23_dis,
         report.boot_gen3_dis,
+        report.sm_ttu_en,
+        report.sm_speed_select_or,
         report.priv_sec_en,
         report.gsp_dbg_dis,
         report.sec2_scp,

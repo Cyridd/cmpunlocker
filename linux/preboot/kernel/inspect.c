@@ -94,9 +94,10 @@ int cmp40_inspect(struct pci_dev *pdev)
 		readl(bar + 0x840118), readl(bar + 0x840008), readl(bar + 0x840018));
 	pci_info(pdev, "CMPUNLOCKER: SNAPSHOT GSP_FBIF_CTL=%08x TRANS4=%08x DMACTL=%08x\n",
 		readl(bar + 0x110624), readl(bar + 0x110610), readl(bar + 0x11010c));
-	pci_info(pdev, "CMPUNLOCKER: SNAPSHOT FUSE en_sw=%08x g3=%08x g23=%08x bg3=%08x priv_sec=%08x gsp_dbg=%08x\n",
+	pci_info(pdev, "CMPUNLOCKER: SNAPSHOT FUSE en_sw=%08x g3=%08x g23=%08x bg3=%08x ttu=%08x ss0_f=%08x priv_sec=%08x gsp_dbg=%08x\n",
 		readl(bar + 0x21040), readl(bar + 0x21250), readl(bar + 0x2157c),
-		readl(bar + 0x21580), readl(bar + 0x21434), readl(bar + 0x2174c));
+		readl(bar + 0x21580), readl(bar + 0x21168), readl(bar + 0x217d4),
+		readl(bar + 0x21434), readl(bar + 0x2174c));
 	pci_info(pdev, "CMPUNLOCKER: SNAPSHOT SCP sec2=%08x gsp=%08x pmu=%08x\n",
 		readl(bar + 0x840408), readl(bar + 0x110408), readl(bar + 0x10a408));
 	mmu_fault_snapshot(pdev, bar);

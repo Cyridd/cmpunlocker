@@ -63,6 +63,11 @@ impl FakeHardware {
         mmio.insert(gen3::FUSE_OPT_DISABLE_GEN3_SPEED, 1);
         mmio.insert(gen3::FUSE_OPT_PCIE_BOOT_GEN23_DIS, 1);
         mmio.insert(gen3::FUSE_OPT_PCIE_BOOT_GEN3_DIS, 1);
+        // - RT/TTU initially disabled (0), SM speed-select initially throttled (6)
+        mmio.insert(gen3::FUSE_OPT_SM_TTU_EN, 0);
+        for index in 0..gen3::FUSE_OPT_SM_SPEED_SELECT_COUNT as u32 {
+            mmio.insert(gen3::FUSE_OPT_SM_SPEED_SELECT_START + index * 4, 6);
+        }
 
         mmio.insert(gen3::SEC2_SCP_CTL_STAT, 0x0000_0002);
         mmio.insert(gen3::GSP_SCP_CTL_STAT, 0x0000_0002);
@@ -323,6 +328,17 @@ fn gen3_unlock_happy_path_restores_shadows_and_closes_gates() {
     assert_eq!(report.disable_gen3, 0);
     assert_eq!(report.boot_gen23_dis, 0);
     assert_eq!(report.boot_gen3_dis, 0);
+    assert_eq!(report.sm_ttu_en, 1);
+    assert_eq!(report.sm_speed_select_or, 0);
+    assert_eq!(*hw.mmio.get(&gen3::FUSE_OPT_SM_TTU_EN).unwrap(), 1);
+    for index in 0..gen3::FUSE_OPT_SM_SPEED_SELECT_COUNT as u32 {
+        assert_eq!(
+            *hw.mmio
+                .get(&(gen3::FUSE_OPT_SM_SPEED_SELECT_START + index * 4))
+                .unwrap(),
+            0
+        );
+    }
     assert_eq!(report.priv_sec_en, 1);
     assert_eq!(report.gsp_dbg_dis, 1);
     assert_eq!(report.sec2_scp & gen3::SCP_CTL_STAT_DEBUG_MODE, 0);

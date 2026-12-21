@@ -73,6 +73,7 @@
 #define FUSE_SHADOW_START (FUSE_BASE + 0x100u)
 #define FUSE_SHADOW_COUNT ((0x00022000u - FUSE_SHADOW_START) / 4u)
 #define FUSE_OPT_DBG_FEAT_SW_OVR_EN (FUSE_BASE + 0x148u)
+#define FUSE_OPT_SM_TTU_EN (FUSE_BASE + 0x168u)
 #define FUSE_OPT_DISABLE_GEN3_SPEED (FUSE_BASE + 0x250u)
 #define FUSE_OPT_FEATURES_OVERRIDE_DISABLE (FUSE_BASE + 0x3f0u)
 #define FUSE_OPT_PRIV_SEC_EN (FUSE_BASE + 0x434u)
@@ -82,6 +83,8 @@
 #define FUSE_OPT_PCIE_BOOT_GEN3_DIS (FUSE_BASE + 0x580u)
 #define FUSE_OPT_DEVID_SW_OVR_DIS (FUSE_BASE + 0x584u)
 #define FUSE_OPT_GSP_DEBUG_DIS (FUSE_BASE + 0x74cu)
+#define FUSE_OPT_SM_SPEED_SELECT_START (FUSE_BASE + 0x7d4u)
+#define FUSE_OPT_SM_SPEED_SELECT_COUNT 7u
 #define FUSE_OPT_DEBUGCTRL_WR_SECURE (FUSE_BASE + 0xb7cu)
 #define FUSE_OPT_DBG_SW_OVR_EN (FUSE_BASE + 0xe20u)
 #define FUSE_DEBUGCTRL_RWL 2u
@@ -630,12 +633,14 @@ static int run_l3_audit(struct tu_work *w)
 	return audit_gate_restore(w);
 }
 
-/* Volatile software PCIe Gen3 fuse-shadow unlock for TU106 CMP 40HX.
- * Never writes FUSEWDATA or issues CMD_WRITE: clears DISABLE_SW_OVERRIDE by
- * resensing Row 0/1 with DEBUGCTRL bit 5 set, restores every non-masked Row-0
- * shadow under EN_SW_OVERRIDE=1 (returning SEC2 and GSP to production mode),
- * clears the three PCIe Gen3 disable shadows, applies Gen3 XVE/XP/XP3G policy,
- * and closes all three PLM gates before handoff to the native driver.
+/* Volatile software fuse-shadow unlock for TU106 CMP 40HX (PCIe Gen3, RT/TTU,
+ * and FLR-persistent SM speed-select). Never writes FUSEWDATA or issues
+ * CMD_WRITE: clears DISABLE_SW_OVERRIDE by resensing Row 0/1 with DEBUGCTRL
+ * bit 5 set, restores every non-masked Row-0 shadow under EN_SW_OVERRIDE=1
+ * (returning SEC2 and GSP to production mode), clears the three PCIe Gen3
+ * disable shadows, enables OPT_SM_TTU_EN (0x021168), clears all seven
+ * OPT_SM_SPEED_SELECT_* shadows (0x0217d4..0x0217ec), applies Gen3
+ * XVE/XP/XP3G policy, and closes all three PLM gates before driver handoff.
  */
 static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready)
 {
@@ -643,6 +648,7 @@ static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready)
 	u32 *pre = NULL;
 	u32 orig_dbg, ctrl, hier, cya, cfg, pl;
 	u32 sec2_scp, gsp_scp, lcap, lcap2, p_cap = 0, p_cap2 = 0;
+	u32 ttu_en, ss_fuse_or = 0;
 	u16 g_ctl2 = 0, p_ctl2 = 0;
 	unsigned int i, restored = 0;
 	int ret, gate_ret;
@@ -686,7 +692,11 @@ static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready)
 
 		if (off == FUSE_OPT_DISABLE_GEN3_SPEED ||
 		    off == FUSE_OPT_PCIE_BOOT_GEN23_DIS ||
-		    off == FUSE_OPT_PCIE_BOOT_GEN3_DIS)
+		    off == FUSE_OPT_PCIE_BOOT_GEN3_DIS ||
+		    off == FUSE_OPT_SM_TTU_EN ||
+		    (off >= FUSE_OPT_SM_SPEED_SELECT_START &&
+		     off < FUSE_OPT_SM_SPEED_SELECT_START +
+			   FUSE_OPT_SM_SPEED_SELECT_COUNT * 4u))
 			continue;
 		if (audit_poison(pre[i]) || pre[i] == ~0u)
 			continue;
@@ -699,21 +709,29 @@ static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready)
 	wr(w, FUSE_OPT_DISABLE_GEN3_SPEED, 0u);
 	wr(w, FUSE_OPT_PCIE_BOOT_GEN23_DIS, 0u);
 	wr(w, FUSE_OPT_PCIE_BOOT_GEN3_DIS, 0u);
+	wr(w, FUSE_OPT_SM_TTU_EN, 1u);
+	for (i = 0; i < FUSE_OPT_SM_SPEED_SELECT_COUNT; i++)
+		wr(w, FUSE_OPT_SM_SPEED_SELECT_START + i * 4u, 0u);
 	udelay(100);
 
+	ttu_en = rd(w, FUSE_OPT_SM_TTU_EN);
+	for (i = 0; i < FUSE_OPT_SM_SPEED_SELECT_COUNT; i++)
+		ss_fuse_or |= rd(w, FUSE_OPT_SM_SPEED_SELECT_START + i * 4u);
 	sec2_scp = rd(w, 0x00840408u);
 	gsp_scp = rd(w, 0x00110408u);
-	GU_NOTE("GEN3: shadows restored=%u en=%#x g3=%#x g23=%#x bg3=%#x priv_sec=%#x gsp_dbg=%#x scp_sec2=%#x scp_gsp=%#x wdata=%#x\n",
+	GU_NOTE("GEN3: shadows restored=%u en=%#x g3=%#x g23=%#x bg3=%#x ttu=%#x ss_or=%#x priv_sec=%#x gsp_dbg=%#x scp_sec2=%#x scp_gsp=%#x wdata=%#x\n",
 		restored, rd(w, FUSE_EN_SW_OVERRIDE),
 		rd(w, FUSE_OPT_DISABLE_GEN3_SPEED),
 		rd(w, FUSE_OPT_PCIE_BOOT_GEN23_DIS),
 		rd(w, FUSE_OPT_PCIE_BOOT_GEN3_DIS),
+		ttu_en, ss_fuse_or,
 		rd(w, FUSE_OPT_PRIV_SEC_EN), rd(w, FUSE_OPT_GSP_DEBUG_DIS),
 		sec2_scp, gsp_scp, rd(w, FUSE_WDATA));
 	if (rd(w, FUSE_EN_SW_OVERRIDE) != 1u ||
 	    rd(w, FUSE_OPT_DISABLE_GEN3_SPEED) != 0u ||
 	    rd(w, FUSE_OPT_PCIE_BOOT_GEN23_DIS) != 0u ||
 	    rd(w, FUSE_OPT_PCIE_BOOT_GEN3_DIS) != 0u ||
+	    ttu_en != 1u || ss_fuse_or != 0u ||
 	    rd(w, FUSE_OPT_PRIV_SEC_EN) != 1u ||
 	    rd(w, FUSE_OPT_GSP_DEBUG_DIS) != 1u ||
 	    bad(sec2_scp) || bad(gsp_scp) ||
