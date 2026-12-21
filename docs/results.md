@@ -185,6 +185,12 @@ and `28.85 TIOPs/s` INT8 `dp4a` (with an 800 mV undervolt at 1755 MHz). A
 single-system observations from [the Rust EFI guide](../windows/efi-rust/README.md#default-volatile-pcie-gen3-unlock);
 the driverless installer GUI and checker are not covered by them.
 
+### RT-core unlock
+
+HWiNFO64 RT core count went from 0 to 34, and RT performance in Quake II RTX and
+Cyberpunk 2077 on Windows was close to RTX 2070 / 2060 Super. See
+[observed results](rt-cores.md#observed-results).
+
 ### Resizable BAR unlock
 
 Verified on real hardware:

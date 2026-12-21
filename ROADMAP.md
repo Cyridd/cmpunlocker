@@ -22,11 +22,8 @@ Open an issue or discussion if you have hardware or results to contribute.
 
 ## 4. RT cores
 
-**Goal.** Enable the RT cores (hardware ray tracing).
+**Status.** Unlocked by the volatile Gen3 fuse-shadow stage (Windows EFI and
+Linux pre-driver module). See [`docs/rt-cores.md`](docs/rt-cores.md).
 
-**Why this is different.** The GPU reports zero RT cores. Unlike the Tensor Cores,
-which are present in full number and were only throttled before the unlock, the RT
-cores are completely disabled, probably by a fuse.
-
-**Status.** Not implemented. Feasibility is unknown: if the cores are fused off in
-hardware, this may not be achievable in software at all.
+**Remaining.** Recorded game benchmarks with settings and driver versions, Linux
+game testing, and sleep/resume testing.

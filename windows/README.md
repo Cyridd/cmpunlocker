@@ -19,7 +19,8 @@ applied again after a full GPU reset or power cycle.
 | ReBAR | BAR1 enlarged from 64 MiB to 8 GiB; confirmed on hardware in GPU-Z and `40HXCheck.exe` with the ESP-policy build |
 | NVIDIA driver | FULL compute unlock tested with GSP on and off. The GSP-on test used the Rust EFI |
 
-The RT-core unlock is not implemented. This tree targets CMP 40HX only.
+The RT cores are enabled by the same EFI step as Gen3 (see
+[RT-core unlock](../docs/rt-cores.md)). This tree targets CMP 40HX only.
 
 ## ReBAR / 8 GiB BAR1
 
@@ -255,6 +256,8 @@ selection applies to the GUI and translated legacy log messages.
 
 ## Turning PCIe Gen3 off
 
+**This also turns off the RT cores**, which are enabled by the same step.
+
 The EFI skips the Gen3 step when `\EFI\40HX\GEN3.CFG` on its own volume
 contains `CMP40HX_GEN3_V1=0` followed by a newline, or when the load options
 contain `nogen3` or `--no-gen3`. `--experimental-gen3` forces the unlock on when
@@ -482,7 +485,7 @@ installer payload. See [the report](../docs/research/CPU_RM_SMALL_WPR.md).
 The production path is CMP 40HX/TU106. Legacy GA102 helpers remain in the
 source only as historical research code and are not a claim of support for
 another CMP model. The old C EFI has no PCIe Gen3 unlock (it lives in the Rust
-FULL image), and the RT-core unlock is not implemented.
+FULL image) and therefore no RT-core unlock.
 
 The EFI also contains the optional experimental ReBAR allocator described
 above. It is disabled by default and is not required for Compute.

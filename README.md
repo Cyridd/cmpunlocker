@@ -1,4 +1,4 @@
-# CMP 40HX - Compute, PCIe, ReBAR & Vulkan Pipeline Unlocks (Linux + Windows)
+# CMP 40HX - Compute, RT Core, PCIe, ReBAR & Vulkan Pipeline Unlocks (Linux + Windows)
 
 Hardware-research project for the NVIDIA CMP 40HX (TU106, PCI device ID `10de:1f0b`), covering both Linux and Windows.
 
@@ -21,6 +21,7 @@ The Linux pre-driver module and Windows Rust EFI share the published CMP40HX sel
 - **Compute / SM configuration unlock** — changes the protected GSP/SEC2 initialization state used by the tested compute paths.
 - **PCIe Gen2 x16 unlock** — raises the link from the stock PCIe Gen1 x16 (2.5 GT/s) to Gen2 x16 (5 GT/s) using the GSP/RM policy path plus a real link retrain.
 - **PCIe Gen3 x16 unlock** (Windows EFI by default, Linux pre-driver module on request): clears the Gen3 disable fuse shadows before the NVIDIA driver loads, then asks the driver's RM to move the link from Gen2 to Gen3 (8 GT/s). The override is volatile and no fuse is programmed. See [`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md).
+- **RT-core unlock** (Windows EFI by default, Linux pre-driver module with Gen3): enables the 34 RT cores through the same volatile fuse-shadow stage as Gen3. See [`docs/rt-cores.md`](docs/rt-cores.md).
 - **Resizable BAR unlock** — enables an 8 GiB BAR1 aperture.
 - **Pipeline bind / MME throttle unlock** (Linux, optional) — removes the artificial delay executed on classic `vkCmdBindPipeline` paths by clearing RM `0x20810107` response byte 1 (either in the open kernel module with `install.sh --pipeline-unlock`, or via the [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) `LD_PRELOAD` shim for proprietary drivers). The older local `libnvidia-glcore.so` binary patcher remains in [`cmp_glcore_patch/`](cmp_glcore_patch/README.md).
 
@@ -139,7 +140,7 @@ validation notes: [driver support and hardware validation](https://github.com/Cy
 - **Proprietary Linux, earlier GSP-OFF tests:** `610.43.03`, `615.78.08` and `620.70.06`, GSP OFF, 8 GiB TU106. The 620 tests confirmed compute, numerical WMMA and runtime Gen2 after driver unload.
 - **Windows:** UEFI/GPT, Above 4G Decoding on, Secure Boot and CSM off. The installer and checker load no third-party kernel drivers.
 - **Windows GSP setting:** installation preserves the driver setting by default. The GUI offers an explicit GSP-OFF option.
-- **PCIe Gen3 x16 is verified on the Windows Rust EFI and in the Linux pre-driver module. PCIe Gen2 x16 is verified on the Linux paths. The RT-core unlock is not implemented.**
+- **PCIe Gen3 x16 is verified on the Windows Rust EFI and in the Linux pre-driver module. PCIe Gen2 x16 is verified on the Linux paths. RT cores are unlocked by the Gen3 stage of the Windows EFI and the Linux pre-driver module ([details](docs/rt-cores.md)).**
 - The CMP 40HX has no display outputs; graphics use needs a headless, secondary-GPU or remote-display setup.
 
 Full list: [`docs/compatibility.md`](docs/compatibility.md).
@@ -152,6 +153,7 @@ Full list: [`docs/compatibility.md`](docs/compatibility.md).
 | [`linux/preboot/README.md`](linux/preboot/README.md) | Proprietary Linux driver: firmware, pre-driver module, guarded handoff |
 | [`windows/README.md`](windows/README.md) | Windows/UEFI guide: prerequisites, installation, Secure Boot, recovery |
 | [`docs/how-it-works.md`](docs/how-it-works.md) | Technical description of the unlocks |
+| [`docs/rt-cores.md`](docs/rt-cores.md) | RT-core unlock: mechanism, enabling, verification, observed results |
 | [`docs/results.md`](docs/results.md) | Benchmark screenshots and measured results |
 | [`docs/compatibility.md`](docs/compatibility.md) | Supported versions, platform notes, known issues |
 | [`docs/file-structure.md`](docs/file-structure.md) | What each file and directory is |

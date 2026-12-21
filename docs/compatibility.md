@@ -112,7 +112,8 @@ sudo ./install.sh --no-download
   root-complex topology. It fails closed and rolls back.
 - The installer and checker load no third-party kernel driver, so HVCI and the
   vulnerable-driver blocklist no longer affect them.
-- The RT-core unlock is not implemented.
+- RT cores are enabled by the same stage as Gen3, so `GEN3.CFG=0`, `nogen3`
+  and `--no-gen3` disable both. See [RT-core unlock](rt-cores.md).
 
 ## Both platforms
 

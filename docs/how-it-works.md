@@ -147,6 +147,12 @@ it with `gen3=1`. The open-module patches do not include it. The evidence,
 including the negative probes, is in
 [`PCIE_GEN3_CMP40HX_RESEARCH.md`](research/PCIE_GEN3_CMP40HX_RESEARCH.md).
 
+## RT-core unlock
+
+The Gen3 fuse-shadow stage also writes `1` to `OPT_SM_TTU_EN` (`0x021168`),
+which enables the RT cores. Turning the Gen3 step off therefore turns RT off
+too. See [`rt-cores.md`](rt-cores.md).
+
 ## Resizable BAR unlock
 
 The patch configures the required XVE registers and BAR1 size selector, then lets

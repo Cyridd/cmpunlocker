@@ -89,6 +89,6 @@ For full BIOS, recovery, boot-manager handoff, build, and limitation
 documentation, see the
 [Windows guide](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md).
 
-The PCIe Gen3 unlock depends on the platform and the NVIDIA driver. The
-RT-core unlock is not implemented. Do not use this package on another GPU
+The PCIe Gen3 unlock depends on the platform and the NVIDIA driver. RT cores
+are enabled by the same EFI step, so turning Gen3 off also turns RT off. Do not use this package on another GPU
 family without independent hardware validation.

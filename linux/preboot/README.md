@@ -457,6 +457,10 @@ enables `EN_SW_OVERRIDE = 1`, restores all non-masked Row-0 security shadows
 Gen3 disable fuse shadows (`0x021250`, `0x02157c`, `0x021580`), applies Gen3
 XVE/XP/XP3G policy, and closes all three PLM gates before driver handoff.
 
+The same step sets `OPT_SM_TTU_EN` (`0x021168`), which enables the RT cores.
+With `gen3=0` they stay disabled. See
+[RT-core unlock](../../docs/rt-cores.md).
+
 Build the module and the standalone RM speed helper (`build/cmp40_pcie_speed`):
 
 ```bash
