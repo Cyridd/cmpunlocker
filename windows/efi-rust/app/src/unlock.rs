@@ -109,12 +109,21 @@ fn entry_variant(
     if let Err(error) = uefi::helpers::init() {
         return error.status();
     }
+    if crate::image::protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle())
+        .is_ok_and(|loaded| {
+            let bytes = loaded.load_options_as_bytes().unwrap_or(&[]);
+            cmp40_efi_core::options::has_load_option(bytes, "--quiet")
+                || cmp40_efi_core::options::has_load_option(bytes, "--no-console")
+        })
+    {
+        crate::console::disable();
+    }
     let control = image.control;
     let name = match control {
         Control::Full => "full",
         Control::Zero => "zero",
     };
-    uefi::println!(
+    crate::cprintln!(
         "CMPUNLOCKER: BEGIN control={} version={}",
         name,
         env!("CARGO_PKG_VERSION")
@@ -125,11 +134,11 @@ fn entry_variant(
     let options = match policy::options() {
         Ok(options) => options,
         Err(status) => {
-            uefi::println!("CMPUNLOCKER: OPTIONS_REFUSED {:?} GPU_WRITES=0", status);
+            crate::cprintln!("CMPUNLOCKER: OPTIONS_REFUSED {:?} GPU_WRITES=0", status);
             return status;
         }
     };
-    uefi::println!("CMPUNLOCKER: LOG_MODE trace={} GPU_WRITES=0", options.trace);
+    crate::cprintln!("CMPUNLOCKER: LOG_MODE trace={} GPU_WRITES=0", options.trace);
     // Cache the policies on this image's volume before any GPU mutation.
     let rebar_requested = policy::rebar_requested();
     #[cfg(feature = "gen2-experiment")]
@@ -140,7 +149,7 @@ fn entry_variant(
                     has_load_option(image.load_options_as_bytes().unwrap_or(&[]), "--no-gen2")
                 });
         let action = if disabled { Action::Off } else { action };
-        uefi::println!("CMPUNLOCKER-GEN2: MODE {:?} GPU_WRITES=0", action);
+        crate::cprintln!("CMPUNLOCKER-GEN2: MODE {:?} GPU_WRITES=0", action);
         action
     };
     #[cfg(feature = "gen2-experiment")]
@@ -159,15 +168,15 @@ fn entry_variant(
     let mut gpus = match Pci::discover_all() {
         Ok(gpus) => gpus,
         Err(status) => {
-            uefi::println!("CMPUNLOCKER: GPU_NOT_FOUND {:?} GPU_WRITES=0", status);
+            crate::cprintln!("CMPUNLOCKER: GPU_NOT_FOUND {:?} GPU_WRITES=0", status);
             return status;
         }
     };
     if gpus.len() > 1 {
-        uefi::println!("CMPUNLOCKER: TARGET_COUNT {}", gpus.len());
+        crate::cprintln!("CMPUNLOCKER: TARGET_COUNT {}", gpus.len());
     }
     for pci in &gpus {
-        uefi::println!(
+        crate::cprintln!(
             "CMPUNLOCKER: TARGET {:04x}:{:02x}:{:02x}.{} {:?}",
             pci.segment,
             pci.bdf.bus,
@@ -179,7 +188,7 @@ fn entry_variant(
     let mut output = match Output::open(name) {
         Ok(output) => output,
         Err(status) => {
-            uefi::println!(
+            crate::cprintln!(
                 "CMPUNLOCKER: LOG_FAILED {:?} while opening log; GPU_WRITES=0",
                 status
             );
@@ -220,7 +229,7 @@ fn entry_variant(
     }
     let seal_result = output.seal();
     if let Err(error) = log_result.and(seal_result) {
-        uefi::println!("CMPUNLOCKER: LOG_FAILED {:?}; handoff refused", error);
+        crate::cprintln!("CMPUNLOCKER: LOG_FAILED {:?}; handoff refused", error);
         if !status.is_error() {
             status = failure_status(error);
         }
@@ -232,13 +241,13 @@ fn entry_variant(
         return terminal::failure(status, gpu_attempted);
     }
     if control == Control::Full {
-        uefi::println!(
+        crate::cprintln!(
             "CMPUNLOCKER: *** UNLOCKED (SS0=0x{:08x} SS1=0x{:x}) ***",
             SS0_FULL,
             SS1_FULL
         );
         if gen3_requested {
-            uefi::println!("CMPUNLOCKER-GEN3: READY (volatile PCIe Gen3 x16 unlocked)");
+            crate::cprintln!("CMPUNLOCKER-GEN3: READY (volatile PCIe Gen3 x16 unlocked)");
         }
     }
     if let Some(image) = windows {

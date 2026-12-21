@@ -55,8 +55,8 @@ impl Output {
             .map_err(|e| e.status())?
             .into_regular_file()
             .ok_or(Status::UNSUPPORTED)?;
-        uefi::println!("CMPUNLOCKER: LOG \\EFI\\40HX\\LOGS\\{}", name);
-        uefi::println!("CMPUNLOCKER: LOG_VOLUME handle={:?}", volume);
+        crate::cprintln!("CMPUNLOCKER: LOG \\EFI\\40HX\\LOGS\\{}", name);
+        crate::cprintln!("CMPUNLOCKER: LOG_VOLUME handle={:?}", volume);
         if let Ok(path) = protocol::<DevicePath>(volume) {
             for node in path.node_iter() {
                 let bytes = node.data();
@@ -65,7 +65,7 @@ impl Output {
                 {
                     let partition = u32::from_le_bytes(bytes[..4].try_into().unwrap());
                     let start = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
-                    uefi::println!(
+                    crate::cprintln!(
                         "CMPUNLOCKER: LOG_PARTITION number={} start_lba={} signature={:02x?}",
                         partition,
                         start,
@@ -172,7 +172,7 @@ impl Output {
         self.writer.batches()
     }
     pub fn checkpoint(&mut self, args: fmt::Arguments<'_>) -> Result<(), Status> {
-        uefi::print!("{}", args);
+        crate::cprint!("{}", args);
         self.write(args)?;
         self.verify_and_reopen()
     }

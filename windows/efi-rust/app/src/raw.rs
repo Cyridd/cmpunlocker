@@ -167,7 +167,7 @@ impl Source {
         volume
             .read_file(&mut reader, file, &mut bytes)
             .map_err(status)?;
-        uefi::println!(
+        crate::cprintln!(
             "CMPUNLOCKER: RAW_FILE_READ bytes={} FAT={:?} block_bytes={} SFS_CALLS=0 io_calls={} blocks_read={}",
             bytes.len(),
             volume.kind,

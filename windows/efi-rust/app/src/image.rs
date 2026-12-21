@@ -56,14 +56,14 @@ pub fn load_from_buffer(
     })();
     if let Err(status) = verified {
         if let Err(error) = boot::unload_image(image) {
-            uefi::println!(
+            crate::cprintln!(
                 "CMPUNLOCKER: SOURCE_VOLUME_REJECTED unload failed {:?}",
                 error.status()
             );
         }
         return Err(status);
     }
-    uefi::println!("CMPUNLOCKER: SOURCE_VOLUME_VERIFIED");
+    crate::cprintln!("CMPUNLOCKER: SOURCE_VOLUME_VERIFIED");
     Ok(image)
 }
 
@@ -114,7 +114,7 @@ fn load(path: &DevicePath, source: Option<&[u8]>) -> Result<Handle, Status> {
             // error. UEFI permits one on SECURITY_VIOLATION: release it.
             if let Some(handle) = handle {
                 if let Err(error) = boot::unload_image(handle) {
-                    uefi::println!(
+                    crate::cprintln!(
                         "CMPUNLOCKER-READONLY: rejected-image unload failed {:?}",
                         error.status()
                     );

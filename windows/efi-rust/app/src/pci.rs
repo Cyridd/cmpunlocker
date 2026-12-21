@@ -79,7 +79,7 @@ pub fn inventory() -> Result<(), Status> {
             let [segment, bus, device, function] = pci.location()?;
             let identity = pci.read32(0)?;
             let class = pci.read32(8)? >> 8;
-            uefi::println!(
+            cmp40_efi::cprintln!(
                 "CMPUNLOCKER-READONLY: PCI {:04x}:{:02x}:{:02x}.{} {:04x}:{:04x} CLASS={:06x}",
                 segment,
                 bus,
@@ -96,10 +96,10 @@ pub fn inventory() -> Result<(), Status> {
         })();
         if let Err(status) = result {
             errors += 1;
-            uefi::println!("CMPUNLOCKER-READONLY: PCI_READ_FAILED {:?}", status);
+            cmp40_efi::cprintln!("CMPUNLOCKER-READONLY: PCI_READ_FAILED {:?}", status);
         }
     }
-    uefi::println!(
+    cmp40_efi::cprintln!(
         "CMPUNLOCKER-READONLY: PCI_HANDLES={} TARGETS={} READ_ERRORS={}",
         handles.as_ref().map_or(0, |handles| handles.len()),
         targets,
@@ -110,7 +110,7 @@ pub fn inventory() -> Result<(), Status> {
     match cmp40_efi::hardware::Pci::discover_all() {
         Ok(targets) => {
             for target in targets {
-                uefi::println!(
+                cmp40_efi::cprintln!(
                     "CMPUNLOCKER-READONLY: TARGET_ROUTE {:04x}:{:02x}:{:02x}.{} {:?} GPU_WRITES=0",
                     target.segment,
                     target.bdf.bus,
@@ -121,9 +121,9 @@ pub fn inventory() -> Result<(), Status> {
             }
         }
         Err(Status::NOT_FOUND) => {
-            uefi::println!("CMPUNLOCKER-READONLY: TARGET_ROUTE NOT_FOUND GPU_WRITES=0")
+            cmp40_efi::cprintln!("CMPUNLOCKER-READONLY: TARGET_ROUTE NOT_FOUND GPU_WRITES=0")
         }
-        Err(status) => uefi::println!(
+        Err(status) => cmp40_efi::cprintln!(
             "CMPUNLOCKER-READONLY: TARGET_ROUTE_FAILED {:?} GPU_WRITES=0",
             status
         ),

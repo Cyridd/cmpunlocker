@@ -6,6 +6,7 @@ extern crate alloc;
 
 #[cfg(feature = "unlock")]
 pub mod assets;
+pub mod console;
 #[cfg(feature = "unlock")]
 pub mod dma;
 #[cfg(feature = "gen2-experiment")]

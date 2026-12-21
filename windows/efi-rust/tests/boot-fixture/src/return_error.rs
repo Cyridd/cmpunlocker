@@ -8,6 +8,6 @@ fn main() -> Status {
     if let Err(error) = uefi::helpers::init() {
         return error.status();
     }
-    uefi::println!("CMPUNLOCKER-FIXTURE: RETURN_DEVICE_ERROR GPU_WRITES=0");
+    cmp40_efi::cprintln!("CMPUNLOCKER-FIXTURE: RETURN_DEVICE_ERROR GPU_WRITES=0");
     Status::DEVICE_ERROR
 }

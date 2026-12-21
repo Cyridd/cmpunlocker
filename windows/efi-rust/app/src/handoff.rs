@@ -42,14 +42,14 @@ pub fn windows_prepared() -> Result<Prepared, Status> {
         if !self_is_windows {
             match Source::own(volume).and_then(|source| prepare(&source)) {
                 Ok(image) => {
-                    uefi::println!("CMPUNLOCKER-READONLY: WINDOWS_PREPARED own-volume");
+                    crate::cprintln!("CMPUNLOCKER-READONLY: WINDOWS_PREPARED own-volume");
                     return Ok(image);
                 }
                 Err(Status::NOT_FOUND) => {}
                 Err(status) => return Err(status),
             }
         } else {
-            uefi::println!("CMPUNLOCKER-READONLY: SELF_WINDOWS_PATH_SKIPPED");
+            crate::cprintln!("CMPUNLOCKER-READONLY: SELF_WINDOWS_PATH_SKIPPED");
         }
     }
     let mut candidate: Option<Prepared> = None;
@@ -67,7 +67,7 @@ pub fn windows_prepared() -> Result<Prepared, Status> {
                 if let Some(previous) = candidate {
                     release(previous.image);
                     release(image.image);
-                    uefi::println!("CMPUNLOCKER-READONLY: WINDOWS_AMBIGUOUS");
+                    crate::cprintln!("CMPUNLOCKER-READONLY: WINDOWS_AMBIGUOUS");
                     return Err(Status::NO_MAPPING);
                 }
                 candidate = Some(image);
@@ -82,7 +82,7 @@ pub fn windows_prepared() -> Result<Prepared, Status> {
         }
     }
     let image = candidate.ok_or(Status::NOT_FOUND)?;
-    uefi::println!("CMPUNLOCKER-READONLY: WINDOWS_PREPARED unique-volume");
+    crate::cprintln!("CMPUNLOCKER-READONLY: WINDOWS_PREPARED unique-volume");
     Ok(image)
 }
 
@@ -94,7 +94,7 @@ fn prepare(source: &Source) -> Result<Prepared, Status> {
                 cstr16!("\\EFI\\Microsoft\\Boot\\bootmgfw.efi"),
                 &bytes,
             )?;
-            uefi::println!(
+            crate::cprintln!(
                 "CMPUNLOCKER: WINDOWS_FROM_BUFFER bytes={} SFS_CALLS=0",
                 bytes.len()
             );
@@ -118,7 +118,7 @@ fn prepare(source: &Source) -> Result<Prepared, Status> {
 
 pub fn release(image: Handle) {
     if let Err(error) = boot::unload_image(image) {
-        uefi::println!(
+        crate::cprintln!(
             "CMPUNLOCKER-READONLY: IMAGE_UNLOAD_FAILED {:?}",
             error.status()
         );
@@ -132,7 +132,7 @@ pub fn start_prepared(image: Handle, gpu_attempted: bool) -> Status {
         Ok(()) => Status::SUCCESS,
         Err(error) => {
             let status = error.status();
-            uefi::println!(
+            crate::cprintln!(
                 "CMPUNLOCKER: START_IMAGE_FAILED {:?} GPU_ATTEMPTED={}",
                 status,
                 gpu_attempted

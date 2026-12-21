@@ -110,7 +110,7 @@ impl Pci {
                     }
                 }
             }
-            Err(error) => uefi::println!(
+            Err(error) => crate::cprintln!(
                 "CMPUNLOCKER: ROOT_BRIDGE_UNAVAILABLE {:?}; probing CF8",
                 error.status()
             ),

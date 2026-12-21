@@ -47,7 +47,7 @@ pub fn rebar_requested() -> bool {
         image.load_options_as_bytes().unwrap_or(&[]),
         file_enabled,
     );
-    uefi::println!(
+    crate::cprintln!(
         "CMPUNLOCKER-REBAR: POLICY file={:?} requested={}",
         policy,
         enabled
@@ -88,7 +88,7 @@ pub fn gen3_requested() -> bool {
     let file_policy = policy.ok().flatten();
     let enabled =
         cmp40_efi_core::gen3::requested(image.load_options_as_bytes().unwrap_or(&[]), file_policy);
-    uefi::println!(
+    crate::cprintln!(
         "CMPUNLOCKER-GEN3: POLICY file={:?} requested={}",
         policy,
         enabled

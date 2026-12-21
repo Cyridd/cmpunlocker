@@ -18,9 +18,9 @@ fn main() -> Status {
     if let Err(error) = uefi::helpers::init() {
         return error.status();
     }
-    uefi::println!("CMPUNLOCKER-ENTRYCHECK: ENTERED GPU_WRITES=0 CHILD_STARTS=0");
+    cmp40_efi::cprintln!("CMPUNLOCKER-ENTRYCHECK: ENTERED GPU_WRITES=0 CHILD_STARTS=0");
     if let Err(error) = boot::set_watchdog_timer(0, 0x10000, None) {
-        uefi::println!(
+        cmp40_efi::cprintln!(
             "CMPUNLOCKER-ENTRYCHECK: WATCHDOG_FAILED {:?}",
             error.status()
         );
@@ -29,7 +29,7 @@ fn main() -> Status {
     // Make even a filesystem-open failure visible to a phone recording.
     boot::stall(core::time::Duration::from_secs(5));
     let status = run().err().unwrap_or(Status::SUCCESS);
-    uefi::println!(
+    cmp40_efi::cprintln!(
         "CMPUNLOCKER-ENTRYCHECK: FINISHED {:?} GPU_WRITES=0 CHILD_STARTS=0; return in 10s",
         status
     );
@@ -40,7 +40,7 @@ fn main() -> Status {
 fn run() -> Result<(), Status> {
     // Open/verify a log before policy, discovery or candidate image loading.
     let mut output = Output::open("entrycheck").inspect_err(|status| {
-        uefi::println!("CMPUNLOCKER-ENTRYCHECK: LOG_OPEN_FAILED {:?}", status);
+        cmp40_efi::cprintln!("CMPUNLOCKER-ENTRYCHECK: LOG_OPEN_FAILED {:?}", status);
     })?;
     let result = inspect(&mut output);
     if let Err(status) = result {
