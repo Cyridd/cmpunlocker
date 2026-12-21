@@ -31,6 +31,10 @@ if [ "$1" = "-r" ]; then
     [ "$TEST_UNLOAD" != "fail" ]
     exit $?
 fi
+if [ "$1" = "nvidia" ]; then
+    [ "$TEST_NVIDIA" != "fail" ]
+    exit $?
+fi
 [ -s "$TEST_GUARD" ] || exit 80
 if [ "$TEST_RESULT" = "interrupt" ]; then
     kill -KILL "$PPID"
@@ -312,7 +316,7 @@ class PackagingTests(unittest.TestCase):
         cases = (
             "unloaded-ok", "unload-completed-ok", "explicit-gpu-multi",
             "no-gpu", "two-gpus", "guard-exists", "retained-refuse",
-            "unlock-error-refuse", "wrong-mode-refuse", "unload-fail",
+            "unlock-error-refuse", "wrong-mode-refuse", "unload-fail", "nvidia-fail",
         )
         for case in cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="cmp40-gen2boot-") as directory:
@@ -355,6 +359,7 @@ class PackagingTests(unittest.TestCase):
                     "CMP40_SYS_MODULE": str(mod),
                     "TEST_CALLS": str(calls),
                     "TEST_UNLOAD": "fail" if case == "unload-fail" else "ok",
+                    "TEST_NVIDIA": "fail" if case == "nvidia-fail" else "ok",
                 }
                 if case == "explicit-gpu-multi":
                     env["CMP40_GPU"] = "0000:02:00.0"
@@ -363,10 +368,8 @@ class PackagingTests(unittest.TestCase):
                     self.assertEqual(res.returncode, 0, res)
                     expected_gpu = "0000:02:00.0" if case == "explicit-gpu-multi" else "0000:01:00.0"
                     self.assertEqual(gen2_out.read_text().strip(), f"--gpu {expected_gpu}")
-                    if case == "unload-completed-ok":
-                        self.assertIn("-r cmp40_preboot", calls.read_text())
-                    else:
-                        self.assertFalse(calls.exists())
+                    expected_calls = ["-r cmp40_preboot", "nvidia"] if case == "unload-completed-ok" else ["nvidia"]
+                    self.assertEqual(calls.read_text().splitlines(), expected_calls)
                 else:
                     self.assertNotEqual(res.returncode, 0, res)
                     self.assertFalse(gen2_out.exists())
@@ -380,7 +383,7 @@ class PackagingTests(unittest.TestCase):
         cases = (
             "unloaded-ok", "unload-completed-ok", "explicit-gpu-multi",
             "no-gpu", "two-gpus", "guard-exists", "retained-refuse",
-            "unlock-error-refuse", "gen3-not-ready-refuse", "wrong-mode-refuse", "unload-fail",
+            "unlock-error-refuse", "gen3-not-ready-refuse", "wrong-mode-refuse", "unload-fail", "nvidia-fail",
         )
         for case in cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="cmp40-gen3boot-") as directory:
@@ -429,6 +432,7 @@ class PackagingTests(unittest.TestCase):
                     "CMP40_SYS_MODULE": str(mod),
                     "TEST_CALLS": str(calls),
                     "TEST_UNLOAD": "fail" if case == "unload-fail" else "ok",
+                    "TEST_NVIDIA": "fail" if case == "nvidia-fail" else "ok",
                 }
                 if case == "explicit-gpu-multi":
                     env["CMP40_GPU"] = "0000:02:00.0"
@@ -437,10 +441,8 @@ class PackagingTests(unittest.TestCase):
                     self.assertEqual(res.returncode, 0, res)
                     expected_gpu = "0000:02:00.0" if case == "explicit-gpu-multi" else "0000:01:00.0"
                     self.assertEqual(gen3_out.read_text().strip(), f"--gpu {expected_gpu} --speed-tool {fake_tool}")
-                    if case == "unload-completed-ok":
-                        self.assertIn("-r cmp40_preboot", calls.read_text())
-                    else:
-                        self.assertFalse(calls.exists())
+                    expected_calls = ["-r cmp40_preboot", "nvidia"] if case == "unload-completed-ok" else ["nvidia"]
+                    self.assertEqual(calls.read_text().splitlines(), expected_calls)
                 else:
                     self.assertNotEqual(res.returncode, 0, res)
                     self.assertFalse(gen3_out.exists())

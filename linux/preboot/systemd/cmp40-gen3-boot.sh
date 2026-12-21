@@ -45,4 +45,6 @@ if [[ -d $sys_mod ]]; then
     fi
 fi
 
+modprobe nvidia || die "could not load NVIDIA"
+
 exec bash "$gen3_script" --gpu "$gpu" --speed-tool "$speed_tool"
