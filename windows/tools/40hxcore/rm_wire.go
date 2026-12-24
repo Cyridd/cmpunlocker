@@ -39,12 +39,12 @@ const (
 	cmp40PciDevID          uint32 = 0x1F0B10DE
 	cmp40SwappedDevID2060S uint32 = 0x1F0610DE
 	cmp40SwappedDevID2070  uint32 = 0x1F0710DE
-	rmInvalidGpuID   uint32 = 0xFFFFFFFF
-	rmAttachAllIDs   uint32 = 0x0000FFFF
-	rmMaxGpuIDs             = 32
-	rmBusInfoMaxLen         = 0x34
-	rmMaxPciBars            = 8
-	rmPciBarInfoSize        = 24
+	rmInvalidGpuID         uint32 = 0xFFFFFFFF
+	rmAttachAllIDs         uint32 = 0x0000FFFF
+	rmMaxGpuIDs                   = 32
+	rmBusInfoMaxLen               = 0x34
+	rmMaxPciBars                  = 8
+	rmPciBarInfoSize              = 24
 
 	nv0000CtrlGpuGetAttachedIDs uint32 = 0x00000201
 	nv0000CtrlGpuGetIDInfo      uint32 = 0x00000202
