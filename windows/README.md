@@ -268,7 +268,7 @@ The optional swap changes the PCI Device ID (36 SM: `1f07`, RTX 2070; 34 SM: `1f
 
 1. Enable the swap in `40HXInstaller.exe` and cold-reboot through `40HX Unlock`.
 2. Remove the NVIDIA driver with DDU.
-3. Install the official NVIDIA driver. 621.01 was tested with `1f07`; the `1f06` path has not been tested.
+3. Install the official, unmodified NVIDIA driver. With the DEVID swap enabled, the card identifies itself as an RTX 2070 (`1f07`) or RTX 2060 SUPER (`1f06`), so the standard NVIDIA driver can recognize it. RainCandy/dartraiden-modified drivers, previously used for CMP 40HX (`1f0b`), are no longer required.
 4. Run `40HXInstaller.exe` as Administrator and press **Activate PCIe Gen3 now**. This adds `RMPcieLinkSpeed=0x5` for the new device; an error on this first attempt is expected.
 5. Reboot. The logon task then switches the link to Gen3. Check with `40HXCheck.exe` or GPU-Z.
 

@@ -152,9 +152,9 @@ func (st *guiState) devidNotice() {
 		return
 	}
 	msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), tr(
-		"The card will get a new PCI Device ID, and the CMP 40HX driver will not attach to it (it shows up as \"3D Video Controller\").\n\nAfter installing:\n1. Cold-reboot through '40HX Unlock'.\n2. Remove the NVIDIA driver with DDU.\n3. Install the official NVIDIA driver (621.01 was tested with RTX 2070).\n4. Run this program and press 'Activate PCIe Gen3 now'.\n5. Reboot once more.",
-		"Карта получит новый PCI Device ID, и драйвер для CMP 40HX к ней не подключится (она будет видна как «3D-видеоконтроллер»).\n\nПосле установки:\n1. Холодная перезагрузка через '40HX Unlock'.\n2. Удалите драйвер NVIDIA через DDU.\n3. Установите официальный драйвер NVIDIA (621.01 проверен с RTX 2070).\n4. Запустите эту программу и нажмите «Включить PCIe Gen3 сейчас».\n5. Перезагрузитесь ещё раз.",
-		"显卡将获得新的 PCI Device ID，CMP 40HX 驱动不会再识别它（显示为“3D 视频控制器”）。\n\n安装后：\n1. 通过 '40HX Unlock' 冷重启。\n2. 用 DDU 卸载 NVIDIA 驱动。\n3. 安装 NVIDIA 官方驱动（621.01 已在 RTX 2070 上测试）。\n4. 运行本程序并点击“立即切换 PCIe Gen3”。\n5. 再重启一次。"), mbIconInfo)
+		"The card will get a new PCI Device ID, and the CMP 40HX driver will not attach to it (it shows up as \"3D Video Controller\").\n\nAfter installing:\n1. Cold-reboot through '40HX Unlock'.\n2. Remove the NVIDIA driver with DDU.\n3. Install the official NVIDIA driver (621.01 was tested with RTX 2070); RainCandy/dartraiden drivers are no longer needed).\n4. Run this program and press 'Activate PCIe Gen3 now'.\n5. Reboot once more.",
+		"Карта получит новый PCI Device ID, и драйвер для CMP 40HX к ней не подключится (она будет видна как «3D-видеоконтроллер»).\n\nПосле установки:\n1. Холодная перезагрузка через '40HX Unlock'.\n2. Удалите драйвер NVIDIA через DDU.\n3. Установите официальный драйвер NVIDIA (621.01 проверен с RTX 2070); драйверы RainCandy/dartraiden больше не нужны).\n4. Запустите эту программу и нажмите «Включить PCIe Gen3 сейчас».\n5. Перезагрузитесь ещё раз.",
+		"显卡将获得新的 PCI Device ID，CMP 40HX 驱动不会再识别它（显示为“3D 视频控制器”）。\n\n安装后：\n1. 通过 '40HX Unlock' 冷重启。\n2. 用 DDU 卸载 NVIDIA 驱动。\n3. 安装 NVIDIA 官方驱动（621.01 已在 RTX 2070 上测试；不再需要 RainCandy/dartraiden 修改版驱动））。\n4. 运行本程序并点击“立即切换 PCIe Gen3”。\n5. 再重启一次。"), mbIconInfo)
 }
 
 func (st *guiState) begin(what string) bool {
