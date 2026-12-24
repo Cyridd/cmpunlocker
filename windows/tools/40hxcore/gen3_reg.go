@@ -19,11 +19,36 @@ const (
 
 // PcieLinkSpeedRegistrySetting reads RMPcieLinkSpeed from the CMP 40HX Class key.
 func PcieLinkSpeedRegistrySetting() (uint32, bool) {
-	key := FindGpuClassKey()
-	if key == "" {
-		return 0, false
+	var value uint32
+	found := false
+	for _, key := range gpuClassKeys() {
+		v, ok := pcieLinkSpeedRegistryAt(registry.LOCAL_MACHINE, key)
+		if !ok {
+			return 0, false
+		}
+		// Report a non-default value if any key has one.
+		if !found || v != GpuPcieLinkSpeedGen3 {
+			value, found = v, true
+		}
 	}
-	return pcieLinkSpeedRegistryAt(registry.LOCAL_MACHINE, key)
+	return value, found
+}
+
+// AddMissingPcieGen3Registry writes RMPcieLinkSpeed=0x5 to CMP 40HX class keys
+// that lack it, such as the one Windows creates after a DEVID swap. Existing
+// values are left alone. It reports whether anything was written.
+func AddMissingPcieGen3Registry() (bool, error) {
+	added := false
+	for _, key := range gpuClassKeys() {
+		if _, ok := pcieLinkSpeedRegistryAt(registry.LOCAL_MACHINE, key); ok {
+			continue
+		}
+		if err := enablePcieGen3RegistryAt(registry.LOCAL_MACHINE, key); err != nil {
+			return added, err
+		}
+		added = true
+	}
+	return added, nil
 }
 
 func pcieLinkSpeedRegistryAt(root registry.Key, key string) (uint32, bool) {
@@ -42,11 +67,16 @@ func pcieLinkSpeedRegistryAt(root registry.Key, key string) (uint32, bool) {
 // EnablePcieGen3Registry writes RMPcieLinkSpeed=0x5 (DWORD) on the CMP 40HX Class key
 // and verifies readback so nvlddmkm preserves Gen3 link capabilities at driver load.
 func EnablePcieGen3Registry() error {
-	key := FindGpuClassKey()
-	if key == "" {
+	keys := gpuClassKeys()
+	if len(keys) == 0 {
 		return errors.New(T("cannot find the 40HX device registry key", "не найден раздел реестра устройства 40HX", "找不到 40HX 的设备注册表键"))
 	}
-	return enablePcieGen3RegistryAt(registry.LOCAL_MACHINE, key)
+	for _, key := range keys {
+		if err := enablePcieGen3RegistryAt(registry.LOCAL_MACHINE, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func enablePcieGen3RegistryAt(root registry.Key, key string) error {
@@ -68,11 +98,12 @@ func enablePcieGen3RegistryAt(root registry.Key, key string) error {
 // DisablePcieGen3Registry removes RMPcieLinkSpeed from the CMP 40HX Class key when it
 // holds the installer-managed value 0x5. Custom user values are preserved.
 func DisablePcieGen3Registry() error {
-	key := FindGpuClassKey()
-	if key == "" {
-		return nil
+	for _, key := range gpuClassKeys() {
+		if err := disablePcieGen3RegistryAt(registry.LOCAL_MACHINE, key); err != nil {
+			return err
+		}
 	}
-	return disablePcieGen3RegistryAt(registry.LOCAL_MACHINE, key)
+	return nil
 }
 
 func disablePcieGen3RegistryAt(root registry.Key, key string) error {

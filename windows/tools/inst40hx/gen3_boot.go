@@ -99,9 +99,9 @@ func applyDevidSwapOption(enable bool) bool {
 	fmt.Printf("  [DEVID] EFI policy %s\\%s: write/readback verified\n", efiDir, devidPolicyFile)
 	if enable {
 		fmt.Println(tr(
-			"  [DEVID] Volatile PCI Device ID swap enabled (auto: 36 SM -> RTX 2070 0x1f07, 34 SM -> RTX 2060 SUPER 0x1f06). Cold-reboot and reinstall/re-apply RMPcieLinkSpeed if Windows creates a new PnP key.",
-			"  [DEVID] Временный свап PCI Device ID включён (авто: 36 SM -> RTX 2070 0x1f07, 34 SM -> RTX 2060 SUPER 0x1f06). Выполните холодную перезагрузку и при необходимости повторно примените RMPcieLinkSpeed для нового PnP-узла.",
-			"  [DEVID] 已启用临时 PCI Device ID 切换（自动：36 SM -> RTX 2070 0x1f07，34 SM -> RTX 2060 SUPER 0x1f06）。冷重启后如 Windows 生成新 PnP 键，请重新应用 RMPcieLinkSpeed。",
+			"  [DEVID] Volatile PCI Device ID swap enabled (auto: 36 SM -> RTX 2070 0x1f07, 34 SM -> RTX 2060 SUPER 0x1f06). Cold-reboot, then reinstall the NVIDIA driver for the new ID and press 'Activate PCIe Gen3 now', then reboot once more.",
+			"  [DEVID] Временный свап PCI Device ID включён (авто: 36 SM -> RTX 2070 0x1f07, 34 SM -> RTX 2060 SUPER 0x1f06). Выполните холодную перезагрузку, переустановите драйвер NVIDIA под новый ID, нажмите «Включить PCIe Gen3 сейчас» и перезагрузитесь ещё раз.",
+			"  [DEVID] 已启用临时 PCI Device ID 切换（自动：36 SM -> RTX 2070 0x1f07，34 SM -> RTX 2060 SUPER 0x1f06）。请冷重启，为新 ID 重新安装 NVIDIA 驱动，点击“立即切换 PCIe Gen3”，然后再重启一次。",
 		))
 	} else {
 		fmt.Println(tr(
@@ -332,6 +332,22 @@ func gen3Main(statusOnly bool) bool {
 		}
 	}
 
+	rebootNeeded := false
+	if !statusOnly {
+		added, err := hxcore.AddMissingPcieGen3Registry()
+		if err != nil {
+			fmt.Println("[Gen3] RMPcieLinkSpeed:", err)
+		}
+		if added {
+			rebootNeeded = true
+			fmt.Println(tr(
+				"[Gen3] RMPcieLinkSpeed=0x5 was missing and has been added. Reboot once so the driver picks it up.",
+				"[Gen3] Параметр RMPcieLinkSpeed=0x5 отсутствовал и добавлен. Перезагрузитесь, чтобы драйвер его применил.",
+				"[Gen3] 缺少 RMPcieLinkSpeed=0x5，现已添加。请重启一次使驱动生效。",
+			))
+		}
+	}
+
 	if regVal, ok := hxcore.PcieLinkSpeedRegistrySetting(); ok {
 		fmt.Printf("[Gen3] registry RMPcieLinkSpeed=0x%x\n", regVal)
 	} else {
@@ -369,7 +385,11 @@ func gen3Main(statusOnly bool) bool {
 	}
 	if err != nil {
 		fmt.Printf("[Gen3] FAILED: %v\n", err)
-		_ = hxcore.WriteGen3Status("FAILED: " + err.Error())
+		status := "FAILED: " + err.Error()
+		if rebootNeeded {
+			status += " (RMPcieLinkSpeed=0x5 was just added: reboot once)"
+		}
+		_ = hxcore.WriteGen3Status(status)
 		return false
 	}
 	summary := fmt.Sprintf("SUCCESS: %d/%d CMP 40HX GPU(s) trained to PCIe Gen3 (8.0 GT/s)", trained, found)

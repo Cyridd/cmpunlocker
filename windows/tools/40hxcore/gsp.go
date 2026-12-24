@@ -27,15 +27,24 @@ func FindGpuClassKey() string {
 // 读 Driver 值 "{classGUID}\000x" → 拼接成 Class 路径返回。
 // 伪装驱动(2070/2060S)不影响此路径。
 func findGpuClassKeyByEnum() string {
+	if keys := findGpuClassKeysByEnum(); len(keys) > 0 {
+		return keys[0]
+	}
+	return ""
+}
+
+// findGpuClassKeysByEnum returns the class keys of every CMP 40HX PnP instance,
+// stock and DEVID-swapped. Windows keeps both after a swap.
+func findGpuClassKeysByEnum() (keys []string) {
 	base, err := registry.OpenKey(registry.LOCAL_MACHINE, GpuEnumBase,
 		registry.ENUMERATE_SUB_KEYS)
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer base.Close()
 	devs, err := base.ReadSubKeyNames(-1)
 	if err != nil {
-		return ""
+		return nil
 	}
 	for _, d := range devs {
 		stock, swapped := isCmp40EnumDevice(d)
@@ -64,11 +73,38 @@ func findGpuClassKeyByEnum() string {
 			// Driver = "{4d36e968-e325-11ce-bfc1-08002be10318}\0001"
 			if strings.Contains(drv, GpuClassGUID) {
 				sub := drv[strings.LastIndex(drv, `\`)+1:]
-				return GpuClassPath + `\` + sub
+				keys = append(keys, GpuClassPath+`\`+sub)
 			}
 		}
 	}
-	return ""
+	return keys
+}
+
+// gpuClassKeys lists the keys that per-adapter settings must be written to.
+// A stale PnP instance can point at a class slot that another adapter has
+// since taken, so each key's MatchingDeviceId is checked.
+func gpuClassKeys() (keys []string) {
+	for _, key := range findGpuClassKeysByEnum() {
+		k, err := registry.OpenKey(registry.LOCAL_MACHINE, key, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		id, _, _ := k.GetStringValue("MatchingDeviceId")
+		k.Close()
+		id = strings.ToUpper(id)
+		for _, want := range []string{GpuVenDev, GpuVenDev2060S, GpuVenDev2070} {
+			if strings.Contains(id, want) {
+				keys = append(keys, key)
+				break
+			}
+		}
+	}
+	if len(keys) == 0 {
+		if key := FindGpuClassKey(); key != "" {
+			keys = []string{key}
+		}
+	}
+	return keys
 }
 
 // findGpuClassKeyByName: 仅在 Enum 反查失败时使用的安全兜底。

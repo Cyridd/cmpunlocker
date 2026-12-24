@@ -2,7 +2,6 @@ package hxcore
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 
 	"golang.org/x/sys/windows/registry"
@@ -57,8 +56,6 @@ type UnlockState struct {
 	GPUs            []GPUUnlockState
 }
 
-var locNumRe = regexp.MustCompile(`\d+`)
-
 // FindGPUBDFsFromRegistry returns all unique, sorted CMP 40HX BDFs recorded
 // under Enum\PCI\VEN_10DE&DEV_1F0B\*\LocationInformation.
 func FindGPUBDFsFromRegistry() []uint32 {
@@ -98,19 +95,9 @@ func FindGPUBDFsFromRegistry() []uint32 {
 			if e != nil {
 				continue
 			}
-			nums := locNumRe.FindAllString(loc, -1)
-			if len(nums) >= 3 {
-				var n [3]uint32
-				for i := 0; i < 3; i++ {
-					fmt.Sscanf(nums[i], "%d", &n[i])
-				}
-				if n[0] <= 255 && n[1] <= 31 && n[2] <= 7 {
-					bdf := (n[0] << 8) | (n[1] << 3) | n[2]
-					if !seen[bdf] {
-						seen[bdf] = true
-						out = append(out, bdf)
-					}
-				}
+			if bdf, ok := parsePciLocation(loc); ok && !seen[bdf] {
+				seen[bdf] = true
+				out = append(out, bdf)
 			}
 		}
 	}
