@@ -134,6 +134,29 @@ It does not require anything from this repository and does not apply or
 change the unlock. It has its own license (GPL-3.0-or-later) and its own
 validation notes: [driver support and hardware validation](https://github.com/Cyridd/cmp-voltage/blob/main/docs/hardware.md).
 
+## Related research: cmp40hx-display-unlock
+
+[cmp40hx-display-unlock](https://github.com/cat3399/cmp40hx-display-unlock) by
+[@cat3399](https://github.com/cat3399) is an independent research project
+exploring software-only display-output restoration on ASUS CMP 40HX boards
+with populated display connectors. Its proof of concept builds on
+`cmpunlocker` v3.0.0 (`00051c8`) and documents a volatile UEFI unlock,
+an OS-level VBIOS override, and NVIDIA RM configuration changes without
+physical SPI flashing or permanent fuse writes. See
+[upstream issue #44](https://github.com/Cyridd/cmpunlocker/issues/44) for the
+original report and technical summary.
+
+The author reports native monitor detection and HDMI output through the
+board's DVI-D connector (`J5`, using a passive DVI-D-to-HDMI adapter),
+including `3840×2160@60Hz` and `2560×1440@120Hz`, on an ASUS CG161P REV. 2.00
+board. These results are specific to the tested board and driver configuration
+and have not been independently validated by this repository. DisplayPort
+output through `J1` remained non-functional on that sample; the report
+attributes this to a board-level `C42 / DP1_MODE` circuit issue.
+
+This research remains separate from `cmpunlocker`. Display-output unlocking
+is not an implemented or supported feature of this repository.
+
 ## Compatibility at a glance
 
 - **Linux:** open-gpu-kernel-modules `580.173.02`, `610.57.04`, `615.71.09` (Ubuntu `nvidia-*-615-server-open`), `615.78.08` and `620.70.06` (default); 620 compute, ReBAR and CUPTI counters passed runtime tests. Other versions need porting and revalidation. Secure Boot must be disabled or the modules signed. Rebuild after a kernel update.
