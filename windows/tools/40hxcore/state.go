@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strings"
 
 	"golang.org/x/sys/windows/registry"
 )
@@ -14,6 +13,7 @@ import (
 type GPUUnlockState struct {
 	Domain          uint32
 	BDF             uint32 // PCI BDF (bus<<8 | dev<<3 | fn)
+	Link            RmLinkInfo
 	Speed           uint32 // Negotiated PCIe gen (0=unknown)
 	MaxSpeed        uint32 // Maximum advertised PCIe gen (0=unknown)
 	Width           uint32 // Negotiated link width lanes (0=unknown)
@@ -74,7 +74,8 @@ func FindGPUBDFsFromRegistry() []uint32 {
 	seen := make(map[uint32]bool)
 	var out []uint32
 	for _, d := range devs {
-		if !strings.Contains(d, GpuVenDev) {
+		stock, swapped := isCmp40EnumDevice(d)
+		if !stock && !swapped {
 			continue
 		}
 		dk, err := registry.OpenKey(registry.LOCAL_MACHINE, GpuEnumBase+`\`+d, registry.ENUMERATE_SUB_KEYS)
@@ -86,6 +87,10 @@ func FindGPUBDFsFromRegistry() []uint32 {
 		for _, inst := range insts {
 			ik, err := registry.OpenKey(registry.LOCAL_MACHINE, GpuEnumBase+`\`+d+`\`+inst, registry.QUERY_VALUE)
 			if err != nil {
+				continue
+			}
+			if swapped && !isSwappedCmp40Instance(ik) {
+				ik.Close()
 				continue
 			}
 			loc, _, e := ik.GetStringValue("LocationInformation")
@@ -242,6 +247,7 @@ func ProbeUnlockState(runCompute bool) *UnlockState {
 		entry := GPUUnlockState{
 			Domain:      rg.Domain,
 			BDF:         rg.BDF,
+			Link:        rg.Link,
 			Speed:       rg.Link.CurSpeed,
 			MaxSpeed:    rg.Link.MaxSpeed,
 			Width:       rg.Link.CurWidth,

@@ -18,7 +18,100 @@ const (
 	gen3PolicyFile     = "GEN3.CFG"
 	gen3PolicyEnabled  = "CMP40HX_GEN3_V1=1\n"
 	gen3PolicyDisabled = "CMP40HX_GEN3_V1=0\n"
+
+	devidPolicyFile     = "DEVID.CFG"
+	devidPolicyEnabled  = "CMP40HX_DEVID_SWAP_V1=1\n"
+	devidPolicyDisabled = "CMP40HX_DEVID_SWAP_V1=0\n"
 )
+
+func devidPolicySupported(image []byte) bool {
+	var path []byte
+	for _, c := range efiDir + "\\" + devidPolicyFile + "\x00" {
+		path = binary.LittleEndian.AppendUint16(path, uint16(c))
+	}
+	return bytes.Contains(image, path) &&
+		bytes.Contains(image, []byte("CMPUNLOCKER-DEVID: POLICY file="))
+}
+
+func verifyDevidImages(selected []byte, primary, fallback string) error {
+	if !devidPolicySupported(selected) {
+		return errors.New(tr(
+			"the selected EFI has no recognized ESP DEVID.CFG policy reader",
+			"в выбранном EFI не распознан обработчик файла DEVID.CFG",
+			"未识别到所选 EFI 的 DEVID.CFG 读取功能",
+		))
+	}
+	for _, path := range []string{primary, fallback} {
+		image, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf(tr(
+				"cannot read EFI %s: %w",
+				"не удалось прочитать EFI %s: %w",
+				"无法读取 EFI %s: %w",
+			), path, err)
+		}
+		if !bytes.Equal(image, selected) {
+			return fmt.Errorf(tr(
+				"EFI at %s differs from the selected image; re-run install to update the EFI first",
+				"EFI по пути %s отличается от выбранного образа; сначала обновите EFI через установку",
+				"%s 处的 EFI 与所选映像不一致；请先重新安装以更新 EFI",
+			), path)
+		}
+	}
+	return nil
+}
+
+// applyDevidSwapOption enables or disables optional volatile PCI Device ID
+// swap in \EFI\40HX\DEVID.CFG (auto: 36 SM -> 0x1f07 RTX 2070, 34 SM -> 0x1f06
+// RTX 2060 SUPER). Requires GEN3 volatile fuse-shadow unlock to be active.
+func applyDevidSwapOption(enable bool) bool {
+	esp := hxcore.MountESP()
+	if esp == "" {
+		fmt.Println(tr(
+			"  [DEVID] cannot mount the ESP to update DEVID.CFG; no setting changed",
+			"  [DEVID] не удалось смонтировать ESP для записи DEVID.CFG; настройки не изменены",
+			"  [DEVID] 无法挂载 ESP 以更新 DEVID.CFG；未更改任何设置",
+		))
+		return false
+	}
+	defer hxcore.UnmountESP(esp)
+
+	if enable {
+		selected, _, err := resolveEFIPayload()
+		if err == nil {
+			err = verifyDevidImages(selected, esp+":"+efiDir+"\\"+efiFile, esp+":"+efiStdDir+"\\"+efiStdF)
+		}
+		if err != nil {
+			fmt.Println("  [DEVID]", err)
+			return false
+		}
+	}
+
+	policy := devidPolicyDisabled
+	if enable {
+		policy = devidPolicyEnabled
+	}
+	policyPath := esp + ":" + efiDir + "\\" + devidPolicyFile
+	if err := writeVerified(policyPath, []byte(policy)); err != nil {
+		fmt.Printf("  [DEVID] EFI policy write/readback failed: %v\n", err)
+		return false
+	}
+	fmt.Printf("  [DEVID] EFI policy %s\\%s: write/readback verified\n", efiDir, devidPolicyFile)
+	if enable {
+		fmt.Println(tr(
+			"  [DEVID] Volatile PCI Device ID swap enabled (auto: 36 SM -> RTX 2070 0x1f07, 34 SM -> RTX 2060 SUPER 0x1f06). Cold-reboot and reinstall/re-apply RMPcieLinkSpeed if Windows creates a new PnP key.",
+			"  [DEVID] Временный свап PCI Device ID включён (авто: 36 SM -> RTX 2070 0x1f07, 34 SM -> RTX 2060 SUPER 0x1f06). Выполните холодную перезагрузку и при необходимости повторно примените RMPcieLinkSpeed для нового PnP-узла.",
+			"  [DEVID] 已启用临时 PCI Device ID 切换（自动：36 SM -> RTX 2070 0x1f07，34 SM -> RTX 2060 SUPER 0x1f06）。冷重启后如 Windows 生成新 PnP 键，请重新应用 RMPcieLinkSpeed。",
+		))
+	} else {
+		fmt.Println(tr(
+			"  [DEVID] Volatile PCI Device ID swap disabled in DEVID.CFG (stock 0x1f0b retained).",
+			"  [DEVID] Временный свап PCI Device ID отключён в DEVID.CFG (сохраняется стоковый 0x1f0b).",
+			"  [DEVID] 已在 DEVID.CFG 中关闭临时 PCI Device ID 切换（保持原生 0x1f0b）。",
+		))
+	}
+	return true
+}
 
 func gen3PolicySupported(image []byte) bool {
 	var path []byte
@@ -255,9 +348,9 @@ func gen3Main(statusOnly bool) bool {
 			return false
 		}
 		for _, g := range gpus {
-			fmt.Printf("[Gen3] %04x:%02x:%02x.0 (gpu_id=0x%x via %s): cur=Gen%d x%d max=Gen%d x%d BAR1=%d MiB\n",
+			fmt.Printf("[Gen3] %04x:%02x:%02x.0 (gpu_id=0x%x via %s): cur=Gen%d x%d max=Gen%d x%d BAR1=%d MiB (%s)\n",
 				g.Domain, g.Bus, g.Slot, g.GpuID, g.Transport,
-				g.Link.CurSpeed, g.Link.CurWidth, g.Link.MaxSpeed, g.Link.MaxWidth, g.RebarSizeMB)
+				g.Link.CurSpeed, g.Link.CurWidth, g.Link.MaxSpeed, g.Link.MaxWidth, g.RebarSizeMB, g.Link.GenInfoString())
 		}
 		return true
 	}

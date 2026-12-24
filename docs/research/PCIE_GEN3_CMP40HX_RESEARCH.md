@@ -104,6 +104,77 @@ In both modes the link stayed at Gen3 (`Current: 3`, `Device Current: 3`)
 after returning from P0 to P8 idle. No runtime `cmp40_preboot` policy rewrite
 was required after driver load.
 
+## Extended volatile fuse-shadow unlocks (December 24, 2026)
+
+Adding a fourth PLM gate, `NV_FUSE_FLOORSWEEP_PRIV_LEVEL_MASK` (`0x0210dc`,
+closed at `0xffffff8f`), to the same Booter L3 payload (`4-gate` SHA-256
+`a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878`) opens the
+floorsweep shadow registers while `EN_SW_OVERRIDE = 1` is active. All tests
+below ran on the same ASUS CMP 40HX (`10de:1f0b`, VBIOS `90.06.67.00.06`) with
+Linux `7.3.9` and proprietary NVIDIA `620.70.06`, with `FUSE_WDATA = 0` and no
+OTP writes.
+
+### Non-defective +2 SM unlock (34 SM to 36 SM / 2304 CUDA cores)
+
+Across the 16 sampled CMP 40HX dumps in
+[bkfuc1234/tu106-and-tu116-fuse-map](https://github.com/bkfuc1234/tu106-and-tu116-fuse-map)
+(accessed 2026-12-24), 14 dies disable `GPC0.TPC0` (`0x021760 = 0x1`) with
+`OPT_TPC_GPC0..2_DEFECTIVE = 0` and `OPT_TPC_GPC0..2_DISABLE_CP = 0` (SKU
+binning rather than hardware defects). Two dies (#03 `GPC2.TPC4`, #05
+`GPC0.TPC1`) set the matching `DEFECTIVE` and `DISABLE_CP` bits.
+
+With `0x0210dc` open and `EN_SW_OVERRIDE = 1`, masking each GPC disable shadow
+to `safe = opt_dis & (defective | disable_cp)` preserves defective TPCs and
+clears only binned TPCs (`0x021760`, `0x021764`, `0x021768`, plus `CTRL_OPT`
+at `0x021838..0x021840`). On the test card:
+
+- `OPT_TPC_GPC0_DISABLE` (`0x021760`), `STATUS_OPT_TPC_GPC0` (`0x021c38`), and
+  `PTOP_FS_STATUS` (`0x022470`) all transitioned from `0x1` to `0x0` and stayed
+  `0x0` after closing `0x0210dc` (`0xffffffef`).
+- Proprietary NVIDIA `620.70.06` initialized cleanly in both CPU-RM and GSP-ON
+  modes with PCIe Gen3 x16 active and reported 36 SMs (2304 CUDA cores).
+- A CUDA FP32 FMA verification kernel (`3600` blocks x `256` threads, `2000`
+  iterations per thread) recording `%smid` executed 99 to 101 blocks on every
+  SM from `SM 0` through `SM 35` (`active_sms=36/36`, `mismatches=0`, zero Xid
+  and zero AER errors).
+
+### Optional automatic PCI Device ID swap (`0x1f07` / `0x1f06`)
+
+`OPT_PCIE_DEVIDA` (`0x0214d8`), `OPT_PCIE_DEVIDB` (`0x02156c`), and
+`OPT_DEVID_SW_OVERRIDE_DIS` (`0x021584`) sit under `NV_FUSE_OPT_PRIV_LEVEL_MASK`
+(`0x0210fc = 0xffffffff`) and are writable at L0 once `EN_SW_OVERRIDE = 1`:
+
+- Writing `0x0214d8` immediately updates hardware `NV_XVE_ID` (`0x088000`) and
+  PCI configuration space offset `0x00`.
+- Leaving `OPT_DEVID_SW_OVERRIDE_DIS` (`0x021584`) at `1` while changing
+  `DEVIDA/B` causes NVIDIA `620.70.06` to fail initialization with
+  `RmInitAdapter failed! (0x31:0x40:3071)`. Clearing `0x021584 = 0` before
+  writing `DEVIDA/B` resolves the failure.
+- Both `0x1f06`/`0x1f46` (RTX 2060 SUPER, for 34 SM dies) and `0x1f07`/`0x1f47`
+  (RTX 2070, for unlocked 36 SM dies) initialized cleanly with stock VBIOS
+  `90.06.67.00.06` in CPU-RM and GSP-ON modes, passing PCIe Gen3 x16, CUDA
+  36-SM verification, Vulkan (`deviceID = 0x1f06` / `0x1f07`), and `ffmpeg`
+  NVENC (`h264_nvenc`, `hevc_nvenc`) with zero Xid or AER errors.
+- PCI class code `NV_XVE_REV_ID` (`0x088008`) remains `0x030200a1` (3D
+  controller, `CC_0302`), which allows Windows tooling to distinguish a
+  DEVID-swapped CMP 40HX from a retail VGA GeForce card (`CC_0300`).
+
+### Negative probes: Display Engine and L0 feature fuses
+
+- **Display Engine (`0x02137c`, `0x02124c`, `0x0215d8`, `0x021804`):** With
+  `0x0210dc` open and `EN_SW_OVERRIDE = 1`, zeroing all four registers clears
+  `STATUS_OPT_DISPLAY` (`0x021c04`: `1` to `0`) and `STATUS_OPT_DISP_HEAD`
+  (`0x021c08`: `0xf` to `0x0`). Loading NVIDIA `620.70.06` with the stock
+  displayless CMP 40HX VBIOS (`90.06.67.00.06`) then fails with
+  `RmInitAdapter failed! (0x22:0x40:1129)`. Display Engine enable is therefore
+  excluded from production unlock paths.
+- **L0 feature fuses (`OPT_VGX_EN` `0x021510`, `OPT_OPENGL_EN` `0x021200`,
+  `OPT_ECC_EN` `0x021228`):** All three accept writes of `1` at L0 under
+  `EN_SW_OVERRIDE = 1` without breaking `nvidia` initialization, but had no
+  visible effect under consumer driver `620.70.06` with `0x1f07` (`nvidia-smi`
+  continued to report `Virtualization Mode: None` and `ECC features not
+  supported`).
+
 ### Negative probes ruled out before the Row-0 sense bypass
 
 Earlier reversible L3 tests on the same TU106 card confirmed that these

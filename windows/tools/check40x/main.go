@@ -173,6 +173,24 @@ func formatComputeLine(measured, unlocked, dp4aOK bool, dp4aTOPS float64, wmmaOK
 	return fmt.Sprintf("%s (%s)", tag, strings.Join(parts, ", "))
 }
 
+// A saved error belongs to the last task run. Match its PCI address and
+// ignore it once the affected GPU reaches Gen3.
+func gen3Refused(gpus []hxcore.GPUUnlockState, status string) bool {
+	for _, gpu := range gpus {
+		if gpu.Speed == 0 || hxcore.Gen3Reached(gpu.Speed) {
+			continue
+		}
+		if gpu.Link.SpeedChangesDisabled {
+			return true
+		}
+		bdf := fmt.Sprintf("%04x:%s", gpu.Domain, hxcore.FormatBDF(gpu.BDF))
+		if hxcore.LastGen3Unsupported(status, bdf) {
+			return true
+		}
+	}
+	return false
+}
+
 func check() {
 	var sb strings.Builder
 	w := func(format string, a ...any) { sb.WriteString(fmt.Sprintf(format, a...)) }
@@ -186,6 +204,8 @@ func check() {
 	sbOn := hxcore.SecureBootOn()
 	tsOn := hxcore.TestSigningOn()
 	st := hxcore.ProbeUnlockState(true)
+	gen3Status := hxcore.ReadGen3Status()
+	refused := gen3Refused(st.GPUs, gen3Status)
 
 	bar := strings.Repeat("=", 46)
 	w("\n%s\n", bar)
@@ -195,6 +215,8 @@ func check() {
 		state = tr("full compute + PCIe Gen3 reached", "полная вычислит. мощность + PCIe Gen3 достигнут", "算力满血 + PCIe Gen3 达成")
 	case st.ComputeMeasured && st.Unlocked && hxcore.Gen2Reached(st.Speed):
 		state = tr("full compute + PCIe Gen2 reached", "полная вычислит. мощность + PCIe Gen2 достигнут", "算力满血 + PCIe Gen2 达成")
+	case st.ComputeMeasured && st.Unlocked && refused:
+		state = tr("full compute, check RM speed policy and last Gen3 result", "полная мощность, проверьте политику RM и последний результат Gen3", "算力满血，请检查 RM 速率策略和上次 Gen3 结果")
 	case st.ComputeMeasured && st.Unlocked && hxcore.Gen3Reached(st.MaxSpeed):
 		state = tr("full compute + Gen3 capable (currently Gen1; run -gen3)", "полная мощность + Gen3 доступен (сейчас Gen1; запустите -gen3)", "算力满血 + 支持 Gen3 (当前 Gen1；请运行 -gen3)")
 	case st.ComputeMeasured && st.Unlocked:
@@ -221,6 +243,9 @@ func check() {
 		}
 	}
 	w("  PCIe     : %s\n", spd)
+	for _, g := range st.GPUs {
+		w("  RM %04x:%s %s\n", g.Domain, hxcore.FormatBDF(g.BDF), g.Link.GenInfoString())
+	}
 
 	rebar := tr("unreadable", "нечитаемо", "不可读")
 	if st.RebarOK {
@@ -297,6 +322,10 @@ func check() {
 		if st.Width >= 1 {
 			verdict += fmt.Sprintf(" x%d", st.Width)
 		}
+	case st.Unlocked && refused:
+		verdict = tr(">>> Full compute unlocked. Check RM speed policy and the Gen3 task log below.",
+			">>> Вычисления разблокированы. Проверьте политику RM и журнал задачи Gen3 ниже.",
+			">>> 算力已解锁。请检查 RM 速率策略和下方的 Gen3 任务日志。")
 	case st.Unlocked:
 		verdict = tr(">>> Full compute unlocked; PCIe link is not at Gen3 yet — run 40HXInstaller.exe -gen3", ">>> Вычисления разблокированы; PCIe ещё не на Gen3 — запустите 40HXInstaller.exe -gen3", ">>> 算力已解锁；PCIe 尚未达到 Gen3 — 请运行 40HXInstaller.exe -gen3")
 	case st.ComputeMeasured:
@@ -328,6 +357,10 @@ func check() {
 	if st.Unlocked && !hxcore.Gen3Reached(st.Speed) {
 		if regVal, ok := hxcore.PcieLinkSpeedRegistrySetting(); !ok || regVal&0x5 != 0x5 {
 			tips = append(tips, tr("· RMPcieLinkSpeed=0x5 is missing: run 40HXInstaller.exe -gen3-enable and cold-reboot", "· Отсутствует RMPcieLinkSpeed=0x5: запустите 40HXInstaller.exe -gen3-enable и выполните холодную перезагрузку", "· 缺少 RMPcieLinkSpeed=0x5: 请运行 40HXInstaller.exe -gen3-enable 并冷重启"))
+		} else if refused {
+			tips = append(tips, tr("· Collect 40HXInstaller.exe -gen3-status and compare with the stock driver in the same slot",
+				"· Сохраните вывод 40HXInstaller.exe -gen3-status и сравните со штатным драйвером в том же слоте",
+				"· 保存 40HXInstaller.exe -gen3-status 的输出并在同一插槽上与原版驱动进行比较"))
 		} else {
 			tips = append(tips, tr("· Run 40HXInstaller.exe -gen3 as administrator to switch the PCIe link to Gen3", "· Запустите 40HXInstaller.exe -gen3 от имени администратора для переключения PCIe на Gen3", "· 请以管理员运行 40HXInstaller.exe -gen3 以将 PCIe 切换至 Gen3"))
 		}
@@ -357,8 +390,8 @@ func check() {
 	if st.CudaErr != "" {
 		w("  CUDA note     : %s\n", st.CudaErr)
 	}
-	if gs := hxcore.ReadGen3Status(); gs != "" {
-		w("\n========== Gen3 task log ==========\n%s\n", gs)
+	if gen3Status != "" {
+		w("\n========== Gen3 task log ==========\n%s\n", gen3Status)
 	}
 
 	out := sb.String()

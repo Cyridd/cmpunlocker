@@ -24,7 +24,7 @@ use crate::{
     transaction::reg,
 };
 
-pub const GATE_COUNT: usize = 3;
+pub const GATE_COUNT: usize = 4;
 pub const FUSE_SHADOW_START: u32 = 0x0002_1100;
 pub const FUSE_SHADOW_COUNT: usize = (0x0002_2000 - FUSE_SHADOW_START as usize) / 4;
 
@@ -35,11 +35,33 @@ pub const FUSE_DEBUGCTRL: u32 = 0x0002_1060;
 pub const FUSE_OPT_DISABLE_GEN3_SPEED: u32 = 0x0002_1250;
 pub const FUSE_OPT_SM_TTU_EN: u32 = 0x0002_1168;
 pub const FUSE_OPT_PRIV_SEC_EN: u32 = 0x0002_1434;
+pub const FUSE_OPT_PCIE_DEVIDA: u32 = 0x0002_14d8;
+pub const FUSE_OPT_PCIE_DEVIDB: u32 = 0x0002_156c;
 pub const FUSE_OPT_PCIE_BOOT_GEN23_DIS: u32 = 0x0002_157c;
 pub const FUSE_OPT_PCIE_BOOT_GEN3_DIS: u32 = 0x0002_1580;
+pub const FUSE_OPT_DEVID_SW_OVR_DIS: u32 = 0x0002_1584;
 pub const FUSE_OPT_GSP_DEBUG_DIS: u32 = 0x0002_174c;
+pub const FUSE_OPT_TPC_GPC0_DISABLE: u32 = 0x0002_1760;
+pub const FUSE_OPT_TPC_GPC1_DISABLE: u32 = 0x0002_1764;
+pub const FUSE_OPT_TPC_GPC2_DISABLE: u32 = 0x0002_1768;
+pub const FUSE_OPT_TPC_GPC0_DEFECTIVE: u32 = 0x0002_15c8;
+pub const FUSE_OPT_TPC_GPC1_DEFECTIVE: u32 = 0x0002_1508;
+pub const FUSE_OPT_TPC_GPC2_DEFECTIVE: u32 = 0x0002_150c;
+pub const FUSE_OPT_TPC_GPC0_DISABLE_CP: u32 = 0x0002_1230;
+pub const FUSE_OPT_TPC_GPC1_DISABLE_CP: u32 = 0x0002_1504;
+pub const FUSE_OPT_TPC_GPC2_DISABLE_CP: u32 = 0x0002_15f4;
+pub const FUSE_CTRL_OPT_TPC_GPC0: u32 = 0x0002_1838;
+pub const FUSE_STATUS_OPT_TPC_GPC0: u32 = 0x0002_1c38;
 pub const FUSE_OPT_SM_SPEED_SELECT_START: u32 = 0x0002_17d4;
 pub const FUSE_OPT_SM_SPEED_SELECT_COUNT: usize = 7;
+
+pub const TU106_GPC_COUNT: usize = 3;
+pub const TU106_TPC_PER_GPC: u32 = 6;
+pub const TU106_TPC_MASK: u32 = (1 << TU106_TPC_PER_GPC) - 1;
+pub const TU106_DEVIDA_RTX2060S: u32 = 0x1f06;
+pub const TU106_DEVIDA_RTX2070: u32 = 0x1f07;
+
+pub const XVE_ID: u32 = 0x0008_8000;
 
 pub const FUSE_DEBUGCTRL_SENSE_ZERO: u32 = 0x20;
 pub const FUSE_CTRL_CMD_SENSE_CTRL: u32 = 3;
@@ -77,6 +99,11 @@ pub const GATES: [Gate; GATE_COUNT] = [
         name: "DEBUGCTRL_PLM",
     },
     Gate {
+        addr: 0x0002_10dc,
+        canonical_closed: 0xffff_ff8f,
+        name: "FLOORSWEEP_PLM",
+    },
+    Gate {
         addr: 0x0008_8ab4,
         canonical_closed: 0xffff_ff8f,
         name: "XVE_B_PLM",
@@ -88,10 +115,10 @@ pub const GATES: [Gate; GATE_COUNT] = [
     },
 ];
 
-/// Exact SHA-256 of the minimal 3-gate payload (`v67-tu106-l3-audit-610.43.03.bin`).
+/// Exact SHA-256 of the minimal 4-gate payload (`v67-tu106-l3-audit-610.43.03.bin`).
 pub const GEN3_PAYLOAD_SHA256: [u8; 32] = [
-    0xe4, 0x99, 0x97, 0xf3, 0xf9, 0xdf, 0x80, 0xee, 0x48, 0x53, 0xa3, 0x2a, 0xea, 0xff, 0x53, 0x49,
-    0x71, 0x7f, 0xa4, 0x64, 0x4f, 0x56, 0x4c, 0x21, 0xb3, 0x90, 0x1f, 0xfe, 0x75, 0x05, 0x82, 0x5e,
+    0xa5, 0xd1, 0xba, 0xaf, 0xc8, 0x02, 0x87, 0xaa, 0x6e, 0xc1, 0x3e, 0xa3, 0xfe, 0x8c, 0xf8, 0xa7,
+    0x6b, 0x1b, 0x5b, 0x7d, 0x0f, 0xc5, 0x04, 0x90, 0x9c, 0xf7, 0x79, 0x14, 0x26, 0xc7, 0x08, 0x78,
 ];
 
 const AUDIT_PREV_OFFSET: usize = 0xbc0c;
@@ -122,6 +149,24 @@ pub fn requested(options: &[u8], file_policy: Option<bool>) -> bool {
         return true;
     }
     file_policy.unwrap_or(true)
+}
+
+pub fn devid_file_policy(bytes: &[u8]) -> Option<bool> {
+    match bytes {
+        b"CMP40HX_DEVID_SWAP_V1=1\n" => Some(true),
+        b"CMP40HX_DEVID_SWAP_V1=0\n" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn devid_swap_requested(options: &[u8], file_policy: Option<bool>) -> bool {
+    if has_load_option(options, "nodevid-swap") || has_load_option(options, "--no-devid-swap") {
+        return false;
+    }
+    if has_load_option(options, "devid-swap") || has_load_option(options, "--devid-swap") {
+        return true;
+    }
+    file_policy.unwrap_or(false)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -359,6 +404,10 @@ pub struct Report {
     pub boot_gen3_dis: u32,
     pub sm_ttu_en: u32,
     pub sm_speed_select_or: u32,
+    pub tpc_unlocked: u32,
+    pub active_sms: u32,
+    pub devid_swapped: bool,
+    pub active_devid: u32,
     pub priv_sec_en: u32,
     pub gsp_dbg_dis: u32,
     pub sec2_scp: u32,
@@ -478,12 +527,15 @@ fn check_native_full(io: &mut impl Gen2ReadIo) -> Result<(), Error> {
     Ok(())
 }
 
-/// Execute the volatile software PCIe Gen3 unlock after native FULL compute
-/// completion with the 3-gate payload. Always closes all three PLM gates.
+/// Execute the volatile software PCIe Gen3, RT/TTU, SM speed-select,
+/// non-defective TPC (+2 SM), and optional auto PCI Device ID swap after
+/// native FULL compute completion with the 4-gate payload. Always closes all
+/// four PLM gates.
 pub fn run(
     io: &mut impl Gen2Io,
     snapshot: &GateSnapshot,
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
+    devid_swap: bool,
 ) -> Report {
     let mut report = Report {
         result: Ok(()),
@@ -494,6 +546,10 @@ pub fn run(
         boot_gen3_dis: 0,
         sm_ttu_en: 0,
         sm_speed_select_or: 0,
+        tpc_unlocked: 0,
+        active_sms: 0,
+        devid_swapped: false,
+        active_devid: 0,
         priv_sec_en: 0,
         gsp_dbg_dis: 0,
         sec2_scp: 0,
@@ -514,7 +570,7 @@ pub fn run(
         }; GATE_COUNT],
     };
 
-    let work_result = execute_body(io, shadows, &mut report);
+    let work_result = execute_body(io, shadows, devid_swap, &mut report);
 
     let (gates, gates_ok) = restore_gates(&mut Gen2Mmio(io), snapshot);
     report.gates = gates;
@@ -548,17 +604,40 @@ pub fn run(
 fn execute_body(
     io: &mut impl Gen2Io,
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
+    devid_swap: bool,
     report: &mut Report,
 ) -> Result<(), Error> {
+    const TPC_REGS: [(u32, u32, u32, u32, u32); TU106_GPC_COUNT] = [
+        (
+            FUSE_OPT_TPC_GPC0_DISABLE,
+            FUSE_OPT_TPC_GPC0_DEFECTIVE,
+            FUSE_OPT_TPC_GPC0_DISABLE_CP,
+            FUSE_CTRL_OPT_TPC_GPC0,
+            FUSE_STATUS_OPT_TPC_GPC0,
+        ),
+        (
+            FUSE_OPT_TPC_GPC1_DISABLE,
+            FUSE_OPT_TPC_GPC1_DEFECTIVE,
+            FUSE_OPT_TPC_GPC1_DISABLE_CP,
+            FUSE_CTRL_OPT_TPC_GPC0 + 4,
+            FUSE_STATUS_OPT_TPC_GPC0 + 4,
+        ),
+        (
+            FUSE_OPT_TPC_GPC2_DISABLE,
+            FUSE_OPT_TPC_GPC2_DEFECTIVE,
+            FUSE_OPT_TPC_GPC2_DISABLE_CP,
+            FUSE_CTRL_OPT_TPC_GPC0 + 8,
+            FUSE_STATUS_OPT_TPC_GPC0 + 8,
+        ),
+    ];
+
     let ctrl = io.mmio_read(FUSE_CTRL);
     let orig_dbg = io.mmio_read(FUSE_DEBUGCTRL);
     let wdata = io.mmio_read(FUSE_WDATA);
     report.wdata = wdata;
 
     if !bar_ready(io.mmio_read(0))
-        || !gate_open(io.mmio_read(GATES[0].addr))
-        || !gate_open(io.mmio_read(GATES[1].addr))
-        || !gate_open(io.mmio_read(GATES[2].addr))
+        || !GATES.iter().all(|g| gate_open(io.mmio_read(g.addr)))
         || poison(ctrl)
         || (ctrl & FUSE_CTRL_STATE_MASK) != FUSE_CTRL_STATE_IDLE
         || (ctrl & FUSE_CTRL_CMD_MASK) != 0
@@ -587,6 +666,13 @@ fn execute_body(
             || off == FUSE_OPT_PCIE_BOOT_GEN23_DIS
             || off == FUSE_OPT_PCIE_BOOT_GEN3_DIS
             || off == FUSE_OPT_SM_TTU_EN
+            || off == FUSE_OPT_TPC_GPC0_DISABLE
+            || off == FUSE_OPT_TPC_GPC1_DISABLE
+            || off == FUSE_OPT_TPC_GPC2_DISABLE
+            || (devid_swap
+                && (off == FUSE_OPT_DEVID_SW_OVR_DIS
+                    || off == FUSE_OPT_PCIE_DEVIDA
+                    || off == FUSE_OPT_PCIE_DEVIDB))
             || (off >= FUSE_OPT_SM_SPEED_SELECT_START
                 && off
                     < FUSE_OPT_SM_SPEED_SELECT_START + (FUSE_OPT_SM_SPEED_SELECT_COUNT as u32) * 4)
@@ -610,7 +696,55 @@ fn execute_body(
     for index in 0..FUSE_OPT_SM_SPEED_SELECT_COUNT as u32 {
         io.mmio_write(FUSE_OPT_SM_SPEED_SELECT_START + index * 4, 0);
     }
+
+    // Unlock only non-defective, non-CP-disabled TPCs across GPC0..2.
+    let mut tpc_unlocked = 0u32;
+    for &(opt_dis, defective, dis_cp, ctrl_off, _) in &TPC_REGS {
+        let dis = io.mmio_read(opt_dis);
+        let def = io.mmio_read(defective);
+        let cp = io.mmio_read(dis_cp);
+        if bad(dis) || bad(def) || bad(cp) {
+            continue;
+        }
+        let safe = dis & (def | cp);
+        if safe != dis {
+            io.mmio_write(opt_dis, safe);
+            io.mmio_write(ctrl_off, 0);
+            tpc_unlocked += ((dis & !safe) & TU106_TPC_MASK).count_ones();
+        }
+    }
     io.delay_us(100);
+
+    let mut active_tpcs = 0u32;
+    for &(_, _, _, _, status_off) in &TPC_REGS {
+        let st = io.mmio_read(status_off);
+        if !bad(st) {
+            active_tpcs += TU106_TPC_PER_GPC - (st & TU106_TPC_MASK).count_ones();
+        }
+    }
+    let active_sms = active_tpcs * 2;
+    report.tpc_unlocked = tpc_unlocked;
+    report.active_sms = active_sms;
+
+    let mut target_devida = 0u32;
+    let mut target_devidb = 0u32;
+    if devid_swap {
+        target_devida = if active_sms >= 36 {
+            TU106_DEVIDA_RTX2070
+        } else {
+            TU106_DEVIDA_RTX2060S
+        };
+        target_devidb = target_devida + 0x40;
+        io.mmio_write(FUSE_OPT_DEVID_SW_OVR_DIS, 0);
+        io.mmio_write(FUSE_OPT_PCIE_DEVIDA, target_devida);
+        io.mmio_write(FUSE_OPT_PCIE_DEVIDB, target_devidb);
+        io.delay_us(50);
+    }
+    let xve_id = io.mmio_read(XVE_ID);
+    if !bad(xve_id) {
+        report.active_devid = xve_id >> 16;
+    }
+    report.devid_swapped = devid_swap;
 
     report.shadows_restored = restored;
     report.en_sw = io.mmio_read(FUSE_EN_SW_OVERRIDE);
@@ -644,6 +778,11 @@ fn execute_body(
         || bad(report.gsp_scp)
         || (report.sec2_scp & SCP_CTL_STAT_DEBUG_MODE) != 0
         || (report.gsp_scp & SCP_CTL_STAT_DEBUG_MODE) != 0
+        || (devid_swap
+            && (io.mmio_read(FUSE_OPT_DEVID_SW_OVR_DIS) != 0
+                || io.mmio_read(FUSE_OPT_PCIE_DEVIDA) != target_devida
+                || io.mmio_read(FUSE_OPT_PCIE_DEVIDB) != target_devidb
+                || xve_id != ((target_devida << 16) | 0x10de)))
     {
         return Err(Error::ShadowVerify);
     }

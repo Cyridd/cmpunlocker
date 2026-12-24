@@ -96,6 +96,12 @@ func UninstallEspEfi() bool {
 	} else if !os.IsNotExist(err) {
 		fmt.Printf("  [Gen3] could not remove ESP policy %s: %v\n", gen3Policy, err)
 	}
+	devidPolicy := esp + ":\\EFI\\40HX\\DEVID.CFG"
+	if err := os.Remove(devidPolicy); err == nil {
+		removed = true
+	} else if !os.IsNotExist(err) {
+		fmt.Printf("  [DEVID] could not remove ESP policy %s: %v\n", devidPolicy, err)
+	}
 	count, logErr := removeManagedLogs(esp + `:\`)
 	if count > 0 {
 		removed = true

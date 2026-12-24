@@ -34,7 +34,36 @@ func RunOutTimeout(timeout time.Duration, name string, args ...string) (string, 
 	return string(out), err
 }
 
-// FindGPU: registry 扫 PCI 枚举找 40HX (VEN_10DE&DEV_1F0B)
+// isCmp40EnumDevice reports whether an Enum\PCI device key name is a stock
+// CMP 40HX (10de:1f0b) or a candidate DEVID-swapped CMP 40HX (10de:1f06/1f07).
+func isCmp40EnumDevice(devKey string) (stock bool, swapped bool) {
+	upper := strings.ToUpper(devKey)
+	if strings.Contains(upper, GpuVenDev) {
+		return true, false
+	}
+	if strings.Contains(upper, GpuVenDev2060S) || strings.Contains(upper, GpuVenDev2070) {
+		return false, true
+	}
+	return false, false
+}
+
+// isSwappedCmp40Instance checks HardwareID for CC_0302 (3D controller) so a
+// DEVID-swapped displayless CMP 40HX is never confused with a retail VGA RTX
+// 2060 SUPER / RTX 2070 (CC_0300) on multi-GPU systems.
+func isSwappedCmp40Instance(ik registry.Key) bool {
+	hwIDs, _, err := ik.GetStringsValue("HardwareID")
+	if err != nil {
+		return false
+	}
+	for _, id := range hwIDs {
+		if strings.Contains(strings.ToUpper(id), GpuClass3DTag) {
+			return true
+		}
+	}
+	return false
+}
+
+// FindGPU: registry 扫 PCI 枚举找 40HX (VEN_10DE&DEV_1F0B 或 CC_0302 伪装 1F06/1F07)
 func FindGPU() bool {
 	base, err := registry.OpenKey(registry.LOCAL_MACHINE,
 		`SYSTEM\CurrentControlSet\Enum\PCI`, registry.ENUMERATE_SUB_KEYS)
@@ -47,8 +76,29 @@ func FindGPU() bool {
 		return false
 	}
 	for _, n := range names {
-		if strings.Contains(n, GpuVenDev) {
+		stock, swapped := isCmp40EnumDevice(n)
+		if stock {
 			return true
+		}
+		if !swapped {
+			continue
+		}
+		dk, err := registry.OpenKey(registry.LOCAL_MACHINE, GpuEnumBase+`\`+n, registry.ENUMERATE_SUB_KEYS)
+		if err != nil {
+			continue
+		}
+		insts, _ := dk.ReadSubKeyNames(-1)
+		dk.Close()
+		for _, inst := range insts {
+			ik, err := registry.OpenKey(registry.LOCAL_MACHINE, GpuEnumBase+`\`+n+`\`+inst, registry.QUERY_VALUE)
+			if err != nil {
+				continue
+			}
+			ok := isSwappedCmp40Instance(ik)
+			ik.Close()
+			if ok {
+				return true
+			}
 		}
 	}
 	return false

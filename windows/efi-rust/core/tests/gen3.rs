@@ -68,6 +68,24 @@ impl FakeHardware {
         for index in 0..gen3::FUSE_OPT_SM_SPEED_SELECT_COUNT as u32 {
             mmio.insert(gen3::FUSE_OPT_SM_SPEED_SELECT_START + index * 4, 6);
         }
+        // - Non-defective GPC0.TPC0 disabled (34 SM stock -> 36 SM unlocked)
+        mmio.insert(gen3::FUSE_OPT_TPC_GPC0_DISABLE, 1);
+        mmio.insert(gen3::FUSE_OPT_TPC_GPC1_DISABLE, 0);
+        mmio.insert(gen3::FUSE_OPT_TPC_GPC2_DISABLE, 0);
+        mmio.insert(gen3::FUSE_OPT_TPC_GPC0_DEFECTIVE, 0);
+        mmio.insert(gen3::FUSE_OPT_TPC_GPC1_DEFECTIVE, 0);
+        mmio.insert(gen3::FUSE_OPT_TPC_GPC2_DEFECTIVE, 0);
+        mmio.insert(gen3::FUSE_OPT_TPC_GPC0_DISABLE_CP, 0);
+        mmio.insert(gen3::FUSE_OPT_TPC_GPC1_DISABLE_CP, 0);
+        mmio.insert(gen3::FUSE_OPT_TPC_GPC2_DISABLE_CP, 0);
+        mmio.insert(gen3::FUSE_STATUS_OPT_TPC_GPC0, 1);
+        mmio.insert(gen3::FUSE_STATUS_OPT_TPC_GPC0 + 4, 0);
+        mmio.insert(gen3::FUSE_STATUS_OPT_TPC_GPC0 + 8, 0);
+        // - Stock CMP 40HX DEVIDA/B and SW override disable
+        mmio.insert(gen3::FUSE_OPT_DEVID_SW_OVR_DIS, 1);
+        mmio.insert(gen3::FUSE_OPT_PCIE_DEVIDA, 0x1f0b);
+        mmio.insert(gen3::FUSE_OPT_PCIE_DEVIDB, 0x1f4b);
+        mmio.insert(gen3::XVE_ID, CMP40_ID);
 
         mmio.insert(gen3::SEC2_SCP_CTL_STAT, 0x0000_0002);
         mmio.insert(gen3::GSP_SCP_CTL_STAT, 0x0000_0002);
@@ -257,6 +275,15 @@ impl Io for FakeHardware {
             return;
         }
         self.mmio.insert(offset, value);
+        if offset == gen3::FUSE_OPT_TPC_GPC0_DISABLE {
+            self.mmio.insert(gen3::FUSE_STATUS_OPT_TPC_GPC0, value);
+        } else if offset == gen3::FUSE_OPT_TPC_GPC1_DISABLE {
+            self.mmio.insert(gen3::FUSE_STATUS_OPT_TPC_GPC0 + 4, value);
+        } else if offset == gen3::FUSE_OPT_TPC_GPC2_DISABLE {
+            self.mmio.insert(gen3::FUSE_STATUS_OPT_TPC_GPC0 + 8, value);
+        } else if offset == gen3::FUSE_OPT_PCIE_DEVIDA {
+            self.mmio.insert(gen3::XVE_ID, (value << 16) | 0x10de);
+        }
         self.update_scp();
         self.update_link_caps();
     }
@@ -287,15 +314,36 @@ fn policy_parsing_and_optout_precedence() {
         Some(true)
     ));
     assert!(!gen3::requested(&utf16("nogen3"), None));
+
+    assert_eq!(
+        gen3::devid_file_policy(b"CMP40HX_DEVID_SWAP_V1=1\n"),
+        Some(true)
+    );
+    assert_eq!(
+        gen3::devid_file_policy(b"CMP40HX_DEVID_SWAP_V1=0\n"),
+        Some(false)
+    );
+    assert_eq!(gen3::devid_file_policy(b""), None);
+    assert!(!gen3::devid_swap_requested(&[], None));
+    assert!(gen3::devid_swap_requested(&[], Some(true)));
+    assert!(!gen3::devid_swap_requested(&[], Some(false)));
+    assert!(gen3::devid_swap_requested(
+        &utf16("--devid-swap"),
+        Some(false)
+    ));
+    assert!(!gen3::devid_swap_requested(
+        &utf16("--devid-swap --no-devid-swap"),
+        Some(true)
+    ));
 }
 
 #[test]
-fn three_gate_payload_matches_pinned_sha256_and_rejects_tampering() {
+fn four_gate_payload_matches_pinned_sha256_and_rejects_tampering() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let payload_path = manifest_dir.join("../../tools/unlock40x/v67_payload.bin");
     let raw = std::fs::read(&payload_path).expect("v67_payload.bin must exist");
     let mut buf: [u8; PAYLOAD_BYTES] = raw.try_into().expect("exact 0xfa00 payload size");
-    gen3::apply_gate_payload(&mut buf).expect("3-gate payload digest must match pinned hash");
+    gen3::apply_gate_payload(&mut buf).expect("4-gate payload digest must match pinned hash");
 
     let mut tampered = buf;
     tampered[0xbc0c] ^= 1;
@@ -309,12 +357,12 @@ fn three_gate_payload_matches_pinned_sha256_and_rejects_tampering() {
 fn gen3_unlock_happy_path_restores_shadows_and_closes_gates() {
     let mut hw = FakeHardware::new();
     let snapshot = GateSnapshot {
-        before: [0xffff_ff8f; 3],
-        restore: [0xffff_ff8f; 3],
+        before: [0xffff_ff8f; gen3::GATE_COUNT],
+        restore: [0xffff_ff8f; gen3::GATE_COUNT],
     };
     let mut shadows = [0u32; FUSE_SHADOW_COUNT];
 
-    let report = gen3::run(&mut hw, &snapshot, &mut shadows);
+    let report = gen3::run(&mut hw, &snapshot, &mut shadows, false);
     assert_eq!(report.result, Ok(()));
     assert!(!hw.wrote_wdata, "FUSE_WDATA must never be written");
     assert!(!hw.wrote_cmd_write, "CMD_WRITE must never be issued");
@@ -330,6 +378,11 @@ fn gen3_unlock_happy_path_restores_shadows_and_closes_gates() {
     assert_eq!(report.boot_gen3_dis, 0);
     assert_eq!(report.sm_ttu_en, 1);
     assert_eq!(report.sm_speed_select_or, 0);
+    assert_eq!(report.tpc_unlocked, 1);
+    assert_eq!(report.active_sms, 36);
+    assert!(!report.devid_swapped);
+    assert_eq!(report.active_devid, 0x1f0b);
+    assert_eq!(*hw.mmio.get(&gen3::FUSE_OPT_TPC_GPC0_DISABLE).unwrap(), 0);
     assert_eq!(*hw.mmio.get(&gen3::FUSE_OPT_SM_TTU_EN).unwrap(), 1);
     for index in 0..gen3::FUSE_OPT_SM_SPEED_SELECT_COUNT as u32 {
         assert_eq!(
@@ -357,16 +410,62 @@ fn gen3_unlock_happy_path_restores_shadows_and_closes_gates() {
 }
 
 #[test]
+fn gen3_devid_swap_auto_selects_2070_for_36sm_and_2060s_for_defective_34sm() {
+    let snapshot = GateSnapshot {
+        before: [0xffff_ff8f; gen3::GATE_COUNT],
+        restore: [0xffff_ff8f; gen3::GATE_COUNT],
+    };
+    let mut shadows = [0u32; FUSE_SHADOW_COUNT];
+
+    // Healthy die: GPC0.TPC0 unlocked -> 36 SM -> RTX 2070 (0x1f07 / 0x1f47)
+    let mut hw = FakeHardware::new();
+    let report = gen3::run(&mut hw, &snapshot, &mut shadows, true);
+    assert_eq!(report.result, Ok(()));
+    assert_eq!(report.tpc_unlocked, 1);
+    assert_eq!(report.active_sms, 36);
+    assert!(report.devid_swapped);
+    assert_eq!(report.active_devid, 0x1f07);
+    assert_eq!(*hw.mmio.get(&gen3::FUSE_OPT_DEVID_SW_OVR_DIS).unwrap(), 0);
+    assert_eq!(*hw.mmio.get(&gen3::FUSE_OPT_PCIE_DEVIDA).unwrap(), 0x1f07);
+    assert_eq!(*hw.mmio.get(&gen3::FUSE_OPT_PCIE_DEVIDB).unwrap(), 0x1f47);
+
+    // Defective die: GPC0.TPC1 marked defective -> kept disabled (34 SM) -> RTX 2060S (0x1f06 / 0x1f46)
+    let mut hw_def = FakeHardware::new();
+    hw_def.mmio.insert(gen3::FUSE_OPT_TPC_GPC0_DISABLE, 2);
+    hw_def.mmio.insert(gen3::FUSE_OPT_TPC_GPC0_DEFECTIVE, 2);
+    hw_def.mmio.insert(gen3::FUSE_OPT_TPC_GPC0_DISABLE_CP, 2);
+    hw_def.mmio.insert(gen3::FUSE_STATUS_OPT_TPC_GPC0, 2);
+    let report_def = gen3::run(&mut hw_def, &snapshot, &mut shadows, true);
+    assert_eq!(report_def.result, Ok(()));
+    assert_eq!(report_def.tpc_unlocked, 0);
+    assert_eq!(report_def.active_sms, 34);
+    assert!(report_def.devid_swapped);
+    assert_eq!(report_def.active_devid, 0x1f06);
+    assert_eq!(
+        *hw_def.mmio.get(&gen3::FUSE_OPT_TPC_GPC0_DISABLE).unwrap(),
+        2
+    );
+    assert_eq!(
+        *hw_def.mmio.get(&gen3::FUSE_OPT_PCIE_DEVIDA).unwrap(),
+        0x1f06
+    );
+    assert_eq!(
+        *hw_def.mmio.get(&gen3::FUSE_OPT_PCIE_DEVIDB).unwrap(),
+        0x1f46
+    );
+}
+
+#[test]
 fn gen3_unlock_closes_gates_on_sense_timeout_and_debug_failure() {
     let snapshot = GateSnapshot {
-        before: [0xffff_ff8f; 3],
-        restore: [0xffff_ff8f; 3],
+        before: [0xffff_ff8f; gen3::GATE_COUNT],
+        restore: [0xffff_ff8f; gen3::GATE_COUNT],
     };
 
     let mut hw = FakeHardware::new();
     hw.sense_timeout = true;
     let mut shadows = [0u32; FUSE_SHADOW_COUNT];
-    let report = gen3::run(&mut hw, &snapshot, &mut shadows);
+    let report = gen3::run(&mut hw, &snapshot, &mut shadows, false);
     assert_eq!(report.result, Err(Error::SenseTimeout));
     assert_eq!(*hw.mmio.get(&gen3::FUSE_DEBUGCTRL).unwrap(), 0);
     for gate in GATES {
@@ -375,7 +474,7 @@ fn gen3_unlock_closes_gates_on_sense_timeout_and_debug_failure() {
 
     let mut hw = FakeHardware::new();
     hw.force_debug_stuck = true;
-    let report = gen3::run(&mut hw, &snapshot, &mut shadows);
+    let report = gen3::run(&mut hw, &snapshot, &mut shadows, false);
     assert_eq!(report.result, Err(Error::ShadowVerify));
     for gate in GATES {
         assert_eq!(*hw.mmio.get(&gate.addr).unwrap(), 0xffff_ff8f);
@@ -385,14 +484,14 @@ fn gen3_unlock_closes_gates_on_sense_timeout_and_debug_failure() {
 #[test]
 fn gen3_unlock_refuses_nonzero_wdata_and_non_persistent_lcap() {
     let snapshot = GateSnapshot {
-        before: [0xffff_ff8f; 3],
-        restore: [0xffff_ff8f; 3],
+        before: [0xffff_ff8f; gen3::GATE_COUNT],
+        restore: [0xffff_ff8f; gen3::GATE_COUNT],
     };
     let mut shadows = [0u32; FUSE_SHADOW_COUNT];
 
     let mut hw = FakeHardware::new();
     hw.mmio.insert(gen3::FUSE_WDATA, 1);
-    let report = gen3::run(&mut hw, &snapshot, &mut shadows);
+    let report = gen3::run(&mut hw, &snapshot, &mut shadows, false);
     assert_eq!(report.result, Err(Error::WdataNonZero));
     for gate in GATES {
         assert_eq!(*hw.mmio.get(&gate.addr).unwrap(), 0xffff_ff8f);
@@ -400,7 +499,7 @@ fn gen3_unlock_refuses_nonzero_wdata_and_non_persistent_lcap() {
 
     let mut hw = FakeHardware::new();
     hw.persist_lcap = false;
-    let report = gen3::run(&mut hw, &snapshot, &mut shadows);
+    let report = gen3::run(&mut hw, &snapshot, &mut shadows, false);
     assert_eq!(report.result, Err(Error::CapabilityNotPersistent));
     for gate in GATES {
         assert_eq!(*hw.mmio.get(&gate.addr).unwrap(), 0xffff_ff8f);
@@ -413,12 +512,12 @@ fn gen3_unlock_leaves_gen2_only_upstream_port_tls_untouched() {
     hw.port_cfg.insert(0x58 + 0x0c, 0x0045_3d02); // Gen2 max
     hw.port_cfg.insert(0x58 + 0x2c, 0x0000_0006); // 2.5-5GT/s
     let snapshot = GateSnapshot {
-        before: [0xffff_ff8f; 3],
-        restore: [0xffff_ff8f; 3],
+        before: [0xffff_ff8f; gen3::GATE_COUNT],
+        restore: [0xffff_ff8f; gen3::GATE_COUNT],
     };
     let mut shadows = [0u32; FUSE_SHADOW_COUNT];
 
-    let report = gen3::run(&mut hw, &snapshot, &mut shadows);
+    let report = gen3::run(&mut hw, &snapshot, &mut shadows, false);
     assert_eq!(report.result, Ok(()));
     assert!(report.gpu_tls_set);
     assert!(!report.port_tls_set);

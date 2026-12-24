@@ -26,6 +26,7 @@ struct RunOptions {
     boot: UnlockOptions,
     rebar: bool,
     gen3: bool,
+    devid_swap: bool,
     #[cfg(feature = "gen2-experiment")]
     gen2: Action,
 }
@@ -157,10 +158,12 @@ fn entry_variant(
         control == Control::Full && action == Action::Off && policy::gen3_requested();
     #[cfg(not(feature = "gen2-experiment"))]
     let gen3_requested = control == Control::Full && policy::gen3_requested();
+    let devid_swap = gen3_requested && policy::devid_swap_requested();
     let options = RunOptions {
         boot: options,
         rebar: rebar_requested,
         gen3: gen3_requested,
+        devid_swap,
         #[cfg(feature = "gen2-experiment")]
         gen2: action,
     };
@@ -453,7 +456,7 @@ fn unlock_one(
     }
     output.checkpoint(format_args!("CMPUNLOCKER: NATIVE_READY {:?}\n", control))?;
     if let Some(ref gates) = gen3_gates {
-        gen3::execute(pci, &mut io.mmio, gates, output)?;
+        gen3::execute(pci, &mut io.mmio, gates, options.devid_swap, output)?;
     } else {
         output.write(format_args!(
             "CMPUNLOCKER-GEN3: SKIPPED no effective opt-in\n"
@@ -531,7 +534,7 @@ fn prepare_and_execute(
             .ok_or(Status::INVALID_PARAMETER)?;
         cmp40_efi_core::gen3::apply_gate_payload(slice).map_err(|_| Status::INVALID_PARAMETER)?;
         output.write(format_args!(
-            "GEN3_PAYLOAD 3gate=true sha256=e49997f3f9df80ee4853a32aeaff5349717fa4644f564c21b3901ffe7505825e\n"
+            "GEN3_PAYLOAD 4gate=true sha256=a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878\n"
         ))?;
     }
     payload.map_iommu(iommu, false)?;

@@ -87,6 +87,7 @@ type guiState struct {
 	busyBy                   string
 	lastScan                 []statusItem
 	ckEfi, ckGen3, ckRebar   *walk.CheckBox
+	ckDevid                  *walk.CheckBox
 	ckGsp, ckFast, ckAspm    *walk.CheckBox
 	ckPerf                   *walk.CheckBox
 	pbInstall, pbFull        *walk.PushButton
@@ -129,6 +130,7 @@ func (st *guiState) refreshTexts() {
 	if st.ckEfi != nil {
 		st.ckEfi.SetText(tr("Compute + Gen3 EFI + firmware boot entry", "EFI разблокировки (вычисления + Gen3) + запись загрузки", "算力+Gen3 EFI + 固件启动项"))
 		st.ckGen3.SetText(tr("PCIe Gen3 Windows setup (GEN3.CFG + RMPcieLinkSpeed=0x5 + logon task)", "Настройка PCIe Gen3 в Windows (GEN3.CFG + RMPcieLinkSpeed=0x5 + задача)", "Windows PCIe Gen3 配置 (GEN3.CFG + RMPcieLinkSpeed=0x5 + 登录任务)"))
+		st.ckDevid.SetText(tr("Optional auto DEVID swap (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "Опциональный авто-свап DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "可选自动 DEVID 切换 (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)"))
 		st.ckRebar.SetText(tr("Experimental ReBAR relocation (8 GB BAR1)", "Экспериментальное перемещение ReBAR (BAR1 8 ГБ)", "实验性 ReBAR 地址重分配 (8 GB BAR1)"))
 		st.ckGsp.SetText(tr("Disable GSP (optional)", "Отключить GSP (необязательно)", "关闭 GSP（可选）"))
 		st.ckFast.SetText(tr("Power: disable Fast Startup", "Питание: отключить быстрый запуск", "电源: 关闭快速启动"))
@@ -220,7 +222,7 @@ func (st *guiState) applySmartDefaults() {
 	}
 	if !flags[tr("40HX GPU", "Видеокарта 40HX", "40HX 显卡")] {
 		st.sync(func() {
-			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckGen3, st.ckRebar, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf} {
+			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckGen3, st.ckDevid, st.ckRebar, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf} {
 				ck.SetChecked(false)
 			}
 		})
@@ -238,6 +240,7 @@ func (st *guiState) applySmartDefaults() {
 	st.sync(func() {
 		st.ckEfi.SetChecked(needEfi)
 		st.ckGen3.SetChecked(needGen3)
+		st.ckDevid.SetChecked(false)
 		st.ckRebar.SetChecked(false)
 		st.ckGsp.SetChecked(false)
 		st.ckFast.SetChecked(needFast)
@@ -284,6 +287,7 @@ func runGUI() {
 						Children: []Widget{
 							CheckBox{AssignTo: &st.ckEfi},
 							CheckBox{AssignTo: &st.ckGen3},
+							CheckBox{AssignTo: &st.ckDevid},
 							CheckBox{AssignTo: &st.ckRebar},
 							CheckBox{AssignTo: &st.ckGsp},
 							CheckBox{AssignTo: &st.ckFast},
@@ -301,6 +305,7 @@ func runGUI() {
 								sel := map[string]bool{
 									"efi":   st.ckEfi.Checked(),
 									"gen3":  st.ckGen3.Checked(),
+									"devid": st.ckDevid.Checked(),
 									"rebar": st.ckRebar.Checked(),
 									"gsp":   st.ckGsp.Checked(),
 									"fast":  st.ckFast.Checked(),
@@ -424,6 +429,9 @@ func (st *guiState) installSelected(sel map[string]bool) {
 			_ = hxcore.EnablePcieGen3Registry()
 			_ = setupGen3Task()
 		}
+	}
+	if sel["devid"] && efiOK {
+		applyDevidSwapOption(true)
 	}
 	if sel["rebar"] && efiOK {
 		applyRebarLoadOption(true)

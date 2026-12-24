@@ -19,7 +19,8 @@ for tool in nvidia-smi setpci; do
     command -v "$tool" >/dev/null || die "$tool is required"
 done
 device=/sys/bus/pci/devices/$gpu
-[[ -d $device && $(<"$device/vendor") == 0x10de && $(<"$device/device") == 0x1f0b ]] || die "target is not CMP40HX"
+dev_id=$(<"$device/device")
+[[ -d $device && $(<"$device/vendor") == 0x10de && ( $dev_id == 0x1f0b || $dev_id == 0x1f06 || $dev_id == 0x1f07 ) ]] || die "target is not CMP40HX (or swapped TU106 1f06/1f07)"
 [[ $(basename -- "$(readlink -f "$device/driver")") == nvidia ]] || die "NVIDIA does not own the target"
 # Calling nvidia-smi checks driver health and triggers /dev/nvidia* node creation.
 nvidia-smi -i "$gpu" -q >/dev/null || die "NVIDIA is not responding"

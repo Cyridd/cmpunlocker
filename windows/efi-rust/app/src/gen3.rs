@@ -123,6 +123,7 @@ pub fn execute(
     pci: &mut Pci,
     mmio: &mut Mmio,
     snapshot: &GateSnapshot,
+    devid_swap: bool,
     output: &mut Output,
 ) -> Result<(), Status> {
     let roots = RebarRoots::collect(pci).ok();
@@ -148,13 +149,13 @@ pub fn execute(
         roots,
         trace,
     };
-    let report = gen3::run(&mut backend, snapshot, shadows);
+    let report = gen3::run(&mut backend, snapshot, shadows, devid_swap);
     if report.result.is_err() {
         output.diagnostic();
     }
     output.retain_trace("GEN3", backend.trace)?;
     output.write(format_args!(
-        "GEN3_SHADOWS restored={} en={:x} g3={:x} g23={:x} bg3={:x} ttu={:x} ss_or={:x} priv_sec={:x} gsp_dbg={:x} scp_sec2={:08x} scp_gsp={:08x} wdata={:x}\n",
+        "GEN3_SHADOWS restored={} en={:x} g3={:x} g23={:x} bg3={:x} ttu={:x} ss_or={:x} tpc_unlk={} sms={} devid_swap={} devid={:04x} priv_sec={:x} gsp_dbg={:x} scp_sec2={:08x} scp_gsp={:08x} wdata={:x}\n",
         report.shadows_restored,
         report.en_sw,
         report.disable_gen3,
@@ -162,6 +163,10 @@ pub fn execute(
         report.boot_gen3_dis,
         report.sm_ttu_en,
         report.sm_speed_select_or,
+        report.tpc_unlocked,
+        report.active_sms,
+        report.devid_swapped,
+        report.active_devid,
         report.priv_sec_en,
         report.gsp_dbg_dis,
         report.sec2_scp,

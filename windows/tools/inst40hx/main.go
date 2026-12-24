@@ -100,6 +100,16 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	case "-devid-swap":
+		if !applyDevidSwapOption(true) {
+			os.Exit(1)
+		}
+		return
+	case "-nodevid-swap":
+		if !applyDevidSwapOption(false) {
+			os.Exit(1)
+		}
+		return
 	case "-task":
 		regTaskOnly()
 		return
@@ -278,6 +288,8 @@ func printHelp() {
 	fmt.Println(tr("         40HXInstaller.exe -gen3-status # read-only PCIe link status via RM", "         40HXInstaller.exe -gen3-status # статус PCIe через RM (только чтение)", "        40HXInstaller.exe -gen3-status # 通过 RM 只读查询 PCIe 状态"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3-enable # enable GEN3.CFG + RMPcieLinkSpeed=0x5 + logon task", "         40HXInstaller.exe -gen3-enable # включить GEN3.CFG + RMPcieLinkSpeed=0x5 + задачу", "        40HXInstaller.exe -gen3-enable # 启用 GEN3.CFG + RMPcieLinkSpeed=0x5 + 登录任务"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3-disable# disable Gen3 opt-in and clean task/registry", "         40HXInstaller.exe -gen3-disable# отключить Gen3 и очистить реестр/задачу", "        40HXInstaller.exe -gen3-disable# 关闭 Gen3 并清理注册表/任务"))
+	fmt.Println(tr("         40HXInstaller.exe -devid-swap  # enable auto DEVID swap (36 SM->RTX 2070, 34 SM->RTX 2060S)", "         40HXInstaller.exe -devid-swap  # включить авто-свап DEVID (36 SM->RTX 2070, 34 SM->RTX 2060S)", "        40HXInstaller.exe -devid-swap  # 启用自动 DEVID 切换 (36 SM->RTX 2070, 34 SM->RTX 2060S)"))
+	fmt.Println(tr("         40HXInstaller.exe -nodevid-swap# disable DEVID swap (keep stock 10de:1f0b)", "         40HXInstaller.exe -nodevid-swap# отключить свап DEVID (оставить стоковый 10de:1f0b)", "        40HXInstaller.exe -nodevid-swap# 关闭 DEVID 切换 (保持原生 10de:1f0b)"))
 	fmt.Println(tr("         40HXInstaller.exe -rebar       # opt into experimental ReBAR (8 GB BAR1)", "         40HXInstaller.exe -rebar       # включить экспериментальный ReBAR (BAR1 8 ГБ)", "        40HXInstaller.exe -rebar       # 启用实验性 ReBAR (8 GB BAR1)"))
 	fmt.Println(tr("         40HXInstaller.exe -norebar     # disable ReBAR", "         40HXInstaller.exe -norebar     # отключить ReBAR", "        40HXInstaller.exe -norebar     # 关闭 ReBAR"))
 	fmt.Println(tr("         40HXInstaller.exe -status      # show unlock, PCIe and CUDA compute status", "         40HXInstaller.exe -status      # показать статус разблокировки, PCIe и CUDA", "        40HXInstaller.exe -status      # 显示解锁、PCIe 与 CUDA 算力状态"))

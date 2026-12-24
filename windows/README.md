@@ -46,8 +46,16 @@ saved configuration. Confirm activation through the EFI allocator result and
 the actual Windows BAR1 size after a cold boot.
 
 The experimental allocator resizes BAR1 to 8 GiB and relocates BAR1, BAR3 and
-the immediate upstream bridge's prefetchable window. It checks the EFI memory
-map, some other bridge windows, BAR readback and VRAM responses. These checks
+the immediate upstream bridge's prefetchable window. On systems with multiple
+PCI roots or a parent bridge outside bus 0, the EFI requires a matching
+UEFI root bus range and a 64-bit MMIO range that contains the original
+bridge window. Both BARs must fit in that range. If the firmware reports
+only a small allocation, the EFI can return `NoWindow` even with Above 4G
+Decoding enabled. See [ReBAR placement and logs](efi-rust/tests/REBAR_HARDWARE.md#refusal-rollback-and-logs)
+for the single-root fallback and diagnostic fields.
+
+The EFI checks the memory map, some other bridge windows, BAR readback
+and VRAM responses. These checks
 do **not** establish an ACPI `_CRS` resource grant, root-complex routing or safe
 resource allocation for every topology. Failed checks attempt to restore the
 original registers, but rollback cannot guarantee recovery from a stalled
@@ -287,8 +295,18 @@ image and the Gen2 experiment images ignore all of these options.
 
 `-gen3` reaches the driver through `\\.\NvAdminDevice` and falls back to
 `D3DKMTEscape`. It requests `NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` (`0x20801805`)
-for Gen2 and then Gen3, and retries while the RM reports transient
-initialization statuses. The logon task runs the same command with `-silent`.
+for Gen2 and then Gen3. A link already at Gen2 goes straight to the Gen3
+request. The logon task runs the same command with `-silent`.
+
+If `SET_PCIE_SPEED` returns `0x56` (`NV_ERR_NOT_SUPPORTED`), save the
+`40HXInstaller.exe -gen3-status` output and the Gen3 task log from
+`40HXCheck.exe`. The `genInfo` fields show the capability, current generation
+and GPU generation reported by RM. A Gen3 capability alone does not guarantee
+that the driver will accept a speed change. When RM reports
+`speedChangesDisabled=true`, the installer stops after the first `0x56`.
+Otherwise it allows up to 15 retries at one-second intervals during startup.
+For a modified driver, compare the results with a stock driver on the same
+slot after a cold boot. Keep the EFI and adapter unchanged.
 
 The `HKLM\SOFTWARE\40HXUnlock` policy values from earlier releases
 (`DriverStrategy`, `Gen2AutoHard` and the other Gen2 settings) no longer do

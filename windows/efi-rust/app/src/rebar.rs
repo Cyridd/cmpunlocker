@@ -7,7 +7,7 @@ use crate::{
 use alloc::vec::Vec;
 use cmp40_efi_core::{
     pci::Config,
-    rebar::{self, Bridge, Io, Range},
+    rebar::{self, Bridge, Io, Placement, Range},
 };
 use uefi::Status;
 
@@ -94,6 +94,7 @@ struct Backend<'a> {
     mmio: &'a mut Mmio,
     roots: RebarRoots,
     trace: Trace,
+    placement: Option<Placement>,
 }
 impl Io for Backend<'_> {
     fn gpu_read(&mut self, offset: u8) -> u32 {
@@ -176,15 +177,16 @@ impl Io for Backend<'_> {
         self.trace.record(b'D', 0, value);
         value
     }
-    fn apertures(&mut self, _: usize) {
-        for root in 0..self.roots.count() {
-            if let Some(range) = self.roots.aperture(root) {
-                self.trace
-                    .record(b'A', (range.min >> 32) as u32, range.min as u32);
-                self.trace
-                    .record(b'E', (range.max >> 32) as u32, range.max as u32);
-            }
+    fn placement(&mut self, bridge: Bridge, old: Range) -> Placement {
+        let placement = RebarRoots::placement(self.pci, bridge, old);
+        if let Placement::Bounded(range) = placement {
+            self.trace
+                .record(b'A', (range.min >> 32) as u32, range.min as u32);
+            self.trace
+                .record(b'E', (range.max >> 32) as u32, range.max as u32);
         }
+        self.placement = Some(placement);
+        placement
     }
 }
 fn key(bridge: Bridge, offset: u8) -> u32 {
@@ -221,12 +223,17 @@ pub fn execute(pci: &mut Pci, mmio: &mut Mmio, output: &mut Output) -> Result<()
         mmio,
         roots,
         trace,
+        placement: None,
     };
     let report = rebar::relocate(&mut backend, bus);
     if report.outcome != rebar::Outcome::Active {
         output.diagnostic();
     }
+    let placement = backend.placement;
     output.retain_trace("REBAR", backend.trace)?;
+    if let Some(placement) = placement {
+        output.write(format_args!("REBAR_PLACEMENT {:x?}\n", placement))?;
+    }
     if let Some(saved) = report.saved {
         output.write(format_args!("REBAR_SAVED XVE={:08x?} CMD={:08x} BARS={:08x?} BRIDGE={:?} BR_CMD={:08x} WINDOW={:08x?}\n",
             saved.xve, saved.command, saved.bars, saved.bridge, saved.bridge_command, saved.window))?;

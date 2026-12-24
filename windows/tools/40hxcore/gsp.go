@@ -38,7 +38,8 @@ func findGpuClassKeyByEnum() string {
 		return ""
 	}
 	for _, d := range devs {
-		if !strings.Contains(d, GpuVenDev) {
+		stock, swapped := isCmp40EnumDevice(d)
+		if !stock && !swapped {
 			continue
 		}
 		dk, err := registry.OpenKey(registry.LOCAL_MACHINE, GpuEnumBase+`\`+d,
@@ -52,6 +53,10 @@ func findGpuClassKeyByEnum() string {
 			ik, err := registry.OpenKey(registry.LOCAL_MACHINE,
 				GpuEnumBase+`\`+d+`\`+inst, registry.QUERY_VALUE)
 			if err != nil {
+				continue
+			}
+			if swapped && !isSwappedCmp40Instance(ik) {
+				ik.Close()
 				continue
 			}
 			drv, _, _ := ik.GetStringValue("Driver")

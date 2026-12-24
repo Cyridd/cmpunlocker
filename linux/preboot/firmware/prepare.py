@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PAYLOAD = ROOT / "windows/tools/unlock40x/v67_payload.bin"
 FULL_SHA256 = "de7288bcfb80c2d4b259a59e823c926ba0a9adcab594219cc6802c94257ce271"
 ZERO_SHA256 = "6e1f97567bc75b7389782226c73d52c07ae51d04c00fc7df975e5ec325463262"
-AUDIT_SHA256 = "e49997f3f9df80ee4853a32aeaff5349717fa4644f564c21b3901ffe7505825e"
+AUDIT_SHA256 = "a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878"
 FULL_NAME = "v67-tu106-stock-handoff-610.43.03.bin"
 ZERO_NAME = "v67-tu106-locked-control-610.43.03.bin"
 AUDIT_NAME = "v67-tu106-l3-audit-610.43.03.bin"
@@ -29,6 +29,7 @@ AUDIT_NAME = "v67-tu106-l3-audit-610.43.03.bin"
 # the l3_audit_gates table in kernel/unlock.c and the derived asset hash.
 AUDIT_GATES = (
     0x000210E0,  # DEBUGCTRL_PLM
+    0x000210DC,  # FLOORSWEEP_PLM
     0x00088AB4,  # XVE_B_PLM
     0x0008E1B0,  # XP3G_PLM0
 )

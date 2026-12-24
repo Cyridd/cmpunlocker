@@ -57,6 +57,15 @@ MODULE_PARM_DESC(gen3, "Opt-in pre-driver volatile PCIe Gen3 fuse-shadow unlock 
 static bool gen3_ready;
 module_param(gen3_ready, bool, 0444);
 MODULE_PARM_DESC(gen3_ready, "Pre-driver Gen3 capability and Row-0 security restore verified with PLM gates closed");
+static bool devid_swap;
+module_param(devid_swap, bool, 0444);
+MODULE_PARM_DESC(devid_swap, "Opt-in volatile PCI Device ID swap (requires gen3=1: 36 SM -> 0x1f07 RTX 2070, 34 SM -> 0x1f06 RTX 2060 SUPER)");
+static unsigned int active_sms;
+module_param(active_sms, uint, 0444);
+MODULE_PARM_DESC(active_sms, "Active SM count read from STATUS_OPT_TPC_GPC0..2 after volatile fuse-shadow unlock");
+static unsigned int active_devid;
+module_param(active_devid, uint, 0444);
+MODULE_PARM_DESC(active_devid, "Active PCI Device ID read from NV_XVE_ID after volatile fuse-shadow unlock");
 static bool loader_control;
 module_param(loader_control, bool, 0444);
 MODULE_PARM_DESC(loader_control, "Diagnostic: run an internal DMEM marker/EXIT NS probe through the native generic SEC2 loader");
@@ -139,6 +148,8 @@ static int __init cmp40_preboot_init(void)
                  mmu_invalidate || unload_before_down || unload_full_wpr ||
                  loader_fb_control || loader_virtual_control || loader_native_fbif ||
                  loader_native_addresses || loader_native_physical || loader_boundary))
+        return -EINVAL;
+    if (devid_swap && !gen3)
         return -EINVAL;
     if (l3_audit && (!stock_handoff || !driver_handoff || !small_wpr_heap ||
                      locked_control || signed_unload || loader_control ||
@@ -236,7 +247,7 @@ static int __init cmp40_preboot_init(void)
         if (do_gen2)
             cmp40_gen2_snapshot(pdev, "before_compute");
         ret = turing_unlock_card(pdev, &resources_retained, driver_handoff,
-                                 stock_handoff, locked_control, signed_unload, loader_control, mmu_invalidate, unload_before_down, loader_fb_control, loader_virtual_control, loader_native_fbif, loader_native_addresses, loader_native_physical, loader_boundary, unload_full_wpr, small_wpr_heap, l3_audit, gen3, &gen3_ready);
+                                 stock_handoff, locked_control, signed_unload, loader_control, mmu_invalidate, unload_before_down, loader_fb_control, loader_virtual_control, loader_native_fbif, loader_native_addresses, loader_native_physical, loader_boundary, unload_full_wpr, small_wpr_heap, l3_audit, gen3, devid_swap, &gen3_ready, &active_sms, &active_devid);
         if (!ret)
             pci_info(pdev, "CMPUNLOCKER: %s\n",
                      l3_audit ? "L3_AUDIT_PASS (read-only fuse gate audit; verify L3_AUDIT gate restoration)" :

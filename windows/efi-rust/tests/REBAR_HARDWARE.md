@@ -83,17 +83,31 @@ unlocker, since those can change what survives from EFI. A literal
 
 ## Refusal, rollback and logs
 
-`SKIPPED` retains stock BARs. `RESULT XveRejected`, `Bar1SizeRejected`,
-`Bar3SizeRejected`, `NoWindow` or `ApertureRejected` means the C rollback path
-was attempted; boot continues after native compute unlock completion. Preserve the
-log and check the resulting BAR1 size instead of treating that run as success.
+`SKIPPED` retains stock BARs. `NoWindow` can occur before any ReBAR writes.
+If a check fails after the first write, the EFI attempts to restore the
+original registers. Preserve the log and check the resulting BAR1 size
+after `XveRejected`, `Bar1SizeRejected`, `Bar3SizeRejected`, `NoWindow`
+or `ApertureRejected`.
 
-The allocator keeps the C algorithm: up to 12 candidates, 8 GiB alignment,
-EFI memory-map exclusion and other bridges' prefetchable-window checks.
-RootBridge `Configuration()` ranges are diagnostic. These checks do not prove
-an ACPI `_CRS` grant, root-complex routing or safety for every PCI topology.
-The Rust adapter limits bridge discovery to the GPU's PCI segment and rejects
-malformed memory-map arithmetic. It never relocates BAR0.
+Check `REBAR_PLACEMENT` in the current EFI log.
+
+- `Bounded` lists the inclusive MMIO limits in hexadecimal. The EFI matches
+  the parent bus and GPU bus to one root in the GPU's PCI segment. This
+  lookup uses RootBridge `Configuration()` even when PCI access uses CF8.
+  The selected range must contain the old bridge window and must not
+  overlap another reported high MMIO range. The EFI tries up to 12
+  consecutive 8 GiB boundaries and checks the full span through BAR3.
+  It reads back both BARs and the bridge window before probing VRAM.
+- `Unavailable` means the EFI could not identify an unambiguous range.
+  ReBAR stops before the first write. A small `Bounded` range can also
+  leave too little room for both BARs.
+- `Legacy` starts the search above the EFI memory map. This fallback is
+  limited to a parent on bus 0 with at most one reported root in the
+  segment. Some firmware reports only the existing allocation.
+
+Both searches check the EFI memory map and other bridges' prefetchable
+windows. Neither evaluates ACPI `_CRS` methods or proves that the platform
+routes every byte of the new window. BAR0 stays in place.
 
 Logging checkpoints precede ReBAR entry and follow return. PCI/MMIO operations
 are buffered in RAM; a stalled firmware or VRAM access can leave only the
@@ -106,7 +120,7 @@ reads/writes, `B/J` are bridge config reads/writes (root bits 31:28, bus 27:20,
 device 19:15, function 14:12, register 7:0). Empty bridge scan slots returning
 all ones are omitted. `R/W` are BAR0 MMIO; `T` is memory-map top; `M/I/O` hold
 candidate, span and overlap result; `V/D` hold VRAM address and value. `A/E`
-hold diagnostic aperture minimum/maximum. Address pairs use high DWORD in
+hold the selected aperture minimum and maximum. Address pairs use high DWORD in
 the first numeric column and low DWORD in the second. `dropped=0` is required
 for a complete trace. `REBAR_SAVED` records original resources and bridge;
 `REBAR_PROBE` records sizing and aperture checks.

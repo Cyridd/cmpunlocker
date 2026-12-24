@@ -8,6 +8,11 @@ package hxcore
 const (
 	// 40HX PCI 硬件 ID (伪装驱动改不了它 — v2.4.2 反查的根基)
 	GpuVenDev = "VEN_10DE&DEV_1F0B"
+	// Optional volatile DEVID-swapped CMP 40HX IDs (distinguished from retail
+	// VGA GeForce cards by their displayless 3D-controller class code CC_0302).
+	GpuVenDev2060S = "VEN_10DE&DEV_1F06"
+	GpuVenDev2070  = "VEN_10DE&DEV_1F07"
+	GpuClass3DTag  = "CC_0302"
 	// Registry class keys may contain several NVIDIA adapters.  Any fallback
 	// lookup must still be tied to this hardware ID, never to a display name.
 	GpuMatchID = `PCI\VEN_10DE&DEV_1F0B`

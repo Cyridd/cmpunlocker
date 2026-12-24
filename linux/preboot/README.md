@@ -447,15 +447,27 @@ An explicit opt-in PCIe Gen3 x16 path is available for TU106 CMP 40HX without
 soldering or OTP programming. The default compute unlock (`gen3=0`) and the
 Gen2 helper remain unchanged.
 
-The Gen3 path reuses the 3-gate `v67-tu106-l3-audit-610.43.03.bin` asset
-(`DEBUGCTRL_PLM`, `XVE_B_PLM`, `XP3G_PLM0`); `WDATA_PLM` and `FUSETIME_PLM`
-stay closed at L3 and `FUSEWDATA` is never written. During `mode=unlock
-gen3=1`, `cmp40_preboot` snapshots `0x021100..0x021ffc`, clears the silicon
-`DISABLE_SW_OVERRIDE` latch by resensing Row 0/1 with `DEBUGCTRL` bit 5 set,
-enables `EN_SW_OVERRIDE = 1`, restores all non-masked Row-0 security shadows
-(returning SEC2 and GSP `SCP_CTL_STAT` to production mode), clears the three
-Gen3 disable fuse shadows (`0x021250`, `0x02157c`, `0x021580`), applies Gen3
-XVE/XP/XP3G policy, and closes all three PLM gates before driver handoff.
+The Gen3 path uses the 4-gate `v67-tu106-l3-audit-610.43.03.bin` asset
+(`DEBUGCTRL_PLM`, `FLOORSWEEP_PLM`, `XVE_B_PLM`, `XP3G_PLM0`); `WDATA_PLM` and
+`FUSETIME_PLM` stay closed at L3 and `FUSEWDATA` is never written. During
+`mode=unlock gen3=1`, `cmp40_preboot` snapshots `0x021100..0x021ffc`, clears
+the silicon `DISABLE_SW_OVERRIDE` latch by resensing Row 0/1 with `DEBUGCTRL`
+bit 5 set, enables `EN_SW_OVERRIDE = 1`, restores all non-masked Row-0 security
+shadows (returning SEC2 and GSP `SCP_CTL_STAT` to production mode), clears the
+three Gen3 disable fuse shadows (`0x021250`, `0x02157c`, `0x021580`), enables
+`OPT_SM_TTU_EN` (`0x021168`), clears all seven `OPT_SM_SPEED_SELECT_*` shadows
+(`0x0217d4..0x0217ec`), clears only non-defective/non-CP TPC disables across
+`GPC0..2` (`0x021760..0x021768`, unlocking 36 SMs / 2304 CUDA cores on healthy
+dies while keeping defective TPCs disabled), applies Gen3 XVE/XP/XP3G policy,
+and closes all four PLM gates before driver handoff.
+
+Adding `devid_swap=1` (`unlock.sh --gen3 --devid-swap`, or `cmp40.devid_swap`
+alongside `cmp40.gen3` on the kernel command line) also clears
+`OPT_DEVID_SW_OVERRIDE_DIS` (`0x021584 = 0`) and swaps `OPT_PCIE_DEVIDA/B`
+automatically based on the active SM count (`36 SM -> 0x1f07/0x1f47` RTX 2070;
+`34 SM -> 0x1f06/0x1f46` RTX 2060 SUPER). Active SM count and PCI Device ID are
+exported via `/sys/module/cmp40_preboot/parameters/active_sms` and
+`active_devid`.
 
 The same step sets `OPT_SM_TTU_EN` (`0x021168`), which enables the RT cores.
 With `gen3=0` they stay disabled. See

@@ -3,7 +3,7 @@ use crate::image::protocol;
 use alloc::vec::Vec;
 use cmp40_efi_core::pci::{self, Bdf, Config, Encoding};
 #[cfg(feature = "unlock")]
-use cmp40_efi_core::rebar::{self, Bridge, Range};
+use cmp40_efi_core::rebar::{self, Bridge, Placement, Range, RootResources};
 use core::arch::asm;
 use core::ffi::c_void;
 use uefi::boot::{self, ScopedProtocol, SearchType};
@@ -314,17 +314,41 @@ impl RebarRoots {
             .get_mut(bridge.root)
             .is_some_and(|pci| pci.write_control16(bridge.bdf, offset, value))
     }
-    pub fn aperture(&self, index: usize) -> Option<Range> {
-        let root = self.roots.get(index)?.root.as_ref()?;
+    pub fn placement(target: &Pci, bridge: Bridge, old: Range) -> Placement {
+        // Config IO may use CF8, or a limited set of protocol handles.
+        // Independently enumerate all root resources before touching BARs.
+        let mut roots = Vec::new();
+        match boot::locate_handle_buffer(SearchType::ByProtocol(&RootBridge::GUID)) {
+            Ok(handles) => {
+                for &handle in handles.iter() {
+                    let Ok(root) = protocol::<RootBridge>(handle) else {
+                        return Placement::Unavailable;
+                    };
+                    if root.segment != target.segment {
+                        continue;
+                    }
+                    if roots.try_reserve(1).is_err() {
+                        return Placement::Unavailable;
+                    }
+                    roots.push(Self::resources(&root));
+                }
+            }
+            Err(error) if error.status() == Status::NOT_FOUND => (),
+            Err(_) => return Placement::Unavailable,
+        }
+        rebar::placement_for_roots(&roots, bridge.bdf.bus, target.bdf.bus, old)
+    }
+
+    fn resources(root: &RootBridge) -> RootResources {
         let mut pointer = core::ptr::null();
         // SAFETY: Valid x64 protocol layout, live GetProtocol borrow, valid
         // output pointer. UEFI owns the returned ACPI resource template.
-        let status = unsafe { (root.configuration)(&**root, &mut pointer) };
+        let status = unsafe { (root.configuration)(root, &mut pointer) };
         if status.is_error() || pointer.is_null() {
-            return None;
+            return RootResources::default();
         }
         let mut storage = [0u8; 46];
-        let mut best: Option<Range> = None;
+        let mut resources = RootResources::default();
         let mut consumed = 0usize;
         for _ in 0..128 {
             if consumed > 0x10000 - 3 {
@@ -335,7 +359,7 @@ impl RebarRoots {
             // the payload; cap traversal to 128 descriptors / 64 KiB.
             let tag = unsafe { pointer.read() };
             if tag == 0x79 {
-                break;
+                return resources;
             }
             let size = if tag & 0x80 == 0 {
                 usize::from(tag & 7) + 1
@@ -349,35 +373,19 @@ impl RebarRoots {
             if size > 0x10000 - consumed {
                 break;
             }
-            let wanted = match tag {
-                0x8a if size >= 46 => 46,
-                0x87 if size >= 30 => 30,
-                _ => 0,
-            };
-            if wanted != 0 {
-                // SAFETY: The validated descriptor declares at least wanted
-                // bytes. Copy only the fixed fields used by parse_range.
+            if matches!(tag, 0x8a | 0x87 | 0x88) {
+                let wanted = size.min(storage.len());
+                // SAFETY: The descriptor declares at least wanted bytes and
+                // the copy fits the fixed-size buffer. Ignore optional fields.
                 unsafe { core::ptr::copy_nonoverlapping(pointer, storage.as_mut_ptr(), wanted) };
-                // Normalize only the copied descriptor's length; extension
-                // bytes are irrelevant to the three fixed address fields.
-                storage[1..3].copy_from_slice(&((wanted - 3) as u16).to_le_bytes());
-                if let (Some(cur), _) = rebar::parse_range(&storage[..wanted]) {
-                    if best.is_none_or(|old| {
-                        let high = cur.max >= 0x100000000;
-                        let old_high = old.max >= 0x100000000;
-                        (high && !old_high)
-                            || (high == old_high && cur.max - cur.min > old.max - old.min)
-                    }) {
-                        best = Some(cur);
-                    }
-                }
+                resources.observe(&storage[..wanted]);
             }
             consumed += size;
             // SAFETY: Remains within the protocol-owned descriptor stream,
             // bounded above. The next iteration checks its header/end tag.
             pointer = unsafe { pointer.add(size) };
         }
-        best
+        RootResources::default()
     }
 }
 

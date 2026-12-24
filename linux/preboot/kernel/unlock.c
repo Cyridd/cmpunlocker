@@ -78,10 +78,28 @@
 #define FUSE_OPT_FEATURES_OVERRIDE_DISABLE (FUSE_BASE + 0x3f0u)
 #define FUSE_OPT_PRIV_SEC_EN (FUSE_BASE + 0x434u)
 #define FUSE_WDATA_WR_SECURE (FUSE_BASE + 0x48cu)
+#define FUSE_OPT_PCIE_DEVIDA (FUSE_BASE + 0x4d8u)
 #define FUSE_OPT_PCIE_MAGIC_D (FUSE_BASE + 0x520u)
+#define FUSE_OPT_PCIE_DEVIDB (FUSE_BASE + 0x56cu)
 #define FUSE_OPT_PCIE_BOOT_GEN23_DIS (FUSE_BASE + 0x57cu)
 #define FUSE_OPT_PCIE_BOOT_GEN3_DIS (FUSE_BASE + 0x580u)
 #define FUSE_OPT_DEVID_SW_OVR_DIS (FUSE_BASE + 0x584u)
+#define FUSE_OPT_TPC_GPC0_DISABLE (FUSE_BASE + 0x760u)
+#define FUSE_OPT_TPC_GPC1_DISABLE (FUSE_BASE + 0x764u)
+#define FUSE_OPT_TPC_GPC2_DISABLE (FUSE_BASE + 0x768u)
+#define FUSE_OPT_TPC_GPC0_DEFECTIVE (FUSE_BASE + 0x5c8u)
+#define FUSE_OPT_TPC_GPC1_DEFECTIVE (FUSE_BASE + 0x508u)
+#define FUSE_OPT_TPC_GPC2_DEFECTIVE (FUSE_BASE + 0x50cu)
+#define FUSE_OPT_TPC_GPC0_DISABLE_CP (FUSE_BASE + 0x230u)
+#define FUSE_OPT_TPC_GPC1_DISABLE_CP (FUSE_BASE + 0x504u)
+#define FUSE_OPT_TPC_GPC2_DISABLE_CP (FUSE_BASE + 0x5f4u)
+#define FUSE_CTRL_OPT_TPC_GPC0 (FUSE_BASE + 0x838u)
+#define FUSE_STATUS_OPT_TPC_GPC0 (FUSE_BASE + 0xc38u)
+#define TU106_GPC_COUNT 3u
+#define TU106_TPC_PER_GPC 6u
+#define TU106_TPC_MASK ((1u << TU106_TPC_PER_GPC) - 1u)
+#define TU106_DEVIDA_RTX2060S 0x1f06u
+#define TU106_DEVIDA_RTX2070 0x1f07u
 #define FUSE_OPT_GSP_DEBUG_DIS (FUSE_BASE + 0x74cu)
 #define FUSE_OPT_SM_SPEED_SELECT_START (FUSE_BASE + 0x7d4u)
 #define FUSE_OPT_SM_SPEED_SELECT_COUNT 7u
@@ -107,6 +125,7 @@ struct l3_audit_gate {
  * to 0xffffffff and the host restores the saved or canonical closed value. */
 static const struct l3_audit_gate l3_audit_gates[] = {
 	{ 0x000210e0u, 0xffffff8fu, "DEBUGCTRL_PLM" },
+	{ 0x000210dcu, 0xffffff8fu, "FLOORSWEEP_PLM" },
 	{ 0x00088ab4u, 0xffffff8fu, "XVE_B_PLM" },
 	{ 0x0008e1b0u, 0xffffff8fu, "XP3G_PLM0" },
 };
@@ -146,6 +165,7 @@ struct tu_work {
 	bool locked_control;
 	bool l3_audit;
 	bool gen3_unlock;
+	bool devid_swap;
 	bool audit_armed;
 	u32 audit_en_sw_before;
 	u32 audit_before[ARRAY_SIZE(l3_audit_gates)];
@@ -634,30 +654,58 @@ static int run_l3_audit(struct tu_work *w)
 }
 
 /* Volatile software fuse-shadow unlock for TU106 CMP 40HX (PCIe Gen3, RT/TTU,
- * and FLR-persistent SM speed-select). Never writes FUSEWDATA or issues
- * CMD_WRITE: clears DISABLE_SW_OVERRIDE by resensing Row 0/1 with DEBUGCTRL
- * bit 5 set, restores every non-masked Row-0 shadow under EN_SW_OVERRIDE=1
- * (returning SEC2 and GSP to production mode), clears the three PCIe Gen3
- * disable shadows, enables OPT_SM_TTU_EN (0x021168), clears all seven
- * OPT_SM_SPEED_SELECT_* shadows (0x0217d4..0x0217ec), applies Gen3
- * XVE/XP/XP3G policy, and closes all three PLM gates before driver handoff.
+ * FLR-persistent SM speed-select, non-defective TPC/+2 SM unlock, and optional
+ * auto PCI Device ID swap). Never writes FUSEWDATA or issues CMD_WRITE: clears
+ * DISABLE_SW_OVERRIDE by resensing Row 0/1 with DEBUGCTRL bit 5 set, restores
+ * every non-masked Row-0 shadow under EN_SW_OVERRIDE=1 (returning SEC2 and GSP
+ * to production mode), clears the three PCIe Gen3 disable shadows, enables
+ * OPT_SM_TTU_EN (0x021168), clears all seven OPT_SM_SPEED_SELECT_* shadows
+ * (0x0217d4..0x0217ec), clears only non-defective/non-CP TPC disables across
+ * GPC0..2 under FLOORSWEEP_PLM (0x0210dc), optionally swaps DEVIDA/B (36 SM ->
+ * 0x1f07/0x1f47 RTX 2070, 34 SM -> 0x1f06/0x1f46 RTX 2060 SUPER), applies Gen3
+ * XVE/XP/XP3G policy, and closes all four PLM gates before driver handoff.
  */
-static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready)
+static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready,
+			  u32 *out_sms, u32 *out_devid)
 {
+	static const struct {
+		u32 opt_dis;
+		u32 defective;
+		u32 dis_cp;
+		u32 ctrl;
+		u32 status;
+	} tpc_regs[TU106_GPC_COUNT] = {
+		{ FUSE_OPT_TPC_GPC0_DISABLE, FUSE_OPT_TPC_GPC0_DEFECTIVE,
+		  FUSE_OPT_TPC_GPC0_DISABLE_CP, FUSE_CTRL_OPT_TPC_GPC0 + 0u,
+		  FUSE_STATUS_OPT_TPC_GPC0 + 0u },
+		{ FUSE_OPT_TPC_GPC1_DISABLE, FUSE_OPT_TPC_GPC1_DEFECTIVE,
+		  FUSE_OPT_TPC_GPC1_DISABLE_CP, FUSE_CTRL_OPT_TPC_GPC0 + 4u,
+		  FUSE_STATUS_OPT_TPC_GPC0 + 4u },
+		{ FUSE_OPT_TPC_GPC2_DISABLE, FUSE_OPT_TPC_GPC2_DEFECTIVE,
+		  FUSE_OPT_TPC_GPC2_DISABLE_CP, FUSE_CTRL_OPT_TPC_GPC0 + 8u,
+		  FUSE_STATUS_OPT_TPC_GPC0 + 8u },
+	};
 	struct pci_dev *port = pci_upstream_bridge(w->pdev);
 	u32 *pre = NULL;
 	u32 orig_dbg, ctrl, hier, cya, cfg, pl;
 	u32 sec2_scp, gsp_scp, lcap, lcap2, p_cap = 0, p_cap2 = 0;
 	u32 ttu_en, ss_fuse_or = 0;
+	u32 active_tpcs = 0, sms = 0, tpc_unlocked = 0;
+	u32 target_devida = 0, target_devidb = 0, xve_id = 0;
 	u16 g_ctl2 = 0, p_ctl2 = 0;
 	unsigned int i, restored = 0;
 	int ret, gate_ret;
 
 	*gen3_ready = false;
+	if (out_sms)
+		*out_sms = 0;
+	if (out_devid)
+		*out_devid = 0;
 	ctrl = rd(w, FUSE_CTRL);
 	orig_dbg = rd(w, FUSE_DEBUGCTRL);
 	if (!audit_bar_ready(w) ||
 	    !audit_gate_open(rd(w, 0x000210e0u)) ||
+	    !audit_gate_open(rd(w, 0x000210dcu)) ||
 	    !audit_gate_open(rd(w, 0x00088ab4u)) ||
 	    !audit_gate_open(rd(w, 0x0008e1b0u)) ||
 	    audit_poison(ctrl) || (ctrl & FUSE_CTRL_STATE_MASK) != FUSE_CTRL_STATE_IDLE ||
@@ -694,6 +742,13 @@ static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready)
 		    off == FUSE_OPT_PCIE_BOOT_GEN23_DIS ||
 		    off == FUSE_OPT_PCIE_BOOT_GEN3_DIS ||
 		    off == FUSE_OPT_SM_TTU_EN ||
+		    off == FUSE_OPT_TPC_GPC0_DISABLE ||
+		    off == FUSE_OPT_TPC_GPC1_DISABLE ||
+		    off == FUSE_OPT_TPC_GPC2_DISABLE ||
+		    (w->devid_swap &&
+		     (off == FUSE_OPT_DEVID_SW_OVR_DIS ||
+		      off == FUSE_OPT_PCIE_DEVIDA ||
+		      off == FUSE_OPT_PCIE_DEVIDB)) ||
 		    (off >= FUSE_OPT_SM_SPEED_SELECT_START &&
 		     off < FUSE_OPT_SM_SPEED_SELECT_START +
 			   FUSE_OPT_SM_SPEED_SELECT_COUNT * 4u))
@@ -712,19 +767,56 @@ static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready)
 	wr(w, FUSE_OPT_SM_TTU_EN, 1u);
 	for (i = 0; i < FUSE_OPT_SM_SPEED_SELECT_COUNT; i++)
 		wr(w, FUSE_OPT_SM_SPEED_SELECT_START + i * 4u, 0u);
+
+	/* Unlock only non-defective, non-CP-disabled TPCs across GPC0..2. */
+	for (i = 0; i < TU106_GPC_COUNT; i++) {
+		u32 dis = rd(w, tpc_regs[i].opt_dis);
+		u32 def = rd(w, tpc_regs[i].defective);
+		u32 cp = rd(w, tpc_regs[i].dis_cp);
+
+		if (bad(dis) || bad(def) || bad(cp))
+			continue;
+		{
+			u32 safe = dis & (def | cp);
+
+			if (safe != dis) {
+				wr(w, tpc_regs[i].opt_dis, safe);
+				wr(w, tpc_regs[i].ctrl, 0u);
+				tpc_unlocked += hweight32((dis & ~safe) & TU106_TPC_MASK);
+			}
+		}
+	}
 	udelay(100);
+
+	for (i = 0; i < TU106_GPC_COUNT; i++) {
+		u32 st = rd(w, tpc_regs[i].status);
+
+		if (!bad(st))
+			active_tpcs += TU106_TPC_PER_GPC - hweight32(st & TU106_TPC_MASK);
+	}
+	sms = active_tpcs * 2u;
+
+	if (w->devid_swap) {
+		target_devida = (sms >= 36u) ? TU106_DEVIDA_RTX2070 : TU106_DEVIDA_RTX2060S;
+		target_devidb = target_devida + 0x40u;
+		wr(w, FUSE_OPT_DEVID_SW_OVR_DIS, 0u);
+		wr(w, FUSE_OPT_PCIE_DEVIDA, target_devida);
+		wr(w, FUSE_OPT_PCIE_DEVIDB, target_devidb);
+		udelay(50);
+	}
+	xve_id = rd(w, 0x00088000u);
 
 	ttu_en = rd(w, FUSE_OPT_SM_TTU_EN);
 	for (i = 0; i < FUSE_OPT_SM_SPEED_SELECT_COUNT; i++)
 		ss_fuse_or |= rd(w, FUSE_OPT_SM_SPEED_SELECT_START + i * 4u);
 	sec2_scp = rd(w, 0x00840408u);
 	gsp_scp = rd(w, 0x00110408u);
-	GU_NOTE("GEN3: shadows restored=%u en=%#x g3=%#x g23=%#x bg3=%#x ttu=%#x ss_or=%#x priv_sec=%#x gsp_dbg=%#x scp_sec2=%#x scp_gsp=%#x wdata=%#x\n",
+	GU_NOTE("GEN3: shadows restored=%u en=%#x g3=%#x g23=%#x bg3=%#x ttu=%#x ss_or=%#x tpc_unlk=%u sms=%u devid_swap=%u xve_id=%#x priv_sec=%#x gsp_dbg=%#x scp_sec2=%#x scp_gsp=%#x wdata=%#x\n",
 		restored, rd(w, FUSE_EN_SW_OVERRIDE),
 		rd(w, FUSE_OPT_DISABLE_GEN3_SPEED),
 		rd(w, FUSE_OPT_PCIE_BOOT_GEN23_DIS),
 		rd(w, FUSE_OPT_PCIE_BOOT_GEN3_DIS),
-		ttu_en, ss_fuse_or,
+		ttu_en, ss_fuse_or, tpc_unlocked, sms, w->devid_swap, xve_id,
 		rd(w, FUSE_OPT_PRIV_SEC_EN), rd(w, FUSE_OPT_GSP_DEBUG_DIS),
 		sec2_scp, gsp_scp, rd(w, FUSE_WDATA));
 	if (rd(w, FUSE_EN_SW_OVERRIDE) != 1u ||
@@ -737,11 +829,20 @@ static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready)
 	    bad(sec2_scp) || bad(gsp_scp) ||
 	    (sec2_scp & SCP_CTL_STAT_DEBUG_MODE) ||
 	    (gsp_scp & SCP_CTL_STAT_DEBUG_MODE) ||
-	    rd(w, FUSE_WDATA) != 0u) {
+	    rd(w, FUSE_WDATA) != 0u ||
+	    (w->devid_swap &&
+	     (rd(w, FUSE_OPT_DEVID_SW_OVR_DIS) != 0u ||
+	      rd(w, FUSE_OPT_PCIE_DEVIDA) != target_devida ||
+	      rd(w, FUSE_OPT_PCIE_DEVIDB) != target_devidb ||
+	      xve_id != ((target_devida << 16) | 0x10deu)))) {
 		GU_ERROR("GEN3: shadow or production-mode verification failed\n");
 		ret = -EIO;
 		goto close_gates;
 	}
+	if (out_sms)
+		*out_sms = sms;
+	if (out_devid && !bad(xve_id))
+		*out_devid = xve_id >> 16;
 
 	hier = rd(w, 0x00088610u);
 	cya = rd(w, 0x0008c2c0u);
@@ -1793,7 +1894,8 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
                        bool loader_native_fbif, bool loader_native_addresses,
                        bool loader_native_physical, unsigned int loader_boundary,
                        bool unload_full_wpr, bool small_wpr_heap, bool l3_audit,
-                       bool gen3_unlock, bool *gen3_ready)
+                       bool gen3_unlock, bool devid_swap, bool *gen3_ready,
+                       u32 *active_sms, u32 *active_devid)
 {
 	struct tu_work *w;
 	u16 command;
@@ -1803,6 +1905,10 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	*retained = false;
 	if (gen3_ready)
 		*gen3_ready = false;
+	if (active_sms)
+		*active_sms = 0;
+	if (active_devid)
+		*active_devid = 0;
 	w = kzalloc(sizeof(*w), GFP_KERNEL);
 	if (!w)
 		return -ENOMEM;
@@ -1811,6 +1917,7 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	w->locked_control = locked_control;
 	w->l3_audit = l3_audit;
 	w->gen3_unlock = gen3_unlock;
+	w->devid_swap = devid_swap;
 	w->unload_before_down = unload_before_down;
 	w->unload_full_wpr = unload_full_wpr;
 	w->small_wpr_heap = small_wpr_heap;
@@ -2162,7 +2269,7 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	} else if (gen3_unlock) {
 		bool ready = false;
 
-		audit_ret = tu_unlock_gen3(w, &ready);
+		audit_ret = tu_unlock_gen3(w, &ready, active_sms, active_devid);
 		if (gen3_ready)
 			*gen3_ready = ready;
 		if (audit_ret) {

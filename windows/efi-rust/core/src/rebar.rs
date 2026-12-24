@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The C EFI's opt-in 8 GiB BAR1 relocation, driven by a caller's PCI/MMIO IO.
 //! Placement checks are not an ACPI resource grant or proof of root routing.
+//! A parent on bus 0 with at most one root bridge keeps the C EFI's placement.
+//! Other topologies must stay inside the aperture holding the original window.
 use crate::{options::has_load_option, pci::Bdf};
 
 pub const BAR1_BYTES: u64 = 0x200000000;
@@ -10,6 +12,9 @@ pub const CFG: u32 = 0x88dcc;
 pub const CONTROL: u32 = 0x88bc0;
 const SELECTOR: u32 = 7;
 const ENABLE: u32 = 0x80000000;
+const HIGH_MMIO: u64 = 0x100000000;
+const MIN_BAR3_BYTES: u64 = 0x1000;
+const MAX_APERTURES: usize = 8;
 
 pub fn file_policy(bytes: &[u8]) -> Option<bool> {
     match bytes {
@@ -102,6 +107,137 @@ pub fn root_range(bytes: &[u8]) -> Option<Range> {
     best
 }
 
+/// Memory apertures and bus numbers from one root bridge's ACPI template.
+/// The default value has no bus range, so it never permits a placement.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RootResources {
+    memory: [Option<Range>; MAX_APERTURES],
+    buses: Option<Range>,
+    /// A descriptor was translated, malformed or did not fit.
+    unusable: bool,
+}
+
+impl RootResources {
+    /// Records one address space descriptor (QWORD, DWORD or WORD).
+    pub fn observe(&mut self, bytes: &[u8]) {
+        // Field width, then the offsets of min, max, translation and length.
+        let (width, fields) = match bytes.first() {
+            Some(0x8a) => (8, [14, 22, 30, 38]),
+            Some(0x87) => (4, [10, 14, 18, 22]),
+            Some(0x88) => (2, [8, 10, 12, 14]),
+            _ => return,
+        };
+        if bytes.len() < fields[3] + width {
+            self.unusable = true;
+            return;
+        }
+        let [min, max, translation, length] = fields.map(|offset| {
+            bytes[offset..offset + width]
+                .iter()
+                .rev()
+                .fold(0, |v, &b| (v << 8) | u64::from(b))
+        });
+        let kind = bytes[3]; // 0 memory, 1 I/O, 2 bus numbers
+        if (kind != 0 && kind != 2) || length == 0 {
+            return;
+        }
+        let max = if max < min {
+            min.checked_add(length - 1)
+        } else {
+            Some(max)
+        };
+        let Some(range) = max.map(|max| Range { min, max }) else {
+            self.unusable = true;
+            return;
+        };
+        if kind == 2 {
+            self.unusable |= self.buses.replace(range).is_some();
+        } else if translation != 0 {
+            self.unusable = true;
+        } else if let Some(slot) = self.memory.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(range);
+        } else {
+            self.unusable = true;
+        }
+    }
+
+    fn has_bus(&self, bus: u8) -> bool {
+        self.buses
+            .is_some_and(|range| (range.min..=range.max).contains(&u64::from(bus)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Placement {
+    /// No aperture can be tied to the GPU's bridge: do not touch the BARs.
+    Unavailable,
+    /// The whole new window must lie inside this root bridge aperture.
+    Bounded(Range),
+    /// The C EFI's search above the top of the memory map.
+    Legacy,
+}
+
+impl Placement {
+    /// Arithmetic check made before any write; BAR3's size is not known yet.
+    fn may_fit(self) -> bool {
+        match self {
+            Self::Unavailable => false,
+            Self::Legacy => true,
+            Self::Bounded(range) => align_up(range.min.max(HIGH_MMIO), BAR1_BYTES)
+                .and_then(|base| base.checked_add(BAR1_BYTES + MIN_BAR3_BYTES - 1))
+                .is_some_and(|end| end <= range.max),
+        }
+    }
+}
+
+/// `roots` must list every root bridge of the GPU's PCI segment. The root is
+/// identified by bus number and original window, not by handle order.
+pub fn placement_for_roots(
+    roots: &[RootResources],
+    bridge_bus: u8,
+    target_bus: u8,
+    old: Range,
+) -> Placement {
+    // Some firmware lists only the current footprint, or no root at all. With
+    // nowhere else to route from bus 0, keep the C search.
+    if bridge_bus == 0 && roots.len() <= 1 {
+        return Placement::Legacy;
+    }
+    let mut owners = roots
+        .iter()
+        .enumerate()
+        .filter(|(_, root)| root.has_bus(bridge_bus));
+    let Some((index, owner)) = owners.next() else {
+        return Placement::Unavailable;
+    };
+    if owners.next().is_some() || !owner.has_bus(target_bus) {
+        return Placement::Unavailable;
+    }
+    let Some(aperture) = owner
+        .memory
+        .iter()
+        .flatten()
+        .find(|range| range.min <= old.min && old.max <= range.max)
+    else {
+        return Placement::Unavailable;
+    };
+    let ambiguous = roots.iter().enumerate().any(|(other, root)| {
+        root.unusable
+            || root.buses.is_none()
+            || (other != index
+                && root
+                    .memory
+                    .iter()
+                    .flatten()
+                    .any(|range| range.min <= aperture.max && range.max >= aperture.min))
+    });
+    if ambiguous {
+        Placement::Unavailable
+    } else {
+        Placement::Bounded(*aperture)
+    }
+}
+
 pub fn align_up(value: u64, alignment: u64) -> Option<u64> {
     if !alignment.is_power_of_two() {
         return None;
@@ -130,7 +266,10 @@ pub trait Io {
     fn memory_top(&mut self) -> u64;
     fn memory_conflict(&mut self, base: u64, bytes: u64) -> bool;
     fn vram_read(&mut self, address: u64) -> u32;
-    fn apertures(&mut self, _selected: usize) {}
+    /// Where the new window may go. The default keeps the C EFI's search.
+    fn placement(&mut self, _bridge: Bridge, _old: Range) -> Placement {
+        Placement::Legacy
+    }
 }
 
 fn bridges(
@@ -236,26 +375,31 @@ pub fn choose_window(
     io: &mut impl Io,
     target_bus: u8,
     bridge: Bridge,
-    registers: [u32; 3],
+    placement: Placement,
     required: u64,
     alignment: u64,
 ) -> Option<(u64, u8)> {
-    let old = window(registers)?;
-    if old.max == u64::MAX || required == 0 {
+    if required == 0 {
         return None;
     }
-    io.apertures(bridge.root);
-    let anchor = io.memory_top().max(0x100000000);
+    let (anchor, limit) = match placement {
+        Placement::Unavailable => return None,
+        Placement::Legacy => (io.memory_top().max(HIGH_MMIO), u64::MAX),
+        Placement::Bounded(range) => (range.min.max(HIGH_MMIO), range.max),
+    };
     let step = align_up(required, alignment).unwrap_or(alignment);
     let first = align_up(anchor, alignment)?;
     for attempt in 0..12 {
-        let gap = step.checked_mul(1 << attempt)?;
-        let candidate = if attempt == 0 {
-            first
-        } else {
-            first.checked_add(gap)?
+        // Legacy gaps grow as in C. An aperture is finite: walk every slot.
+        let gap = match placement {
+            Placement::Bounded(_) => alignment.checked_mul(u64::from(attempt))?,
+            _ if attempt == 0 => 0,
+            _ => step.checked_mul(1 << attempt)?,
         };
-        candidate.checked_add(required - 1)?;
+        let candidate = first.checked_add(gap)?;
+        if candidate.checked_add(required - 1)? > limit {
+            break;
+        }
         if window_conflicts(io, target_bus, bridge, candidate, required)
             || io.memory_conflict(candidate, required)
         {
@@ -366,6 +510,13 @@ pub fn relocate(io: &mut impl Io, target_bus: u8) -> Report {
         ],
     };
     report.saved = Some(saved);
+    // Decide the route while nothing has been written. An unreadable original
+    // window is refused by resize(), with the same accesses as C.
+    let placement = window(saved.window).map_or(Placement::Legacy, |old| io.placement(bridge, old));
+    if !placement.may_fit() {
+        report.outcome = Outcome::NoWindow;
+        return report;
+    }
     io.mmio_write(CYA, 0x30);
     io.mmio_write(CFG, (xve[1] & !15) | ENABLE | SELECTOR);
     if io.mmio_read(CFG) & (ENABLE | 15) != ENABLE | SELECTOR {
@@ -384,7 +535,7 @@ pub fn relocate(io: &mut impl Io, target_bus: u8) -> Report {
     io.gpu_write(0x14, u32::MAX);
     io.gpu_write(0x18, u32::MAX);
     report.bar1_probe = [io.gpu_read(0x14), io.gpu_read(0x18)];
-    let failure = resize(io, target_bus, saved, &mut report);
+    let failure = resize(io, target_bus, saved, placement, &mut report);
     if let Some(outcome) = failure {
         report.outcome = outcome;
         revert(io, saved);
@@ -394,7 +545,13 @@ pub fn relocate(io: &mut impl Io, target_bus: u8) -> Report {
     report
 }
 
-fn resize(io: &mut impl Io, target_bus: u8, saved: Saved, report: &mut Report) -> Option<Outcome> {
+fn resize(
+    io: &mut impl Io,
+    target_bus: u8,
+    saved: Saved,
+    placement: Placement,
+    report: &mut Report,
+) -> Option<Outcome> {
     if report.bar1_probe[0] & !15 != 0 || report.bar1_probe[1] != 0xfffffffe {
         return Some(Outcome::Bar1SizeRejected);
     }
@@ -413,11 +570,14 @@ fn resize(io: &mut impl Io, target_bus: u8, saved: Saved, report: &mut Report) -
     let Some(required) = align_up(BAR1_BYTES, size).and_then(|n| n.checked_add(size)) else {
         return Some(Outcome::NoWindow);
     };
+    if window(saved.window).is_none_or(|old| old.max == u64::MAX) {
+        return Some(Outcome::NoWindow);
+    }
     let Some((base, attempt)) = choose_window(
         io,
         target_bus,
         saved.bridge,
-        saved.window,
+        placement,
         required,
         BAR1_BYTES,
     ) else {
@@ -445,7 +605,32 @@ fn resize(io: &mut impl Io, target_bus: u8, saved: Saved, report: &mut Report) -
     io.bridge_write(saved.bridge, 4, saved.bridge_command);
     io.gpu_write(4, saved.command);
     report.readback = [io.gpu_read(0x14), io.gpu_read(0x18)];
+    // Legacy keeps C's accesses. A bounded move must also read back every
+    // decode register before touching the new addresses.
+    if matches!(placement, Placement::Bounded(_))
+        && !decodes(
+            io,
+            saved,
+            report,
+            [low, (base >> 32) as u32, (report.limit >> 32) as u32],
+        )
+    {
+        return Some(Outcome::ApertureRejected);
+    }
     report.vram = [io.vram_read(base), io.vram_read(base + BAR1_BYTES / 2)];
     let assigned = u64::from(report.readback[0] & !15) | (u64::from(report.readback[1]) << 32);
     (assigned != base || report.vram == [u32::MAX; 2]).then_some(Outcome::ApertureRejected)
+}
+
+fn decodes(io: &mut impl Io, saved: Saved, report: &Report, window: [u32; 3]) -> bool {
+    let address = |low: u32, high: u32| u64::from(low & !15) | (u64::from(high) << 32);
+    address(report.readback[0], report.readback[1]) == report.base
+        && address(io.gpu_read(0x1c), io.gpu_read(0x20)) == report.bar3_base
+        // Bits 0..3 and 16..19 of the base/limit register are capabilities.
+        && io.bridge_read(saved.bridge, 0x24) & 0xfff0fff0 == window[0] & 0xfff0fff0
+        && io.bridge_read(saved.bridge, 0x28) == window[1]
+        && io.bridge_read(saved.bridge, 0x2c) == window[2]
+        // I/O, memory and bus master enables; status bits may change.
+        && io.bridge_read(saved.bridge, 4) & 7 == saved.bridge_command & 7
+        && io.gpu_read(4) & 7 == saved.command & 7
 }

@@ -99,22 +99,32 @@ modprobe -n cmp40_preboot >/dev/null 2>&1 || skip "cmp40_preboot is not availabl
 [[ -d $fw ]] || skip "firmware directory $fw is missing"
 
 gen3=0
+devid_swap=0
 if [[ -r /proc/cmdline ]]; then
     cmdline=$(</proc/cmdline)
     case " $cmdline " in
         *" cmp40.gen3 "*) gen3=1 ;;
     esac
+    case " $cmdline " in
+        *" cmp40.devid_swap "*) ((gen3)) && devid_swap=1 ;;
+    esac
 fi
 
 # Leave the guard installed if modprobe, the wrapper or the service is interrupted.
 block_drivers || fail "could not install the driver block; unlock was not attempted"
-if ((gen3)); then
+if ((gen3 && devid_swap)); then
+    msg 6 "unlocking $gpu (stock handoff, small WPR heap, gen3, devid_swap)"
+elif ((gen3)); then
     msg 6 "unlocking $gpu (stock handoff, small WPR heap, gen3)"
 else
     msg 6 "unlocking $gpu (stock handoff, small WPR heap)"
 fi
-modprobe cmp40_preboot target="$gpu" mode=unlock driver_handoff=1 stock_handoff=1 small_wpr_heap=1 \
-    gen2=off gen2_policy=rmw gen3="$gen3" || fail "modprobe cmp40_preboot failed for $gpu"
+modprobe_args=(target="$gpu" mode=unlock driver_handoff=1 stock_handoff=1 small_wpr_heap=1
+    gen2=off gen2_policy=rmw gen3="$gen3")
+if ((devid_swap)); then
+    modprobe_args+=(devid_swap=1)
+fi
+modprobe cmp40_preboot "${modprobe_args[@]}" || fail "modprobe cmp40_preboot failed for $gpu"
 
 p=/sys/module/cmp40_preboot/parameters
 ue=$(rd "$p/unlock_error")
@@ -158,8 +168,11 @@ Install cmp40_preboot for each kernel and its firmware under
 skip the unlock with a build warning. Verify the generated image before boot.
 
 Add cmp40.skip to the kernel command line to bypass the unlock for one boot.
-Add cmp40.gen3 to enable volatile pre-driver PCIe Gen3 fuse-shadow unlock
-(pair with NVreg_EnablePCIeGen3=1, RMPcieLinkSpeed=0x5, and cmp40-gen3.service).
+Add cmp40.gen3 to enable volatile pre-driver PCIe Gen3, RT, and non-defective
++2 SM fuse-shadow unlock (pair with NVreg_EnablePCIeGen3=1,
+RMPcieLinkSpeed=0x5, and cmp40-gen3.service).
+Add cmp40.devid_swap (with cmp40.gen3) to also swap PCI Device ID
+(36 SM -> 0x1f07 RTX 2070, 34 SM -> 0x1f06 RTX 2060 SUPER).
 An attempted unlock blocks modprobe loads of NVIDIA and nouveau until
 unlock_error=0 and resources_retained=N. On failure or interruption, the
 guard stays in /run/modprobe.d; power off completely before retrying.

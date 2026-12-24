@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Windows NVIDIA RM escape envelope constants (nvlddmkm.sys / nvos.h).
@@ -32,10 +33,12 @@ const (
 	rmControl54Bytes           = 32
 	rmFreeBytes                = 16
 
-	nv01RootClient   uint32 = 0x00000041
-	nv01Device0      uint32 = 0x00000080
-	nv20Subdevice0   uint32 = 0x00002080
-	cmp40PciDevID    uint32 = 0x1F0B10DE
+	nv01RootClient         uint32 = 0x00000041
+	nv01Device0            uint32 = 0x00000080
+	nv20Subdevice0         uint32 = 0x00002080
+	cmp40PciDevID          uint32 = 0x1F0B10DE
+	cmp40SwappedDevID2060S uint32 = 0x1F0610DE
+	cmp40SwappedDevID2070  uint32 = 0x1F0710DE
 	rmInvalidGpuID   uint32 = 0xFFFFFFFF
 	rmAttachAllIDs   uint32 = 0x0000FFFF
 	rmMaxGpuIDs             = 32
@@ -56,18 +59,23 @@ const (
 	busInfoIdxPcieGpuLinkCtrlStatus uint32 = 0x00000007
 	busInfoIdxPcieGenInfo           uint32 = 0x0000002D
 
-	nvErrBusyRetry    uint32 = 0x0000000C
-	nvErrNotReady     uint32 = 0x00000053
+	// NV_STATUS values from NVIDIA nvstatuscodes.h.
+	nvErrBusyRetry    uint32 = 0x00000003
+	nvErrNotReady     uint32 = 0x00000055
 	nvErrNotSupported uint32 = 0x00000056
-	nvErrStateInUse   uint32 = 0x0000005E
+	nvErrStateInUse   uint32 = 0x00000063
 
 	gen3DefaultRetries      = 15
 	gen3DefaultRetryDelayMs = 1000
 )
 
-func isTransientRmStatus(st uint32) bool {
-	return st == nvErrNotSupported || st == nvErrNotReady ||
-		st == nvErrBusyRetry || st == nvErrStateInUse
+func retryPcieSpeed(st uint32, link RmLinkInfo) bool {
+	// RM may briefly report unsupported during startup. An explicit
+	// SPEED_CHANGES_DISABLED flag makes repeating that request futile.
+	if st == nvErrNotSupported {
+		return !link.SpeedChangesDisabled
+	}
+	return st == nvErrNotReady || st == nvErrBusyRetry || st == nvErrStateInUse
 }
 
 func writeNvlEscapeHeader(buf []byte, escapeID uint32) {
@@ -300,13 +308,47 @@ func buildSetPcieSpeedParams(speed uint32) []byte {
 
 // RmLinkInfo describes PCIe capabilities and live negotiated link speed/width from RM.
 type RmLinkInfo struct {
-	MaxSpeed uint32
-	MaxWidth uint32
-	CurSpeed uint32
-	CurWidth uint32
-	CapGen   uint32
-	CurrGen  uint32
-	GpuGen   uint32
+	MaxSpeed             uint32
+	MaxWidth             uint32
+	CurSpeed             uint32
+	CurWidth             uint32
+	CapGen               uint32
+	CurrGen              uint32
+	GpuGen               uint32
+	SpeedChangesDisabled bool
+}
+
+// GenInfoString keeps RM's PCIe policy separate from negotiated link speed.
+func (link RmLinkInfo) GenInfoString() string {
+	if link.CapGen == 0 {
+		return "genInfo unavailable"
+	}
+	return fmt.Sprintf("genInfo cap=Gen%d cur=Gen%d gpu=Gen%d speedChangesDisabled=%t",
+		link.CapGen, link.CurrGen, link.GpuGen, link.SpeedChangesDisabled)
+}
+
+func pcieSpeedError(bdf string, target, status uint32, link RmLinkInfo) error {
+	if status == nvErrNotSupported {
+		return fmt.Errorf("GPU %s SET_PCIE_SPEED(%d) failed: status=0x%x (NV_ERR_NOT_SUPPORTED, %s). Check -gen3-status and compare with the stock driver on the same slot",
+			bdf, target, status, link.GenInfoString())
+	}
+	return fmt.Errorf("GPU %s SET_PCIE_SPEED(%d) failed: status=0x%x", bdf, target, status)
+}
+
+// LastGen3Unsupported recognizes both the original task log and the version
+// with RM policy details. Match a complete status code and the exact device.
+func LastGen3Unsupported(status, bdf string) bool {
+	for _, line := range strings.Split(status, "\n") {
+		line = strings.TrimSpace(line)
+		for _, target := range []int{2, 3} {
+			failure := fmt.Sprintf("FAILED: GPU %s SET_PCIE_SPEED(%d) failed: status=0x%x",
+				bdf, target, nvErrNotSupported)
+			if line == failure || strings.HasPrefix(line, failure+" ") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func buildBusGetInfoV2Params() []byte {
@@ -326,13 +368,14 @@ func parseBusGetInfoV2Params(buf []byte) (RmLinkInfo, error) {
 	sta := binary.LittleEndian.Uint32(buf[16:20])
 	gen := binary.LittleEndian.Uint32(buf[24:28])
 	return RmLinkInfo{
-		MaxSpeed: caps & 0xF,
-		MaxWidth: (caps >> 4) & 0x3F,
-		CurSpeed: (sta >> 16) & 0xF,
-		CurWidth: (sta >> 20) & 0x3F,
-		CapGen:   ((gen >> 12) & 0xF) + 1,
-		CurrGen:  ((gen >> 16) & 0xF) + 1,
-		GpuGen:   ((gen >> 20) & 0xF) + 1,
+		MaxSpeed:             caps & 0xF,
+		MaxWidth:             (caps >> 4) & 0x3F,
+		CurSpeed:             (sta >> 16) & 0xF,
+		CurWidth:             (sta >> 20) & 0x3F,
+		CapGen:               ((gen >> 12) & 0xF) + 1,
+		CurrGen:              ((gen >> 16) & 0xF) + 1,
+		GpuGen:               ((gen >> 20) & 0xF) + 1,
+		SpeedChangesDisabled: gen&(1<<24) != 0,
 	}, nil
 }
 

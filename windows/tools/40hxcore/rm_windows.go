@@ -318,6 +318,10 @@ func openNvAdminDevice() (windows.Handle, []uint32, error) {
 }
 
 func visitRmCMP40GPUs(fn func(s *rmSession, hSub uint32, info *RmGPUInfo) error) ([]RmGPUInfo, []string, error) {
+	knownCmp40BDFs := make(map[uint32]bool)
+	for _, bdf := range FindGPUBDFsFromRegistry() {
+		knownCmp40BDFs[bdf] = true
+	}
 	seen := make(map[uint32]bool)
 	var gpus []RmGPUInfo
 	var transportErrs []string
@@ -380,7 +384,10 @@ func visitRmCMP40GPUs(fn func(s *rmSession, hSub uint32, info *RmGPUInfo) error)
 				if err != nil || st != 0 {
 					return
 				}
-				if binary.LittleEndian.Uint32(devPciBuf[0:4]) != cmp40PciDevID {
+				pciDevID := binary.LittleEndian.Uint32(devPciBuf[0:4])
+				bdf := (uint32(bus) << 8) | (uint32(slot) << 3)
+				if pciDevID != cmp40PciDevID &&
+					!((pciDevID == cmp40SwappedDevID2060S || pciDevID == cmp40SwappedDevID2070) && knownCmp40BDFs[bdf]) {
 					return
 				}
 				seen[gpuID] = true
@@ -390,7 +397,7 @@ func visitRmCMP40GPUs(fn func(s *rmSession, hSub uint32, info *RmGPUInfo) error)
 					Domain:    domain,
 					Bus:       bus,
 					Slot:      slot,
-					BDF:       (uint32(bus) << 8) | (uint32(slot) << 3),
+					BDF:       bdf,
 					Transport: s.tr.name(),
 				}
 				infoBuf := buildBusGetInfoV2Params()
@@ -472,12 +479,12 @@ func TrainPcieGen3(logf func(format string, args ...any)) (found int, trained in
 	}
 	gpus, trErrs, cbErr := visitRmCMP40GPUs(func(s *rmSession, hSub uint32, info *RmGPUInfo) error {
 		bdfStr := fmt.Sprintf("%04x:%02x:%02x.0", info.Domain, info.Bus, info.Slot)
-		logf("[Gen3] %s (gpu_id=0x%x via %s): before cur=Gen%d x%d max=Gen%d x%d (genInfo cap=Gen%d cur=Gen%d gpu=Gen%d)\n",
+		logf("[Gen3] %s (gpu_id=0x%x via %s): before cur=Gen%d x%d max=Gen%d x%d (%s)\n",
 			bdfStr, info.GpuID, info.Transport,
 			info.Link.CurSpeed, info.Link.CurWidth, info.Link.MaxSpeed, info.Link.MaxWidth,
-			info.Link.CapGen, info.Link.CurrGen, info.Link.GpuGen)
+			info.Link.GenInfoString())
 
-		if info.Link.CurSpeed >= 3 {
+		if Gen3Reached(info.Link.CurSpeed) {
 			logf("[Gen3] %s already running at Gen%d x%d.\n", bdfStr, info.Link.CurSpeed, info.Link.CurWidth)
 			trained++
 			return nil
@@ -487,7 +494,10 @@ func TrainPcieGen3(logf func(format string, args ...any)) (found int, trained in
 				bdfStr, info.Link.MaxSpeed, info.Link.CapGen)
 		}
 
-		for i, targetSpeed := range []uint32{2, 3} {
+		for _, targetSpeed := range []uint32{2, 3} {
+			if targetSpeed == 2 && info.Link.CurSpeed == 2 {
+				continue
+			}
 			var setSt uint32
 			for attempt := 0; ; attempt++ {
 				sp := buildSetPcieSpeedParams(targetSpeed)
@@ -496,18 +506,18 @@ func TrainPcieGen3(logf func(format string, args ...any)) (found int, trained in
 				if callErr != nil {
 					return fmt.Errorf("GPU %s SET_PCIE_SPEED(%d) transport error: %w", bdfStr, targetSpeed, callErr)
 				}
-				if setSt == 0 || attempt >= gen3DefaultRetries || !isTransientRmStatus(setSt) {
+				if setSt == 0 || attempt >= gen3DefaultRetries || !retryPcieSpeed(setSt, info.Link) {
 					break
 				}
-				logf("[Gen3] %s SET_PCIE_SPEED(%d) transient status=0x%x; retry %d/%d in %d ms\n",
+				logf("[Gen3] %s SET_PCIE_SPEED(%d) status=0x%x; retry %d/%d in %d ms\n",
 					bdfStr, targetSpeed, setSt, attempt+1, gen3DefaultRetries, gen3DefaultRetryDelayMs)
 				time.Sleep(time.Duration(gen3DefaultRetryDelayMs) * time.Millisecond)
 			}
 			logf("[Gen3] %s gpu_id=0x%x SET_PCIE_SPEED(%d) -> status=0x%x\n", bdfStr, info.GpuID, targetSpeed, setSt)
 			if setSt != 0 {
-				return fmt.Errorf("GPU %s SET_PCIE_SPEED(%d) failed: status=0x%x", bdfStr, targetSpeed, setSt)
+				return pcieSpeedError(bdfStr, targetSpeed, setSt, info.Link)
 			}
-			if i == 0 {
+			if targetSpeed == 2 {
 				time.Sleep(200 * time.Millisecond)
 			}
 		}
@@ -524,7 +534,7 @@ func TrainPcieGen3(logf func(format string, args ...any)) (found int, trained in
 		info.Link = after
 		logf("[Gen3] %s after: cur=Gen%d x%d max=Gen%d x%d\n",
 			bdfStr, after.CurSpeed, after.CurWidth, after.MaxSpeed, after.MaxWidth)
-		if after.CurSpeed < 3 {
+		if !Gen3Reached(after.CurSpeed) {
 			return fmt.Errorf("GPU %s link stayed at Gen%d x%d after SET_PCIE_SPEED(3)", bdfStr, after.CurSpeed, after.CurWidth)
 		}
 		trained++

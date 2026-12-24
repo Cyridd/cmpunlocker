@@ -61,6 +61,7 @@ fail() {
 }
 
 gen3=0
+devid_swap=0
 if [ -r /proc/cmdline ]; then
     cmdline=$(cat /proc/cmdline)
     case " $cmdline " in
@@ -71,6 +72,11 @@ if [ -r /proc/cmdline ]; then
     case " $cmdline " in
         *" cmp40.gen3 "*)
             gen3=1
+            ;;
+    esac
+    case " $cmdline " in
+        *" cmp40.devid_swap "*)
+            [ "$gen3" -eq 1 ] && devid_swap=1
             ;;
     esac
 fi
@@ -99,13 +105,19 @@ modprobe -n cmp40_preboot >/dev/null 2>&1 || skip "cmp40_preboot is not availabl
 
 # Leave the guard installed if modprobe, the wrapper or init is interrupted.
 block_drivers || fail "could not install the driver block; unlock was not attempted"
-if [ "$gen3" -eq 1 ]; then
+if [ "$gen3" -eq 1 ] && [ "$devid_swap" -eq 1 ]; then
+    msg 6 "unlocking $gpu (stock handoff, small WPR heap, gen3, devid_swap)"
+    modprobe cmp40_preboot target="$gpu" mode=unlock driver_handoff=1 stock_handoff=1 small_wpr_heap=1 \
+        gen2=off gen2_policy=rmw gen3="$gen3" devid_swap=1 || fail "modprobe cmp40_preboot failed for $gpu"
+elif [ "$gen3" -eq 1 ]; then
     msg 6 "unlocking $gpu (stock handoff, small WPR heap, gen3)"
+    modprobe cmp40_preboot target="$gpu" mode=unlock driver_handoff=1 stock_handoff=1 small_wpr_heap=1 \
+        gen2=off gen2_policy=rmw gen3="$gen3" || fail "modprobe cmp40_preboot failed for $gpu"
 else
     msg 6 "unlocking $gpu (stock handoff, small WPR heap)"
+    modprobe cmp40_preboot target="$gpu" mode=unlock driver_handoff=1 stock_handoff=1 small_wpr_heap=1 \
+        gen2=off gen2_policy=rmw gen3="$gen3" || fail "modprobe cmp40_preboot failed for $gpu"
 fi
-modprobe cmp40_preboot target="$gpu" mode=unlock driver_handoff=1 stock_handoff=1 small_wpr_heap=1 \
-    gen2=off gen2_policy=rmw gen3="$gen3" || fail "modprobe cmp40_preboot failed for $gpu"
 
 p=/sys/module/cmp40_preboot/parameters
 ue=$(rd "$p/unlock_error")
