@@ -35,6 +35,8 @@ unsafe Rust. It provides:
   memory-map and bridge conflict checks, sizing/readback and rollback.
 - An optional Gen2 experiment with masked policy preparation, live capability
   checks, GPU-only leaf-bus validation and one immediate-port retrain.
+- An experimental PDISP/UPHY/PMGR probe for ASUS boards during Gen3 setup.
+  The compute and PCIe tests do not verify display output.
 
 ## FULL/ZERO images
 
@@ -255,7 +257,18 @@ also covers restoration after the manually tested value 1.
 
 `cmp40-unlock-full.efi` runs the volatile PCIe Gen3 x16 unlock by default for `FULL`. Writing `CMP40HX_GEN3_V1=0\n` to `\EFI\40HX\GEN3.CFG` on the EFI image's own volume, or passing `nogen3` or `--no-gen3` in load options, disables it. Passing `--experimental-gen3` forces it on when `GEN3.CFG` contains `0`, unless `nogen3` or `--no-gen3` is also present. `ZERO` and the `gen2-experiment` entries ignore this option.
 
-When active, the EFI derives the minimal 4-gate payload in place from `v67_payload.bin` (`0x0210e0`, `0x0210dc`, `0x088ab4`, `0x08e1b0`) and checks its SHA-256 digest (`a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878`) before DMA staging. After native compute completion, `cmp40_efi_core::gen3::run` snapshots the 960 fuse shadow registers (`0x021100..0x021ffc`), resenses Row 0/1 with `DEBUGCTRL` bit 5 set (`0x20`) to clear `DISABLE_SW_OVERRIDE`, enables `EN_SW_OVERRIDE`, restores non-masked shadows (skipping `0xbadf*` and `0xffffffff` so SEC2 and GSP return to production mode), clears `0x021250`, `0x02157c`, and `0x021580`, enables `OPT_SM_TTU_EN` (`0x021168`), clears all seven `OPT_SM_SPEED_SELECT_*` shadows (`0x0217d4..0x0217ec`), clears only non-defective/non-CP TPC disables across `GPC0..2` (`0x021760..0x021768`, unlocking 36 SMs / 2304 CUDA cores on healthy dies while keeping defective TPCs disabled), optionally swaps `OPT_PCIE_DEVIDA/B` (with `OPT_DEVID_SW_OVERRIDE_DIS = 0`: 36 SM -> `0x1f07`/`0x1f47` RTX 2070, 34 SM -> `0x1f06`/`0x1f46` RTX 2060 SUPER), applies the Gen3 XVE/XP_PL/XP3G policy, seeds `LnkCtl2.TLS = 3`, and closes all four PLM gates. `FUSE_WDATA` (`0x02100c`) is never written and must remain zero throughout; `CMD_WRITE` is never issued. If Booter or Gen3 fails after opening gates, the EFI attempts best-effort gate closure before entering the parked failure path.
+By default, the EFI derives the minimal 4-gate payload in place from `v67_payload.bin` (`0x0210e0`, `0x0210dc`, `0x088ab4`, `0x08e1b0`) and checks its SHA-256 digest (`a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878`) before DMA staging. After native compute completion, `cmp40_efi_core::gen3::run` snapshots the 960 fuse shadow registers (`0x021100..0x021ffc`), resenses Row 0/1 with `DEBUGCTRL` bit 5 set (`0x20`) to clear `DISABLE_SW_OVERRIDE`, enables `EN_SW_OVERRIDE`, restores non-masked shadows (skipping `0xbadf*` and `0xffffffff` so SEC2 and GSP return to production mode), clears `0x021250`, `0x02157c`, and `0x021580`, enables `OPT_SM_TTU_EN` (`0x021168`), clears all seven `OPT_SM_SPEED_SELECT_*` shadows (`0x0217d4..0x0217ec`), clears only non-defective/non-CP TPC disables across `GPC0..2` (`0x021760..0x021768`, unlocking 36 SMs / 2304 CUDA cores on healthy dies while keeping defective TPCs disabled), optionally swaps `OPT_PCIE_DEVIDA/B` (with `OPT_DEVID_SW_OVERRIDE_DIS = 0`: 36 SM -> `0x1f07`/`0x1f47` RTX 2070, 34 SM -> `0x1f06`/`0x1f46` RTX 2060 SUPER), applies the Gen3 XVE/XP_PL/XP3G policy, seeds `LnkCtl2.TLS = 3`, and closes all four PLM gates. `FUSE_WDATA` (`0x02100c`) is never written and must remain zero throughout; `CMD_WRITE` is never issued. If Booter or Gen3 fails after opening gates, the EFI attempts best-effort gate closure before entering the parked failure path.
+
+The [experimental ASUS display profile](../../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md)
+requires FULL with Gen3 active and one CMP target with subsystem `0x88041043`.
+The EFI reads `\EFI\40HX\DISPLAY.CFG` from its own volume. With the stock ID,
+use `CMP40HX_DISPLAY_V1=1\n` or the load option `--experimental-display`.
+With DEVID swap enabled, only `CMP40HX_DISPLAY_V2=1F06\n` (34 SM) or
+`CMP40HX_DISPLAY_V2=1F07\n` (36 SM) can request PDISP. The resulting ID and
+SM count must match before display initialization. The option `--no-display`
+overrides both sources.
+Without an explicit request the EFI uses the standard four-gate image. The
+installer also needs the matching [V19 software override](../README.md#experimental-asus-display-output).
 
 Optional volatile PCI Device ID swap is disabled by default. Writing `CMP40HX_DEVID_SWAP_V1=1\n` to `\EFI\40HX\DEVID.CFG` on the EFI image's own volume (via `40HXInstaller.exe -devid-swap` or the GUI checkbox), or passing `--devid-swap` in load options, enables it when Gen3 is active; `CMP40HX_DEVID_SWAP_V1=0\n` or `--no-devid-swap` disables it.
 

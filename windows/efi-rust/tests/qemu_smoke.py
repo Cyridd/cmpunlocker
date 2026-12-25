@@ -22,7 +22,10 @@ from trace_log import transform, managed_payload, fnv
 WORKSPACE = Path(__file__).resolve().parents[1]
 GEN2_CASES = [f"gen2-{mode}-{control}" for mode in ("prepare", "targets", "retrain")
               for control in ("no-gpu", "optout")]
-GEN3_CASES = ["gen3-enabled", "gen3-disabled", "gen3-invalid", "gen3-literal", "gen3-optout", "gen3-other-volume"]
+GEN3_CASES = ["gen3-enabled", "gen3-disabled", "gen3-invalid", "gen3-literal", "gen3-optout", "gen3-other-volume",
+              "gen3-display", "gen3-display-invalid", "gen3-display-optout",
+              "gen3-display-2060s", "gen3-display-2070", "gen3-display-missing-swap",
+              "gen3-display-swap-optout", "gen3-display-v1-swap"]
 
 
 def firmware(explicit, filename):
@@ -130,6 +133,17 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
         copy(fixture, esp, "EFI/BOOT/BOOTX64.EFI")
         copy(binaries[3], esp, "EFI/CMP40/FULL.EFI")
         (esp / "MODE.TXT").write_bytes(b"gen3-optout" if case == "gen3-optout" else b"gen3-literal" if case == "gen3-literal" else b"")
+        if case.startswith("gen3-display"):
+            policy = esp / "EFI/40HX/DISPLAY.CFG"
+            policy.parent.mkdir(parents=True)
+            value = b"CMP40HX_DISPLAY_V1=1\n"
+            if case in ("gen3-display-2060s", "gen3-display-2070", "gen3-display-missing-swap", "gen3-display-swap-optout"):
+                value = b"CMP40HX_DISPLAY_V2=1F06\n" if case.endswith("2060s") else b"CMP40HX_DISPLAY_V2=1F07\n"
+            if case in ("gen3-display-2060s", "gen3-display-2070", "gen3-display-swap-optout", "gen3-display-v1-swap"):
+                policy.with_name("DEVID.CFG").write_bytes(b"CMP40HX_DEVID_SWAP_V1=1\n")
+            policy.write_bytes(value + (b"extra" if case.endswith("invalid") else b""))
+            if case.endswith("optout"):
+                (esp / "MODE.TXT").write_bytes(b"display-optout")
         policies = {"gen3-enabled": b"CMP40HX_GEN3_V1=1\n",
                     "gen3-disabled": b"CMP40HX_GEN3_V1=0\n",
                     "gen3-invalid": b"CMP40HX_GEN3_V1=1\nextra",
@@ -146,6 +160,14 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
             policy.write_bytes(b"CMP40HX_GEN3_V1=0\n")
             volumes.append(other)
         expected_line = {
+            "gen3-display": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=true",
+            "gen3-display-invalid": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(None) requested=false",
+            "gen3-display-optout": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false",
+            "gen3-display-2060s": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=true swap=true profile=AsusDisplay2060S",
+            "gen3-display-2070": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=true swap=true profile=AsusDisplay2070",
+            "gen3-display-missing-swap": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false swap=false profile=Standard",
+            "gen3-display-swap-optout": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false swap=true profile=Standard",
+            "gen3-display-v1-swap": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false swap=true profile=Standard",
             "gen3-enabled": "CMPUNLOCKER-GEN3: POLICY file=Ok(Some(true)) requested=true",
             "gen3-disabled": "CMPUNLOCKER-GEN3: POLICY file=Ok(Some(false)) requested=false",
             "gen3-invalid": "CMPUNLOCKER-GEN3: POLICY file=Ok(None) requested=true",

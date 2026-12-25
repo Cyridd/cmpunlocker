@@ -32,6 +32,10 @@ if errorlevel 1 goto :fail
 
 echo [3/5] Copying package files...
 copy /y "%ROOT%\tools\inst40hx\embed\40HXUNLK.EFI" "%OUT%\files\40HXUNLK.EFI" >nul || goto :fail
+if not exist "%OUT%\display" mkdir "%OUT%\display"
+copy /y "%ROOT%\display\LICENSE" "%OUT%\display\LICENSE" >nul || goto :fail
+copy /y "%ROOT%\display\patch_vbios.py" "%OUT%\display\patch_vbios.py" >nul || goto :fail
+copy /y "%ROOT%\display\verify_display_state.py" "%OUT%\display\verify_display_state.py" >nul || goto :fail
 copy /y "%ROOT%\FORK_CHANGES.md" "%OUT%\FORK_CHANGES.md" >nul || goto :fail
 copy /y "%ROOT%\release-files\README.md" "%OUT%\README.md" >nul || goto :fail
 copy /y "%ROOT%\release-files\EFI*.md" "%OUT%\" >nul || goto :fail

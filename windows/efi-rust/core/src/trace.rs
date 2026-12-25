@@ -75,3 +75,10 @@ pub fn phase_capacity(rebar: bool, roots: usize, target_bus: u8) -> usize {
     };
     bound.min(MAX_EVENTS)
 }
+
+/// Gen3 includes the experimental seven-port PMGR AUX probe. Its bounded
+/// 400-iteration transaction polls need more headroom than ordinary Gen2.
+pub fn gen3_phase_capacity(roots: usize, target_bus: u8) -> usize {
+    let slots = roots.min(8) * usize::from(target_bus) * 32 * 8;
+    (32768 + slots * 3).min(MAX_EVENTS)
+}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"40hxcore/display"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -73,6 +74,12 @@ func UninstallBootEntry() bool {
 // UninstallEspEfi: 删 \EFI\40HX\40HXUNLK.EFI; bootx64.efi 用"覆盖写+校验"从
 // .40hx.bak 还原(不用 删→rename — 中间窗口会让机器起不来)。返回是否动过 ESP。
 func UninstallEspEfi() bool {
+	unlock, err := LockDisplayPolicy()
+	if err != nil {
+		fmt.Println("  [EFI]", err)
+		return false
+	}
+	defer unlock()
 	esp := MountESP()
 	if esp == "" {
 		return false
@@ -101,6 +108,14 @@ func UninstallEspEfi() bool {
 		removed = true
 	} else if !os.IsNotExist(err) {
 		fmt.Printf("  [DEVID] could not remove ESP policy %s: %v\n", devidPolicy, err)
+	}
+	if err := os.Remove(esp + ":\\EFI\\40HX\\" + display.Policy); err == nil {
+		removed = true
+	} else if !os.IsNotExist(err) {
+		fmt.Println(T("  [Display] Could not remove DISPLAY.CFG", "  [Display] Не удалось удалить DISPLAY.CFG", "  [Display] 无法删除 DISPLAY.CFG"), err)
+	}
+	if err := RestoreDisplayRegistry(); err != nil {
+		fmt.Println("  [Display]", err)
 	}
 	count, logErr := removeManagedLogs(esp + `:\`)
 	if count > 0 {
@@ -202,6 +217,9 @@ func RemoveDefenderExclusions() error {
 // CheckLeftover: 卸载收尾的残留清单(供 GUI/卸载器展示)
 func CheckLeftover() []string {
 	var rem []string
+	if managed, err := DisplayManaged(); err != nil || managed {
+		rem = append(rem, T("- Restore the ASUS display settings with 40HXInstaller.exe -display-disable", "- Восстановите настройки видеовыходов ASUS командой 40HXInstaller.exe -display-disable", "- 请运行 40HXInstaller.exe -display-disable 还原 ASUS 显示设置"))
+	}
 	if out, _ := RunOut("bcdedit.exe", "/enum", "firmware"); strings.Contains(out, bootDesc40) {
 		rem = append(rem, T("- Firmware boot entry '40HX Unlock' (remove it by hand in firmware setup)", "- Запись загрузки прошивки '40HX Unlock' (удалите вручную в настройках прошивки)", "- 固件启动项 '40HX Unlock'(BIOS 手动删除)"))
 		fmt.Println(T("  [!] Boot entry left over: bcdedit /delete {guid} /f, or remove it from the firmware menu", "  [!] Осталась запись загрузки: bcdedit /delete {guid} /f либо удалите ее в меню прошивки", "  [!] 启动项仍有残留: bcdedit /delete {guid} /f (见 BIOS 菜单)"))

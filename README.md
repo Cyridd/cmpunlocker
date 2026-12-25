@@ -28,7 +28,7 @@ The Linux pre-driver module and Windows Rust EFI share the published CMP40HX sel
 None of these modifications flashes the VBIOS. Compute can be unlocked by
 patched open modules, the Linux pre-driver module, or the Windows EFI.
 The proprietary Linux path covers compute, an optional runtime Gen2
-helper and an opt-in Gen3 mode. The Windows EFI covers compute and Gen3. ReBAR and the profiling patch require the open-module path on Linux.
+helper and an opt-in Gen3 mode. The Windows EFI covers compute, Gen3 and the optional ASUS display stage. ReBAR and the profiling patch require the open-module path on Linux.
 The optional pipeline unlock clears RM `0x20810107` response byte 1 in the open
 kernel module or through an `LD_PRELOAD` shim, while the older `cmp_glcore_patch`
 tool patches a local copy of `libnvidia-glcore.so`. Hardware unlocks are
@@ -134,28 +134,24 @@ It does not require anything from this repository and does not apply or
 change the unlock. It has its own license (GPL-3.0-or-later) and its own
 validation notes: [driver support and hardware validation](https://github.com/Cyridd/cmp-voltage/blob/main/docs/hardware.md).
 
-## Related research: cmp40hx-display-unlock
+## Experimental ASUS display output
 
-[cmp40hx-display-unlock](https://github.com/cat3399/cmp40hx-display-unlock) by
-[@cat3399](https://github.com/cat3399) is an independent research project
-exploring software-only display-output restoration on ASUS CMP 40HX boards
-with populated display connectors. Its proof of concept builds on
-`cmpunlocker` v3.0.0 (`00051c8`) and documents a volatile UEFI unlock,
-an OS-level VBIOS override, and NVIDIA RM configuration changes without
-physical SPI flashing or permanent fuse writes. See
-[upstream issue #44](https://github.com/Cyridd/cmpunlocker/issues/44) for the
-original report and technical summary.
+The [Windows display profile](windows/README.md#experimental-asus-display-output)
+combines an optional Rust EFI stage with a software VBIOS override and NVIDIA
+driver settings. It requires one ASUS CG161P REV. 2.00 with populated connectors,
+Gen3 and a matching stock VBIOS dump. The installer leaves video outputs off
+by default. It can use the stock ID or a previously configured DEVID swap.
+The installer's [headless checks](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#headless-boot-with-devid-swap)
+passed with `1F07` and 36 SMs. Physical output with a swapped ID remains
+unverified. Keep a second GPU and a recovery boot entry available.
 
-The author reports native monitor detection and HDMI output through the
-board's DVI-D connector (`J5`, using a passive DVI-D-to-HDMI adapter),
-including `3840×2160@60Hz` and `2560×1440@120Hz`, on an ASUS CG161P REV. 2.00
-board. These results are specific to the tested board and driver configuration
-and have not been independently validated by this repository. DisplayPort
-output through `J1` remained non-functional on that sample; the report
-attributes this to a board-level `C42 / DP1_MODE` circuit issue.
-
-This research remains separate from `cmpunlocker`. Display-output unlocking
-is not an implemented or supported feature of this repository.
+[cat3399's research](https://github.com/cat3399/cmp40hx-display-unlock/tree/4312b98896bf1a982a5256d29884c97b0601764b)
+reports HDMI through J5 with a passive DVI-D adapter and native DisplayPort
+through J1. The reported Windows modes include 4K at 60 Hz on both ports and
+4K at 95 Hz on J1. The DisplayPort tests at 120 and 144 Hz with DSC remain
+inconclusive.
+See [issue #44](https://github.com/Cyridd/cmpunlocker/issues/44) and the
+[display notes](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md) for evidence and limits.
 
 ## Compatibility at a glance
 
@@ -164,7 +160,7 @@ is not an implemented or supported feature of this repository.
 - **Windows:** UEFI/GPT, Above 4G Decoding on, Secure Boot and CSM off. The installer and checker load no third-party kernel drivers.
 - **Windows GSP setting:** installation preserves the driver setting by default. The GUI offers an explicit GSP-OFF option.
 - **PCIe Gen3 x16 is verified on the Windows Rust EFI and in the Linux pre-driver module. PCIe Gen2 x16 is verified on the Linux paths. RT cores are unlocked by the Gen3 stage of the Windows EFI and the Linux pre-driver module ([details](docs/rt-cores.md)).**
-- The CMP 40HX has no display outputs; graphics use needs a headless, secondary-GPU or remote-display setup.
+- Plan for headless operation, a second GPU or remote access unless the experimental ASUS profile has been tested on the target board.
 
 Full list: [`docs/compatibility.md`](docs/compatibility.md).
 

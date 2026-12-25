@@ -30,6 +30,7 @@ any WinRing0 or ThrottleStop leftovers.
 - `40HXUninstaller.exe` - remove the components and restore the boot entry.
 - `40HXCheck.exe` - verify compute throughput, GSP, ReBAR, and PCIe status.
 - `files/40HXUNLK.EFI` - UEFI unlock application.
+- `display/` - software VBIOS generator, Windows diagnostics and MIT license.
 - `make_usb_efi.bat` and `copy_efi_verified.ps1` - prepare a FAT32 USB fallback.
 
 No benchmark is bundled. For an independent compute check, use a third-party
@@ -38,6 +39,47 @@ tool such as [clpeak](https://github.com/krrishnarraj/clpeak) (CUDA backend) or
 
 The unlock is volatile. POST, a driver reset, FLR, or a power cycle can clear
 it. No VBIOS flash is required or recommended.
+
+## Experimental ASUS display output
+
+Display output is off by default. The V19 profile requires one ASUS CG161P
+REV. 2.00 (original `10de:1f0b`, `SUBSYS_88041043`) with J5 or J1 populated
+and Gen3 enabled. It disables GSP and changes HDCP settings. Keep a second GPU and
+a recovery boot entry available. Read the
+[setup and recovery guide](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md#experimental-asus-display-output)
+before enabling it.
+
+After installing the current EFI, use 64-bit Python 3.9+ and an elevated
+PowerShell window. Set `$stock` to your original VBIOS dump and `$v19` to a
+new file outside this folder. **Never flash the output.**
+
+```powershell
+python .\display\patch_vbios.py --input $stock --output $v19
+```
+
+After successful generation, select **Experimental ASUS video outputs** in
+40HXInstaller, click **Install selected** and choose the V19 file. Leave the
+DEVID checkbox clear. For stock `1F0B` the equivalent command is
+`.\40HXInstaller.exe -display-enable $v19`. For `1F06` or `1F07`, finish the
+swap and driver setup first, then use `-display-enable-swap $v19`. The
+installer's headless checks passed with `1F07` (36 SMs). Physical output
+with a swapped ID remains unverified.
+
+Cold-boot through **40HX Unlock**. Click **Check display setup** or run
+`.\40HXInstaller.exe -display-status` to check EFI, the driver and V19 without
+a monitor. Run `python .\display\verify_display_state.py --headless` to count
+the display IDs that the driver exposes for each GPU.
+If the installer confirms PDISP but cannot verify J5, inspect the
+`GEN3_DISPLAY_J5_IO` line in the newest EFI log. When updating only the
+EFI, keep ReBAR selected if in use and leave the display and DEVID boxes
+clear. The existing V19 profile and backup stay in place.
+To check a real signal, connect a monitor, confirm the picture
+and run `python .\display\verify_display_state.py`. Before changing the ID,
+driver or Gen3 settings, click **Restore display settings** or run
+`.\40HXInstaller.exe -display-disable` as Administrator and cold-boot.
+If necessary, boot the original Windows entry from another GPU for recovery.
+The display tools and EFI sequence adapt [cat3399's work](https://github.com/cat3399/cmp40hx-display-unlock/tree/4312b98896bf1a982a5256d29884c97b0601764b)
+under the MIT license included in `display/LICENSE`.
 
 ## After enabling DEVID swap
 

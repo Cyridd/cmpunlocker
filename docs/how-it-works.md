@@ -123,15 +123,17 @@ shadows that read `1` on the CMP card and `0` on GeForce TU106 cards:
 
 The unlock runs before the NVIDIA driver loads:
 
-1. Open three readable PLM gates (`0x0210e0`, `0x088ab4`, `0x08e1b0`) and
-   snapshot the 960 fuse-shadow registers.
+1. Open the three PCIe PLM gates (`0x0210e0`, `0x088ab4`, `0x08e1b0`) plus
+   `FLOORSWEEP_PLM` (`0x0210dc`) and snapshot the 960 fuse-shadow registers.
+   The Windows Rust EFI adds three PMGR gates only for the optional ASUS
+   display profile.
 2. Re-sense fuse Row 0 and Row 1 as zero with `DEBUGCTRL` bit 5 set. This clears
    the `DISABLE_SW_OVERRIDE` latch.
 3. Set `EN_SW_OVERRIDE`, restore the shadows that must keep their values so SEC2
    and GSP stay in production mode, and write `0` to the three Gen3 disable
    shadows.
-4. Apply the Gen3 XVE, XP_PL and XP3G policy, set `LnkCtl2.TLS = 3` and close the
-   three gates.
+4. Apply the Gen3 XVE, XP_PL and XP3G policy, set `LnkCtl2.TLS = 3` and close
+   all four gates (seven with the ASUS display profile).
 
 After the driver loads, an RM request (`NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED`,
 Gen2 and then Gen3) trains the link. On Windows the installer also sets
@@ -142,9 +144,12 @@ unlock is volatile and no fuse is programmed. Programming the fuses permanently
 would need a supply circuit (`FP_FUSE_GPU`) that stock ASUS CMP 40HX boards leave
 unpopulated.
 
-The Windows Rust EFI runs this by default, and the Linux pre-driver module runs
-it with `gen3=1`. The open-module patches do not include it. The evidence,
-including the negative probes, is in
+The Windows Rust EFI runs the four-gate Gen3 path by default. The
+[ASUS display profile](research/CMP40_DISPLAY_OUTPUT_PROBE.md) adds PDISP,
+clock setup and connector routing for a single matching board.
+The Linux pre-driver module retains its separate four-gate implementation and
+runs it with `gen3=1`. The open-module patches do not include it. The evidence,
+including the negative PCIe probes, is in
 [`PCIE_GEN3_CMP40HX_RESEARCH.md`](research/PCIE_GEN3_CMP40HX_RESEARCH.md).
 
 ## RT-core unlock

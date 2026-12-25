@@ -74,6 +74,7 @@ assembles a package into `release-fork/` from the following inputs:
 - `tools/uninstall40x/` - component-level cleanup and restore (`40HXUninstaller.exe`).
 - `tools/check40x/` - read-mostly status and diagnostic tool (`40HXCheck.exe`).
 - `tools/inst40hx/embed/40HXUNLK.EFI` - the UEFI unlock application.
+- [`display/`](display/) - VBIOS preparation, Windows display diagnostics and the MIT notice from cat3399's project.
 - [`release-files/`](release-files/) - documents and helpers that ship alongside
   the binaries: `make_usb_efi.bat` (FAT32 recovery USB),
   `EFI应急修复指南.md` (recovery guide), `README.md` (release readme).
@@ -237,9 +238,10 @@ Earlier installer builds were tested with an explicit GSP-OFF upgrade. With
 Gen2 login task left it at `0`.
 
 When upgrading, install the new EFI and the new installer together. The GUI
-recognizes an outdated ESP image and preselects Compute EFI. Only an explicit
-**Disable GSP** selection writes `EnableGpuFirmware=0` on the CMP40HX adapter,
-and a stale EFI blocks that change. Uninstall preserves the current value. If
+recognizes an outdated ESP image and preselects Compute EFI. The **Disable GSP**
+checkbox writes `EnableGpuFirmware=0` on the CMP40HX adapter. A stale EFI
+blocks that change. The optional display profile also disables GSP and saves
+the previous value for rollback. Ordinary uninstall preserves the GSP choice. If
 you use Secure Boot, sign the new EFI and select it with `-efi` or the signed
 sidecar described above.
 
@@ -261,6 +263,116 @@ The installer UI and log support three languages:
 
 `CMP40HX_LANG=en|ru|zh` can be used instead of the command-line option. The
 selection applies to the GUI and translated legacy log messages.
+
+## Experimental ASUS display output
+
+The optional profile targets one ASUS CG161P REV. 2.00 with original ID
+`10de:1f0b`, `SUBSYS_88041043` and a populated J5 (DVI-D with a passive HDMI
+adapter) or J1 (DisplayPort). Check the board and connector first. The PCI ID
+cannot identify missing components or a damaged port. Black screens, a failed
+driver start and firmware hangs are possible. Keep another GPU or remote
+access and a working recovery boot entry available.
+
+1. Install the current Compute EFI with Gen3 enabled and disable Fast Startup.
+   Start with the stock PCI ID if possible. To test a swapped ID, first
+   [complete the swap and driver installation](#after-enabling-devid-swap).
+   The reference board displayed a picture with `1F0B`. The installer's
+   [headless checks](../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#headless-boot-with-devid-swap)
+   passed with `1F07` (36 SMs). A picture remains unverified with either
+   swapped ID.
+2. Export the card's original VBIOS. Keep the original and the generated file
+   outside the release directory. Use 64-bit Python 3.9 or newer. The helper
+   accepts the reference 327,168-byte image or a 1,047,040-byte dump with
+   two identical copies. It refuses unknown hashes and existing output files.
+   **Never flash the generated image.**
+3. From the extracted ZIP, run the following in an elevated PowerShell window.
+   Set `$stock` and `$v19` to the source and new output filenames first.
+
+```powershell
+python .\display\patch_vbios.py --input $stock --output $v19
+```
+
+After the generator succeeds, open **40HXInstaller**. Select **Experimental
+ASUS video outputs**, click **Install selected** and choose the generated
+`.bin` file. Leave the DEVID checkbox clear even if a swap is already active.
+The installer detects the current ID and checks that the NVIDIA driver has
+started. Changing IDs and enabling display require separate installation
+passes because Windows assigns a different driver instance to the new ID.
+
+For command-line setup, choose one command based on the current ID.
+
+| Active device | Elevated PowerShell command |
+| --- | --- |
+| Stock `1F0B` | `.\40HXInstaller.exe -display-enable $v19` |
+| Swapped `1F06` (34 SM) or `1F07` (36 SM) | `.\40HXInstaller.exe -display-enable-swap $v19` |
+
+The swapped profile requires an enabled `DEVID.CFG` and a 3D controller
+(`CC_0302`). The same V19 file serves all three IDs. Leave its headers intact.
+Wait for the installer result. Both deployed EFI copies must match the
+selected image. With a custom signed image, use the same `-efi` argument or
+sidecar used at installation. The installer accepts V19 only. It saves the
+previous driver settings, writes the software `vbios` value and applies the
+reference RM settings, including GSP off and HDCP offload changes. Protected
+playback may be unavailable. It writes `DISPLAY.CFG` last. Full installation
+and the Gen3 logon task never opt in to display output.
+
+### Check the setup without a monitor
+
+Cold-boot through **40HX Unlock**. Keep the desktop on a second GPU. Click
+**Check display setup** or run `.\40HXInstaller.exe -display-status` as
+Administrator. The check reads the PCI ID, driver status, EFI policies,
+registry settings, V19 hash and the latest EFI log. It accepts a complete
+FULL log only if the checksum, display initialization record, device ID,
+SM count and Windows handoff agree. A missing EDID is expected with no cable.
+
+If the check reports a clock mismatch, look for `UTC_RTC`, `log-boot` and
+`DISPLAY.CFG-boot` in the installer log. The installer reads the Windows
+`RealTimeIsUniversal` setting to interpret the firmware timestamp. It leaves
+the Windows timestamp on `DISPLAY.CFG` unchanged. A stale log can explain
+what happened during an earlier boot. It cannot pass the current boot check.
+
+If PDISP initialized but J5 remains unconfirmed, check `GEN3_DISPLAY_J5_IO`
+in the EFI log. Older builds only recorded `ready=false`. To update the EFI
+with V19 already enabled, select **Compute + Gen3 EFI + firmware boot entry**
+and keep **Experimental ReBAR relocation** checked if ReBAR is in use.
+Leave the other boxes clear. Click **Install selected**, then cold-boot
+through **40HX Unlock**. The saved V19 settings and backup stay in place.
+
+A pass cannot establish that the driver used the override or that a
+connector delivers a signal.
+
+For a separate driver check, run `python .\display\verify_display_state.py --headless`.
+It asks NVAPI for the number of possible display IDs on each GPU, including
+disconnected outputs. Compare the CMP entry before and after enabling the
+profile. A zero count means the query returned no outputs. An NVAPI error
+means the count is unknown. If two adapters have the same name, this list
+alone cannot tell them apart.
+
+### Check a physical output
+
+For a monitor with DisplayPort input, connect J1 directly with a DisplayPort
+cable. For HDMI, the reference setup used J5 with a passive DVI-D to HDMI
+adapter. Start at 1080p60 with one monitor. Run
+`python .\display\verify_display_state.py` and check the active path, EDID,
+signal timing and scanline samples for the monitor attached to the CMP.
+The script also lists other GPUs. Confirm the picture on the actual monitor
+and check link stability. See the [board results and limits](../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md).
+
+### Roll back the display profile
+
+Click **Restore display settings** or run `.\40HXInstaller.exe -display-disable`
+as Administrator before disabling Gen3, switching the device ID or replacing
+the driver. Cold-boot again. The
+command clears the ESP opt-in and restores the saved values, including an
+absent GSP setting. Removing the EFI component also attempts this cleanup.
+If a setting changed independently, the installer keeps the backup and
+reports the conflict. Resolve it before retrying rollback.
+
+If EFI hangs, boot the original Windows entry or a recovery USB and rename
+`\EFI\40HX\DISPLAY.CFG` on the ESP. Remove any `--experimental-display`
+load option. Use the backup GPU and Windows Safe Mode if needed to run
+`-display-disable`. Skipping the EFI stage alone leaves the registry override
+in place.
 
 ## After enabling DEVID swap
 
@@ -297,6 +409,10 @@ image and the Gen2 experiment images ignore all of these options.
 40HXInstaller.exe -gen3-status    # print link speed, width and BAR1 size (read-only)
 40HXInstaller.exe -gen3-enable    # write GEN3.CFG, set RMPcieLinkSpeed, register the task
 40HXInstaller.exe -gen3-disable   # undo the three steps above
+40HXInstaller.exe -display-enable <v19.bin>       # configure the stock 1F0B display profile
+40HXInstaller.exe -display-enable-swap <v19.bin>  # use an existing 1F06 or 1F07 swap
+40HXInstaller.exe -display-status                 # check EFI, driver and V19 without a monitor
+40HXInstaller.exe -display-disable           # restore saved display settings
 40HXInstaller.exe -task           # set RMPcieLinkSpeed and register the Gen3 logon task
 40HXInstaller.exe -rebar          # opt in to experimental ReBAR
 40HXInstaller.exe -norebar        # clear the ReBAR opt-in

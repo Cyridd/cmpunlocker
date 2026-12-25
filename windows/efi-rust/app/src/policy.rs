@@ -17,31 +17,11 @@ pub fn rebar_requested() -> bool {
     let Ok(image) = protocol::<LoadedImage>(boot::image_handle()) else {
         return false;
     };
-    let policy = (|| {
-        let volume = image.device().ok_or(Status::NOT_FOUND)?;
-        let mut fs = protocol::<SimpleFileSystem>(volume)?;
-        let mut root = fs.open_volume().map_err(|e| e.status())?;
-        let mut file = root
-            .open(
-                cstr16!("\\EFI\\40HX\\REBAR.CFG"),
-                FileMode::Read,
-                FileAttribute::empty(),
-            )
-            .map_err(|e| e.status())?
-            .into_regular_file()
-            .ok_or(Status::UNSUPPORTED)?;
-        let mut data = [0; 64];
-        let bytes = file.read(&mut data).map_err(|e| e.status())?;
-        if bytes > data.len() {
-            return Err(Status::DEVICE_ERROR);
-        }
-        let parsed = cmp40_efi_core::rebar::file_policy(&data[..bytes]);
-        let mut extra = [0; 1];
-        if parsed.is_some() && file.read(&mut extra).map_err(|e| e.status())? != 0 {
-            return Ok(None);
-        }
-        Ok::<_, Status>(parsed)
-    })();
+    let policy = read_policy(
+        &image,
+        cstr16!("\\EFI\\40HX\\REBAR.CFG"),
+        cmp40_efi_core::rebar::file_policy,
+    );
     let file_enabled = matches!(policy, Ok(Some(true)));
     let enabled = cmp40_efi_core::rebar::requested(
         image.load_options_as_bytes().unwrap_or(&[]),
@@ -60,31 +40,11 @@ pub fn gen3_requested() -> bool {
     let Ok(image) = protocol::<LoadedImage>(boot::image_handle()) else {
         return false;
     };
-    let policy = (|| {
-        let volume = image.device().ok_or(Status::NOT_FOUND)?;
-        let mut fs = protocol::<SimpleFileSystem>(volume)?;
-        let mut root = fs.open_volume().map_err(|e| e.status())?;
-        let mut file = root
-            .open(
-                cstr16!("\\EFI\\40HX\\GEN3.CFG"),
-                FileMode::Read,
-                FileAttribute::empty(),
-            )
-            .map_err(|e| e.status())?
-            .into_regular_file()
-            .ok_or(Status::UNSUPPORTED)?;
-        let mut data = [0; 64];
-        let bytes = file.read(&mut data).map_err(|e| e.status())?;
-        if bytes > data.len() {
-            return Err(Status::DEVICE_ERROR);
-        }
-        let parsed = cmp40_efi_core::gen3::file_policy(&data[..bytes]);
-        let mut extra = [0; 1];
-        if parsed.is_some() && file.read(&mut extra).map_err(|e| e.status())? != 0 {
-            return Ok(None);
-        }
-        Ok::<_, Status>(parsed)
-    })();
+    let policy = read_policy(
+        &image,
+        cstr16!("\\EFI\\40HX\\GEN3.CFG"),
+        cmp40_efi_core::gen3::file_policy,
+    );
     let file_policy = policy.ok().flatten();
     let enabled =
         cmp40_efi_core::gen3::requested(image.load_options_as_bytes().unwrap_or(&[]), file_policy);
@@ -97,35 +57,42 @@ pub fn gen3_requested() -> bool {
 }
 
 #[cfg(feature = "unlock")]
+fn read_policy<T>(
+    image: &LoadedImage,
+    path: &uefi::CStr16,
+    parse: fn(&[u8]) -> Option<T>,
+) -> Result<Option<T>, Status> {
+    let volume = image.device().ok_or(Status::NOT_FOUND)?;
+    let mut fs = protocol::<SimpleFileSystem>(volume)?;
+    let mut root = fs.open_volume().map_err(|e| e.status())?;
+    let mut file = root
+        .open(path, FileMode::Read, FileAttribute::empty())
+        .map_err(|e| e.status())?
+        .into_regular_file()
+        .ok_or(Status::UNSUPPORTED)?;
+    let mut data = [0; 64];
+    let bytes = file.read(&mut data).map_err(|e| e.status())?;
+    if bytes > data.len() {
+        return Err(Status::DEVICE_ERROR);
+    }
+    let parsed = parse(&data[..bytes]);
+    let mut extra = [0; 1];
+    if parsed.is_some() && file.read(&mut extra).map_err(|e| e.status())? != 0 {
+        return Ok(None);
+    }
+    Ok(parsed)
+}
+
+#[cfg(feature = "unlock")]
 pub fn devid_swap_requested() -> bool {
     let Ok(image) = protocol::<LoadedImage>(boot::image_handle()) else {
         return false;
     };
-    let policy = (|| {
-        let volume = image.device().ok_or(Status::NOT_FOUND)?;
-        let mut fs = protocol::<SimpleFileSystem>(volume)?;
-        let mut root = fs.open_volume().map_err(|e| e.status())?;
-        let mut file = root
-            .open(
-                cstr16!("\\EFI\\40HX\\DEVID.CFG"),
-                FileMode::Read,
-                FileAttribute::empty(),
-            )
-            .map_err(|e| e.status())?
-            .into_regular_file()
-            .ok_or(Status::UNSUPPORTED)?;
-        let mut data = [0; 64];
-        let bytes = file.read(&mut data).map_err(|e| e.status())?;
-        if bytes > data.len() {
-            return Err(Status::DEVICE_ERROR);
-        }
-        let parsed = cmp40_efi_core::gen3::devid_file_policy(&data[..bytes]);
-        let mut extra = [0; 1];
-        if parsed.is_some() && file.read(&mut extra).map_err(|e| e.status())? != 0 {
-            return Ok(None);
-        }
-        Ok::<_, Status>(parsed)
-    })();
+    let policy = read_policy(
+        &image,
+        cstr16!("\\EFI\\40HX\\DEVID.CFG"),
+        cmp40_efi_core::gen3::devid_file_policy,
+    );
     let file_policy = policy.ok().flatten();
     let enabled = cmp40_efi_core::gen3::devid_swap_requested(
         image.load_options_as_bytes().unwrap_or(&[]),
@@ -137,6 +104,32 @@ pub fn devid_swap_requested() -> bool {
         enabled
     );
     enabled
+}
+
+#[cfg(feature = "unlock")]
+pub fn display_requested(swap: bool) -> cmp40_efi_core::gen3::Profile {
+    use cmp40_efi_core::gen3::{self, Profile};
+    let Ok(image) = protocol::<LoadedImage>(boot::image_handle()) else {
+        return Profile::Standard;
+    };
+    let policy = read_policy(
+        &image,
+        cstr16!("\\EFI\\40HX\\DISPLAY.CFG"),
+        gen3::display_policy,
+    );
+    let profile = gen3::display_profile(
+        image.load_options_as_bytes().unwrap_or(&[]),
+        policy.ok().flatten(),
+        swap,
+    );
+    crate::cprintln!(
+        "CMPUNLOCKER-DISPLAY: POLICY file={:?} requested={} swap={} profile={:?}",
+        policy.map(|file| file.map(|p| p != Profile::Standard)),
+        profile != Profile::Standard,
+        swap,
+        profile
+    );
+    profile
 }
 
 pub fn options() -> Result<UnlockOptions, Status> {

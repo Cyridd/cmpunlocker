@@ -65,6 +65,12 @@ func verifyDevidImages(selected []byte, primary, fallback string) error {
 // swap in \EFI\40HX\DEVID.CFG (auto: 36 SM -> 0x1f07 RTX 2070, 34 SM -> 0x1f06
 // RTX 2060 SUPER). Requires GEN3 volatile fuse-shadow unlock to be active.
 func applyDevidSwapOption(enable bool) bool {
+	unlock, err := hxcore.LockDisplayPolicy()
+	if err != nil {
+		fmt.Println("  [DEVID]", err)
+		return false
+	}
+	defer unlock()
 	esp := hxcore.MountESP()
 	if esp == "" {
 		fmt.Println(tr(
@@ -75,6 +81,9 @@ func applyDevidSwapOption(enable bool) bool {
 		return false
 	}
 	defer hxcore.UnmountESP(esp)
+	if displayBlocksChange(esp) {
+		return false
+	}
 
 	if enable {
 		selected, _, err := resolveEFIPayload()
@@ -197,6 +206,12 @@ func removeLegacyGen2Artifacts() {
 //   - NVIDIA RM adapter registry key RMPcieLinkSpeed=0x5 (or cleanup when disabled)
 //   - SYSTEM logon task running `40HXInstaller.exe -gen3 -silent` (no third-party driver)
 func applyGen3BootOption(enable bool) bool {
+	unlock, err := hxcore.LockDisplayPolicy()
+	if err != nil {
+		fmt.Println("  [Gen3]", err)
+		return false
+	}
+	defer unlock()
 	esp := hxcore.MountESP()
 	if esp == "" {
 		fmt.Println(tr(
@@ -207,6 +222,9 @@ func applyGen3BootOption(enable bool) bool {
 		return false
 	}
 	defer hxcore.UnmountESP(esp)
+	if !enable && displayBlocksChange(esp) {
+		return false
+	}
 
 	if enable {
 		selected, _, err := resolveEFIPayload()

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -30,6 +31,7 @@ var (
 type efiLog struct {
 	name, prefix, control string
 	data                  []byte
+	modified              time.Time
 }
 
 // Hold each directory open without delete sharing so it cannot be replaced
@@ -77,6 +79,7 @@ type logScanMode int
 
 const (
 	inspectLatestLog logScanMode = iota
+	inspectDisplayLog
 	removeOwnedLogs
 )
 
@@ -129,6 +132,9 @@ func visitManagedLogs(esp string, mode logScanMode, visit func(efiLog, *os.File)
 		header := logHeader.FindSubmatch(line)
 		if !ok || header == nil || string(header[2]) != gen[1] {
 			file.Close()
+			if mode == inspectDisplayLog {
+				return found, fmt.Errorf("incomplete EFI log header in %s", name)
+			}
 			continue
 		}
 		err = visit(efiLog{name: name, prefix: string(header[1]), control: string(header[3])}, file)
@@ -156,6 +162,10 @@ func removeManagedLogs(esp string) (int, error) {
 }
 
 func readEfiLog(esp string) (efiLog, error) {
+	return readEfiLogMode(esp, inspectLatestLog)
+}
+
+func readEfiLogMode(esp string, mode logScanMode) (efiLog, error) {
 	var log efiLog
 	_, err := os.Stat(filepath.Join(esp, "EFI", "40HX", "40HXUNLK.EFI"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -164,7 +174,14 @@ func readEfiLog(esp string) (efiLog, error) {
 	if err != nil {
 		return log, err
 	}
-	found, err := visitManagedLogs(esp, inspectLatestLog, func(record efiLog, file *os.File) error {
+	found, err := visitManagedLogs(esp, mode, func(record efiLog, file *os.File) error {
+		if mode == inspectDisplayLog {
+			info, err := file.Stat()
+			if err != nil {
+				return err
+			}
+			record.modified = info.ModTime()
+		}
 		data, err := io.ReadAll(io.LimitReader(file, efiLogBudget+1))
 		if err != nil {
 			return err
@@ -178,6 +195,9 @@ func readEfiLog(esp string) (efiLog, error) {
 	})
 	if found != 0 || err != nil {
 		return log, err
+	}
+	if mode == inspectDisplayLog {
+		return log, errNoEfiLog
 	}
 	log.name = "40hx_log.txt"
 	file, err := openLogNode(filepath.Join(esp, log.name), false, false)

@@ -11,8 +11,10 @@ use crate::{
 use alloc::vec::Vec;
 use cmp40_efi_core::{
     allocation::HighSlots,
+    gen3::Profile,
     metadata::{self, DmaAddresses, SignatureKind, WprMetadata},
     options::UnlockOptions,
+    pci::Config,
     radix::RadixPlan,
     state::{Control, Snapshot, SS0_FULL, SS1_FULL},
     timer::{self, Rtc},
@@ -25,7 +27,7 @@ use uefi::{boot, Handle, Status};
 struct RunOptions {
     boot: UnlockOptions,
     rebar: bool,
-    gen3: bool,
+    gen3: Option<Profile>,
     devid_swap: bool,
     #[cfg(feature = "gen2-experiment")]
     gen2: Action,
@@ -159,10 +161,15 @@ fn entry_variant(
     #[cfg(not(feature = "gen2-experiment"))]
     let gen3_requested = control == Control::Full && policy::gen3_requested();
     let devid_swap = gen3_requested && policy::devid_swap_requested();
-    let options = RunOptions {
+    let display = if gen3_requested {
+        policy::display_requested(devid_swap)
+    } else {
+        Profile::Standard
+    };
+    let mut options = RunOptions {
         boot: options,
         rebar: rebar_requested,
-        gen3: gen3_requested,
+        gen3: gen3_requested.then_some(Profile::Standard),
         devid_swap,
         #[cfg(feature = "gen2-experiment")]
         gen2: action,
@@ -175,6 +182,19 @@ fn entry_variant(
             return status;
         }
     };
+    if display != Profile::Standard {
+        let subsystem = gpus
+            .first_mut()
+            .map_or(u32::MAX, |gpu| gpu.read32(gpu.bdf, 0x2c));
+        options.gen3 = Some(display.on_board(gpus.len(), subsystem));
+        crate::cprintln!(
+            "CMPUNLOCKER-DISPLAY: targets={} subsystem={:08x} devid_swap={} profile={:?}",
+            gpus.len(),
+            subsystem,
+            devid_swap,
+            options.gen3
+        );
+    }
     if gpus.len() > 1 {
         crate::cprintln!("CMPUNLOCKER: TARGET_COUNT {}", gpus.len());
     }
@@ -283,6 +303,10 @@ fn run(
     ))?;
     output.write(format_args!(
         "CMPUNLOCKER-GEN3: POLICY requested={}\n",
+        options.gen3.is_some()
+    ))?;
+    output.write(format_args!(
+        "CMPUNLOCKER-DISPLAY: profile={:?}\n",
         options.gen3
     ))?;
     if gpus.len() > 1 {
@@ -387,7 +411,9 @@ fn unlock_one(
         booter_wait: None,
         fwsec_result: None,
     };
-    let gen3_gates = options.gen3.then(|| gen3::capture_gates(&mut io.mmio));
+    let gen3_gates = options
+        .gen3
+        .map(|profile| gen3::capture_gates(&mut io.mmio, profile));
     let mut txn = Transaction::new();
     // Retain even a preparation/checkpoint failure's captured observations.
     let native_result = (|| {
@@ -443,24 +469,28 @@ fn unlock_one(
         io.trace.last_read(reg::SEC2 + reg::MBOX0), io.trace.last_read(reg::GSP + reg::CPU),
     ))
     })();
-    output.retain_trace("UNLOCK", io.trace)?;
-    if native_result.is_err() {
+    // Logging and allocation can also fail between native completion and gate closure.
+    let finish = (|| {
+        output.retain_trace("UNLOCK", io.trace)?;
+        native_result?;
+        if iommu.is_active() {
+            let unmapped = iommu.unmap_all();
+            output.write(format_args!("IOMMU_UNMAPPED count={}\n", unmapped))?;
+        }
+        output.checkpoint(format_args!("CMPUNLOCKER: NATIVE_READY {:?}\n", control))?;
+        if let Some(ref gates) = gen3_gates {
+            gen3::execute(pci, &mut io.mmio, gates, options.devid_swap, output)
+        } else {
+            output.write(format_args!(
+                "CMPUNLOCKER-GEN3: SKIPPED no effective opt-in\n"
+            ))
+        }
+    })();
+    if let Err(status) = finish {
         if let Some(ref gates) = gen3_gates {
             gen3::recover_gates(&mut io.mmio, gates, output);
         }
-        return native_result;
-    }
-    if iommu.is_active() {
-        let unmapped = iommu.unmap_all();
-        output.write(format_args!("IOMMU_UNMAPPED count={}\n", unmapped))?;
-    }
-    output.checkpoint(format_args!("CMPUNLOCKER: NATIVE_READY {:?}\n", control))?;
-    if let Some(ref gates) = gen3_gates {
-        gen3::execute(pci, &mut io.mmio, gates, options.devid_swap, output)?;
-    } else {
-        output.write(format_args!(
-            "CMPUNLOCKER-GEN3: SKIPPED no effective opt-in\n"
-        ))?;
+        return Err(status);
     }
     #[cfg(feature = "gen2-experiment")]
     let gen2_watch = crate::gen2::execute(pci, &mut io.mmio, output, options.gen2)?;
@@ -485,7 +515,7 @@ fn prepare_and_execute(
     slots: &mut HighSlots,
     output: &mut Output,
     image: ComputeImage,
-    gen3_requested: bool,
+    gen3_profile: Option<Profile>,
 ) -> Result<(), Status> {
     let boot0 = io.read32(0);
     let initial = Snapshot {
@@ -526,16 +556,18 @@ fn prepare_and_execute(
     timer::seed(io, rtc);
     let mut payload = Dma::allocate(slots, metadata::PAYLOAD_BYTES)?;
     payload.copy(image.payload);
-    if gen3_requested {
+    if let Some(profile) = gen3_profile {
         let slice: &mut [u8; metadata::PAYLOAD_BYTES] = payload
             .bytes_mut()
             .get_mut(..metadata::PAYLOAD_BYTES)
             .and_then(|s| s.try_into().ok())
             .ok_or(Status::INVALID_PARAMETER)?;
-        cmp40_efi_core::gen3::apply_gate_payload(slice).map_err(|_| Status::INVALID_PARAMETER)?;
-        output.write(format_args!(
-            "GEN3_PAYLOAD 4gate=true sha256=a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878\n"
-        ))?;
+        cmp40_efi_core::gen3::apply_gate_payload(profile, slice)
+            .map_err(|_| Status::INVALID_PARAMETER)?;
+        output.hex_line(
+            format_args!("GEN3_PAYLOAD {}gate=true sha256=", profile.gates().len()),
+            &profile.digest(),
+        )?;
     }
     payload.map_iommu(iommu, false)?;
     io.flush();

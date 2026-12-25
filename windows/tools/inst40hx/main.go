@@ -54,6 +54,11 @@ func main() {
 	initLanguage()
 	setupLog("40HX_installer.log")
 	normalizeEFIArg()
+	if len(os.Args) > 2 && (os.Args[1] == displayStock || os.Args[1] == displaySwap) && !strings.HasPrefix(os.Args[2], "-") {
+		if path, err := filepath.Abs(os.Args[2]); err == nil {
+			os.Args[2] = path
+		}
+	}
 
 	if len(os.Args) <= 1 || (len(os.Args) == 2 && os.Args[1] == "-elevated") {
 		runGUI()
@@ -97,6 +102,24 @@ func main() {
 		return
 	case "-gen3-disable":
 		if !applyGen3BootOption(false) {
+			os.Exit(1)
+		}
+		return
+	case displayStock, displaySwap, displayOff, displayStatus:
+		var image []byte
+		if os.Args[1] == displayStock || os.Args[1] == displaySwap {
+			path := ""
+			if len(os.Args) > 2 && !strings.HasPrefix(os.Args[2], "-") {
+				path = os.Args[2]
+			}
+			var err error
+			image, err = readDisplayImage(path)
+			if err != nil {
+				reportDisplay("", err)
+				os.Exit(1)
+			}
+		}
+		if !reportDisplay(displayOption(os.Args[1], image)) {
 			os.Exit(1)
 		}
 		return
@@ -288,6 +311,10 @@ func printHelp() {
 	fmt.Println(tr("         40HXInstaller.exe -gen3-status # read-only PCIe link status via RM", "         40HXInstaller.exe -gen3-status # статус PCIe через RM (только чтение)", "        40HXInstaller.exe -gen3-status # 通过 RM 只读查询 PCIe 状态"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3-enable # enable GEN3.CFG + RMPcieLinkSpeed=0x5 + logon task", "         40HXInstaller.exe -gen3-enable # включить GEN3.CFG + RMPcieLinkSpeed=0x5 + задачу", "        40HXInstaller.exe -gen3-enable # 启用 GEN3.CFG + RMPcieLinkSpeed=0x5 + 登录任务"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3-disable# disable Gen3 opt-in and clean task/registry", "         40HXInstaller.exe -gen3-disable# отключить Gen3 и очистить реестр/задачу", "        40HXInstaller.exe -gen3-disable# 关闭 Gen3 并清理注册表/任务"))
+	fmt.Println("         40HXInstaller.exe -display-enable <v19.bin>       #", tr("experimental ASUS display, GSP off", "экспериментальные видеовыходы ASUS, GSP выкл.", "实验性 ASUS 显示输出，关闭 GSP"))
+	fmt.Println("         40HXInstaller.exe -display-enable-swap <v19.bin>  #", tr("active 1F06/1F07 driver only", "только с работающим драйвером 1F06/1F07", "仅适用于已启动的 1F06/1F07 驱动"))
+	fmt.Println("         40HXInstaller.exe -display-status                 #", tr("check EFI, driver and V19 without a monitor", "проверить EFI, драйвер и V19 без монитора", "无需显示器即可检查 EFI、驱动和 V19"))
+	fmt.Println("         40HXInstaller.exe -display-disable                #", tr("restore display settings", "вернуть настройки видеовыходов", "还原显示设置"))
 	fmt.Println(tr("         40HXInstaller.exe -devid-swap  # enable auto DEVID swap (36 SM->RTX 2070, 34 SM->RTX 2060S)", "         40HXInstaller.exe -devid-swap  # включить авто-свап DEVID (36 SM->RTX 2070, 34 SM->RTX 2060S)", "        40HXInstaller.exe -devid-swap  # 启用自动 DEVID 切换 (36 SM->RTX 2070, 34 SM->RTX 2060S)"))
 	fmt.Println(tr("         40HXInstaller.exe -nodevid-swap# disable DEVID swap (keep stock 10de:1f0b)", "         40HXInstaller.exe -nodevid-swap# отключить свап DEVID (оставить стоковый 10de:1f0b)", "        40HXInstaller.exe -nodevid-swap# 关闭 DEVID 切换 (保持原生 10de:1f0b)"))
 	fmt.Println(tr("         40HXInstaller.exe -rebar       # opt into experimental ReBAR (8 GB BAR1)", "         40HXInstaller.exe -rebar       # включить экспериментальный ReBAR (BAR1 8 ГБ)", "        40HXInstaller.exe -rebar       # 启用实验性 ReBAR (8 GB BAR1)"))
@@ -482,6 +509,12 @@ func applyPowerSettings() []string {
 }
 
 func installEFI() bool {
+	unlock, err := hxcore.LockDisplayPolicy()
+	if err != nil {
+		fmt.Println("  [EFI]", err)
+		return false
+	}
+	defer unlock()
 	fmt.Println(tr("    · Deploying the unlock EFI to the system EFI partition (dual-path)...", "    · Развёртывание разблокировочного EFI в системный раздел EFI (два пути)...", "    · 部署解锁 EFI 到系统 EFI 分区(双路)..."))
 	esp := hxcore.MountESP()
 	if esp == "" {
@@ -773,6 +806,11 @@ func uninstall() {
 }
 
 func status() {
+	if managed, err := hxcore.DisplayManaged(); err == nil {
+		fmt.Printf(tr("[Display] Managed V19 registry backup present=%t\n", "[Display] Резервная копия настроек V19 в реестре=%t\n", "[Display] V19 注册表备份存在=%t\n"), managed)
+	} else {
+		fmt.Println(tr("[Display] Cannot check V19 registry backup", "[Display] Не удалось проверить резервную копию настроек V19", "[Display] 无法检查 V19 注册表备份"), err)
+	}
 	fmt.Println(tr("=== 40HX unlock status ===", "=== Статус разблокировки 40HX ===", "=== 40HX 解锁状态 ==="))
 	gpuOK := hxcore.FindGPU()
 	sb := hxcore.SecureBootOn()

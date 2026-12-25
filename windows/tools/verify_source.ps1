@@ -50,6 +50,15 @@ if (!(Test-Path -LiteralPath (Join-Path $directory 'tools/inst40hx/go.mod') -Pat
 $embedded = 'tools/inst40hx/embed/40HXUNLK.EFI'
 $required = @(
     $embedded,
+    'display/LICENSE',
+    'display/patch_vbios.py',
+    'display/verify_display_state.py',
+    'efi-rust/core/src/gen3/display.rs',
+    'tools/40hxcore/display/profile.go',
+    'tools/40hxcore/display/target.go',
+    'tools/40hxcore/display/status.go',
+    'tools/40hxcore/display_windows.go',
+    'tools/inst40hx/display_boot.go',
     'efi-rust/Cargo.toml',
     'efi-rust/Cargo.lock',
     'efi-rust/core/src/lib.rs',

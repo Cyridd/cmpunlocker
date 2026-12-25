@@ -117,4 +117,13 @@ sudo ./install.sh --no-download
 
 ## Both platforms
 
-- CMP 40HX has no normal display outputs. Graphics use therefore requires a suitable headless, secondary-GPU, remote-display or similar setup.
+- The [experimental Windows display profile](../windows/README.md#experimental-asus-display-output)
+  requires a single ASUS CG161P REV. 2.00 (`10de:1f0b`, `SUBSYS_88041043`),
+  a matching stock VBIOS and populated J5 or J1. It requires Gen3 and turns
+  GSP off. The reference tests used the stock ID. The installer also accepts
+  an active `1F06` or `1F07` swap with `CC_0302` and a working NVIDIA driver.
+  The [headless checks](research/CMP40_DISPLAY_OUTPUT_PROBE.md#headless-boot-with-devid-swap)
+  passed on hardware with `1F07` (36 SMs). The `1F06` profile (34 SMs) still
+  needs a hardware test. A picture remains unverified with either swapped ID.
+  Keep a second GPU or remote access available. The Linux pre-driver module
+  has no display stage.
