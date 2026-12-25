@@ -10,12 +10,20 @@ import tempfile
 import unittest
 from fetch_artifacts import MANIFEST, inputs
 from generate_v67 import extract_member
-from prepare import (PAYLOAD, FULL_NAME, ZERO_NAME, AUDIT_NAME, AUDIT_GATES,
+from prepare import (PAYLOAD, FULL_NAME, ZERO_NAME, AUDIT_NAME, AUDIT_GATES, AUDIT_SHA256,
                      AUDIT_TAIL_OFFSET, AUDIT_TAIL_END, audit_payload, checked,
                      selector_payloads)
 
 
 class PayloadTests(unittest.TestCase):
+    def test_audit_pins_match_module_and_manifest(self):
+        manifest = json.loads(MANIFEST.read_text())
+        self.assertEqual(manifest["cmp40hx_payloads"][AUDIT_NAME], AUDIT_SHA256)
+        self.assertEqual(tuple(int(g, 16) for g in manifest["l3_audit_gates"]), AUDIT_GATES)
+        header = (MANIFEST.parents[1] / "kernel/asset_hashes.h").read_text()
+        digest = ",".join(f"0x{byte:02x}" for byte in bytes.fromhex(AUDIT_SHA256))
+        self.assertIn(f'{{"{AUDIT_NAME}",64000,{{{digest}}}}}', "".join(header.split()))
+
     def test_control_changes_only_selector_bytes(self):
         full = PAYLOAD.read_bytes()
         pair = selector_payloads(full)

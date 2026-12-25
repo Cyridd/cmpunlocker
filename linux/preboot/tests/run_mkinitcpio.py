@@ -5,8 +5,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "firmware"))
+from prepare import AUDIT_NAME, PAYLOAD, audit_payload
 
 
 HOOK = Path(__file__).resolve().parents[1] / "mkinitcpio/cmp40-unlock"
@@ -65,6 +69,35 @@ mkdir -p "$TEST_PARAMETERS"
 
 
 class HookTests(unittest.TestCase):
+    def test_audit_firmware(self):
+        audit = audit_payload(PAYLOAD.read_bytes())
+        api = BUILD_API.replace("second.bin", AUDIT_NAME)
+        for valid in (True, False):
+            with self.subTest(valid=valid), tempfile.TemporaryDirectory(prefix="cmp40-audit-") as directory:
+                root = Path(directory)
+                firmware = root / "firmware/cmp40-preboot/610.43.03"
+                firmware.mkdir(parents=True)
+                (firmware / "first.bin").write_text("fixture\n")
+                (firmware / AUDIT_NAME).write_bytes(audit if valid else bytes(len(audit)))
+                hook = root / "hook"
+                hook.write_text(SOURCE.replace("/usr/lib/firmware", str(root / "firmware")))
+                image = root / "image"
+                image.mkdir()
+                result = subprocess.run(
+                    ["bash", "-c", api, "test", str(hook)], capture_output=True, text=True,
+                    env={**os.environ, "BUILDROOT": str(image), "TEST_CONFIG": "success",
+                         "TEST_MODULE": "present"},
+                )
+                self.assertEqual(result.returncode, 0, result)
+                unit = image / "usr/lib/systemd/system/cmp40-unlock.service"
+                self.assertEqual(unit.exists(), valid, result)
+                self.assertEqual((image / "manifest").exists(), valid, result)
+                if valid:
+                    self.assertEqual((image / firmware.relative_to("/") / AUDIT_NAME).read_bytes(), audit)
+                else:
+                    self.assertIn("SHA-256", result.stdout)
+                    self.assertIn(AUDIT_NAME, result.stdout)
+
     def test_build(self):
         for case in ("success", "missing-module", "missing-firmware", "empty-firmware",
                      "no-systemd", "early-module"):

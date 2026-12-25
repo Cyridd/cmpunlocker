@@ -81,7 +81,8 @@ Install only the pre-driver module and its firmware:
 
 ```bash
 sudo install -d /lib/firmware/cmp40-preboot/610.43.03
-sudo cp linux/preboot/build/assets/* /lib/firmware/cmp40-preboot/610.43.03/
+sudo install -m 0644 linux/preboot/build/assets/*.bin \
+  linux/preboot/build/assets/NVIDIA-FIRMWARE-LICENSE.txt /lib/firmware/cmp40-preboot/610.43.03/
 sudo install -d /lib/modules/"$(uname -r)"/extra
 sudo install -m 0644 linux/preboot/kernel/cmp40_preboot.ko /lib/modules/"$(uname -r)"/extra/
 sudo depmod -a
@@ -266,9 +267,27 @@ workload stability.
 
 A missing per-kernel module or a missing or empty firmware file produces a
 build warning and omits the unlock from that image. Rebuild and reinstall the
-module after kernel updates, then regenerate the initramfs. At boot, the
-wrapper skips an absent or ambiguous CMP, a driver-owned card, or an already
-loaded NVIDIA/preboot module without attempting unlock.
+module after kernel updates, then regenerate the initramfs.
+
+Both versions of `v67-tu106-l3-audit-610.43.03.bin` are 64,000 bytes long.
+On a Gen3 boot, the current module rejects the old file with
+`asset SHA-256 check` and `error=-74`. The hook checks the digest during
+image creation. If it fails, the hook warns and omits the unlock service
+for all boot modes.
+
+To refresh the file and hook, run these commands from the same checkout
+used to build the module. Then rebuild and inspect the image selected by
+the bootloader.
+
+```bash
+python3 linux/preboot/firmware/prepare.py
+asset=v67-tu106-l3-audit-610.43.03.bin
+sudo install -m 0644 "linux/preboot/build/assets/$asset" /usr/lib/firmware/cmp40-preboot/610.43.03/
+sudo install -Dm644 linux/preboot/mkinitcpio/cmp40-unlock /etc/initcpio/install/cmp40-unlock
+```
+
+At boot, the wrapper skips an absent or ambiguous CMP, a driver-owned card,
+or an already loaded NVIDIA/preboot module without attempting unlock.
 
 Before an attempt, the wrapper creates
 `/run/modprobe.d/cmp40-block-nvidia.conf` to block normal modprobe loads of
@@ -503,8 +522,8 @@ PCIe link management settles; `cmp40_pcie_speed` retries transient statuses
 The `mkinitcpio`, `dracut`, and `initramfs-tools` hooks keep `gen3=0` by
 default. To run the volatile Gen3 fuse-shadow unlock automatically at boot:
 
-1. Rebuild and install `cmp40_preboot`, the 3-gate `v67-tu106-l3-audit-610.43.03.bin`
-   asset, and your initramfs image.
+1. Install `cmp40_preboot` and the 4-gate `v67-tu106-l3-audit-610.43.03.bin`
+   from the same revision, then rebuild the initramfs.
 2. Add `cmp40.gen3` to the kernel command line. The initramfs wrapper passes
    `gen3=1` and checks `gen3_ready=Y` before removing the driver failure guard.
 3. Configure NVIDIA Gen3 registry parameters in `/etc/modprobe.d/`:

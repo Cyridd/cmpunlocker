@@ -4,6 +4,8 @@
 
 build() {
     local fwdir=/usr/lib/firmware/cmp40-preboot/610.43.03 f firmware
+    # The old and current Gen3 payloads share a filename and size.
+    local audit_sha256=a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878
 
     if [[ " ${HOOKS[*]} " != *" base "* || " ${HOOKS[*]} " != *" systemd "* ]]; then
         error "cmp40-unlock requires the base and systemd hooks"
@@ -30,6 +32,12 @@ build() {
     while IFS= read -r f; do
         if [[ ! -s /usr/lib/firmware/$f ]]; then
             warning "cmp40-unlock: firmware /usr/lib/firmware/$f is missing or empty; unlock skipped"
+            return 0
+        fi
+        if [[ ${f##*/} == v67-tu106-l3-audit-610.43.03.bin ]] &&
+            ! sha256sum --check --status <<<"$audit_sha256  /usr/lib/firmware/$f"; then
+            warning "cmp40-unlock: SHA-256 check failed for /usr/lib/firmware/$f (expected $audit_sha256). Unlock skipped."
+            warning "Run 'python3 linux/preboot/firmware/prepare.py', reinstall the generated file and rerun mkinitcpio."
             return 0
         fi
     done <<< "$firmware"
@@ -164,8 +172,9 @@ udev. Requires base and systemd; place it after modconf and after autodetect
 when autodetect is present. Do not list cmp40_preboot in MODULES.
 
 Install cmp40_preboot for each kernel and its firmware under
-/usr/lib/firmware/cmp40-preboot/610.43.03. Missing module or firmware files
-skip the unlock with a build warning. Verify the generated image before boot.
+/usr/lib/firmware/cmp40-preboot/610.43.03. The hook warns and skips the unlock
+if the module or firmware is missing or the Gen3 payload fails its SHA-256
+check. Verify the generated image before boot.
 
 Add cmp40.skip to the kernel command line to bypass the unlock for one boot.
 Add cmp40.gen3 to enable volatile pre-driver PCIe Gen3, RT, and non-defective
