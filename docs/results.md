@@ -182,7 +182,7 @@ Windows, NVIDIA `621.01`, Rust EFI plus the RM speed request: the link trained t
 `8.0 GT/s x16`. [OpenCL-Benchmark](https://github.com/ProjectPhysX/OpenCL-Benchmark) reported `12.80 GB/s` send, `12.59 GB/s` receive
 and `28.85 TIOPs/s` INT8 `dp4a` (with an 800 mV undervolt at 1755 MHz). A
 30-minute Cyberpunk 2077 session produced no PCIe errors in HWiNFO64. These are
-single-system observations from [the Rust EFI guide](../windows/efi-rust/README.md#default-volatile-pcie-gen3-unlock);
+single-system observations from [the Rust EFI guide](../windows/efi-rust/README.md#fuse-stage);
 the driverless installer GUI and checker are not covered by them.
 
 ### RT-core unlock

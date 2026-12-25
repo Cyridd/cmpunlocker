@@ -33,9 +33,8 @@ unsafe Rust. It provides:
   header/table CRC checks and checked partition bounds.
 - The C EFI's 8 GiB BAR1/BAR3 relocation, upstream-bridge window changes,
   memory-map and bridge conflict checks, sizing/readback and rollback.
-- An optional Gen2 experiment with masked policy preparation, live capability
-  checks, GPU-only leaf-bus validation and one immediate-port retrain.
-- An experimental PDISP/UPHY/PMGR probe for ASUS boards during Gen3 setup.
+- A mandatory Fuse stage in FULL for compute, RT cores and PCIe Gen3 support.
+  DEVID swap and the ASUS display profile are optional.
   The compute and PCIe tests do not verify display output.
 
 ## FULL/ZERO images
@@ -45,7 +44,7 @@ Build in this directory using the pinned inputs already used by the C loader:
 ```bash
 cargo build --locked --offline --release --target x86_64-unknown-uefi -p cmp40-efi -p cmp40-efi-boot-fixture --features unlock,adapters
 python3 tests/test_assets.py
-python3 tests/qemu_smoke.py --unlock --adapters --raw
+python3 tests/qemu_smoke.py --unlock --adapters --raw --rebar --fuse
 python3 tests/package_unlock.py
 ```
 
@@ -126,7 +125,7 @@ The [logging policy and test procedure](LOGGING_POLICY.md) describe the format,
 bounded host decoder, managed ownership/completion records and separate
 `--optimize` USB package with a frozen logging-r1 FULL control. Buffered 4 KiB
 writes preserve checkpoint verification, and a failed batch is never replayed.
-Gen2/ReBAR trace capacities follow conservative topology bounds; compute unlock keeps
+Fuse and ReBAR trace capacities follow conservative topology bounds; compute unlock keeps
 its previous capture limit. Radix tables are built on already initialized DMA
 leaves, avoiding a duplicate 28 MiB zero pass. Raw loading batches aligned
 reads and adjacent FAT clusters without bypassing chain checks.
@@ -145,122 +144,28 @@ print `BOOTER_FAILURE` with the exact gate/register/observed/expected value,
 using existing reads. Incompatible handoff options are refused. Use the
 [physical test guide](tests/UNLOCK_HARDWARE.md) for changed GPU variants.
 
-## Experimental pre-driver Gen2
+## Fuse stage
 
-The `gen2-experiment` feature adds three separate FULL images. They run after
-native compute completion and before optional ReBAR: `cmp40-gen2-prepare`
-applies the masked GPU policy, `cmp40-gen2-targets` also seeds both TLS fields
-with 2, and `cmp40-gen2-retrain` additionally requests one upstream retrain.
-Normal FULL/ZERO entries keep Gen2 off. `--no-gen2` disables the experiment
-in all three new entries.
+`cmp40-unlock-full.efi` always runs [Fuse](core/src/fuse.rs) after native
+Booter completion. The ZERO control skips this stage. Older `GEN3.CFG` files
+and the load options `nogen3`, `--no-gen3` and `--experimental-gen3` have no
+effect. ReBAR, DEVID swap and experimental display output remain independent
+options.
 
-The policy uses the register masks documented in the
-[Linux pre-driver Gen2 research](../../docs/research/CPU_RM_PCIE_GEN2.md), with
-XP3G extensions excluded for this first EFI test. PCIe v2 fields are accessed
-only after the live version becomes 2. Policy is applied even if Gen2
-capability was retained, while OVR=6 is written last only when adoption is
-needed. GPU and immediate upstream port targets use true 16-bit stores,
-preserving adjacent W1C status. The path preserves unrelated policy/control
-bits and requires both ends to retain their original width.
+FULL still checks the native FECS selectors. The later `FUSE_SHADOWS` line
+reports the seven SM speed-select shadows (`ss_or=0`) and RT enable bit
+(`ttu=1`). Use `40HXCheck.exe` to measure compute throughput in Windows.
 
-There are no resets, Link Disable, FLR, PnP operations, Windows helper drivers
-or retrain retries. A healthy two-second Gen1 timeout keeps TLS=2 for OS
-initialization and reports `Gen1Timeout`. Failures after mutation park through
-the existing terminal path; saved TLS fields are restored only while they
-remain owned by the experiment. This does not roll back partial MMIO policy.
+The initial PCI scan accepts only `10de:1f0b`. After an optional ID change,
+[PCIe discovery](core/src/pcie.rs) checks the selected device against the
+exact ID expected for this boot before identifying its upstream port. The
+`gpu_tls` and `port_tls` fields in `CMPUNLOCKER-FUSE: RESULT` report target
+speed setup. Windows measures the negotiated speed separately.
 
-Build the r2 diagnostic separately from the accepted ReBAR-r1 and Gen2-r1 binaries:
-
-```bash
-cargo build --locked --offline --release --target x86_64-unknown-uefi --target-dir target/gen2-r2 -p cmp40-efi -p cmp40-efi-boot-fixture --features gen2-experiment,adapters
-python3 tests/qemu_smoke.py --image-dir target/gen2-r2/x86_64-unknown-uefi/release --unlock --adapters --raw --rebar --gen2
-python3 tests/package_unlock.py --gen2 --gen2-revision r2 --image-dir target/gen2-r2/x86_64-unknown-uefi/release --baseline-full target/baseline-rebar-r1/cmp40-cpu-rm-full.efi --output-dir target/gen2-r2
-```
-
-The package includes the three experimental images, the frozen accepted FULL
-control, a disabled ReBAR policy, checksums and the standalone
-[hardware procedure](tests/GEN2_HARDWARE.md). Its fallback image is Prepare.
-Disable both Windows Gen2 tasks and the `40HXGen2` Run entry before each cold
-trial. The installer writes the Run entry under HKCU; check HKLM and custom
-startup sources too. Existing installer behavior is unchanged.
-
-`core/tests/gen2.rs` checks policy writes against actual C functions extracted
-from `linux/preboot/kernel/gen2_core.h` on 128 synthetic inputs, and models
-capability adoption, topology changes, target restoration and failed links.
-The extracted GPL C runs only in the host reference harness and is not linked
-into EFI. QEMU checks all three real image entries and `--no-gen2` without a
-GPU. These checks do not establish physical link training or Windows retention.
-Earlier Linux tests observed NVIDIA initialization restoring Gen1 after a
-successful pre-driver Gen2 retrain. The Windows r1 Retrain log also reached
-Gen2 x16 on both ends within 10 ms, before ReBAR. With NVIDIA 621.14, I
-observed Gen1 under games and GPU-Z Render Test in all three Gen2 modes,
-despite GPU-Z advertising PCIe 2.0 support. I confirmed compute unlock in
-Base and all three modes with Gen2 helpers and ASPM disabled. All four r1 logs
-show active ReBAR; the subsequent r2 controls isolate its effect.
-
-The [OnlyEFI fork's post-bind helper](https://github.com/BardKing-CN/CMP40HX-Unlock-OnlyEFI/blob/f12f8bb92abb0f0a36da08bd1c9a8bcd858687c7/CMP40HX-Unlock-OnlyEFI-v0.1.1-GitHub-Repo/source/windows/CMP40HXGen2_prod.c)
-restores CFG bits 18:19 and MISC bit 13 after NVIDIA initialization, then
-requests upstream retraining using WinRing0/ThrottleStop. Source inspection
-on 2026-11-25 found that its pre-driver policy and TLS do not remove this
-post-driver step. These bits are already set by the Rust EFI policy; moving
-the helper's writes into EFI would repeat that early preparation.
-
-The r2 images retain the same Gen2 writes and add a read-only observation
-after ReBAR, before `HANDOFF_READY`. `GEN2_FINAL_LINK` and `GEN2_FINAL_POLICY`
-show whether the link or policy changed during later EFI work. The observer
-has no write or delay interface, performs no repair/retrain, and rechecks
-native compute state. A healthy Gen1 observation remains diagnostic; an
-unreadable device, invalid topology, width loss or broken native state parks.
-This sample precedes log sealing and OS entry; it cannot observe NVIDIA
-initialization. Both r2 Retrain controls, with `norebar` and with
-`--experimental-rebar`, reached Gen2 x16 in 10 ms and retained it on both ends
-at the final observation. The final policy matched in both logs, every trace
-reported `dropped=0`, and both reached `HANDOFF_READY Full`. I confirmed
-compute in both Windows runs, 8 GiB BAR1 only with ReBAR enabled, and Gen1 x16
-under load in both. GPU-Z still advertised a PCIe 2.0 x16 maximum.
-
-The loss therefore occurs after the final EFI sample and also occurs without
-ReBAR. Its exact cause during handoff or OS initialization remains unresolved.
-The [hardware guide](tests/GEN2_HARDWARE.md) records these completed controls;
-the r2 package has no demonstrated fix for Windows Gen2 retention.
-
-The optional [stock-driver registry trial](tests/GEN2_HARDWARE.md#optional-stock-driver-registry-trial)
-uses the same frozen r2 images with an explicit RM policy, then separately
-tests `RmForceEnableGen2`. It requires NVIDIA 621.14 and an administrator
-PowerShell terminal, with an exclusive backup and restoration of the changed
-DWORDs. Its script uses built-in Windows APIs and adds no project dependency.
-With NVIDIA 621.14, I observed no Gen2 under load in `Policy`,
-`PolicyPlatform`, or a manual `RMPcieLinkSpeed=0x1` variant with the other
-`PolicyPlatform` values, using both ReBAR command-line controls. I reported
-equivalent EFI logs without errors; the additional logs were not supplied
-for independent inspection. These tested settings do not provide Windows
-Gen2 retention. The next diagnostic needs policy observations after driver
-initialization; the current EFI observer cannot collect them.
-
-For reproduction, package it from the frozen inputs without rebuilding EFI:
-
-```bash
-python3 tests/package_unlock.py --gen2 --gen2-revision r2 --gen2-registry --image-dir target/gen2-r2/x86_64-unknown-uefi/release --baseline-full target/baseline-rebar-r1/cmp40-cpu-rm-full.efi --output-dir target/gen2-registry-r1/usb
-```
-
-The packager checks the frozen image hashes, includes `WINDOWS/gen2_registry.ps1`
-and selects Retrain as the USB fallback. It creates a separate
-`cmp40-rust-gen2-registry-r1-usb.zip`; existing r1/r2 archives remain intact.
-The host model check is
-`pwsh -NoProfile -File tests/gen2_registry_model.ps1 -ScratchDirectory <scratch-directory>`.
-It verifies value restoration, failed-apply rollback and device-selection
-refusals without accessing a real registry or GPU. The negative hardware
-results do not verify the model's failure/rollback paths on Windows. The guide
-also covers restoration after the manually tested value 1.
-
-## Default volatile PCIe Gen3 unlock
-
-`cmp40-unlock-full.efi` runs the volatile PCIe Gen3 x16 unlock by default for `FULL`. Writing `CMP40HX_GEN3_V1=0\n` to `\EFI\40HX\GEN3.CFG` on the EFI image's own volume, or passing `nogen3` or `--no-gen3` in load options, disables it. Passing `--experimental-gen3` forces it on when `GEN3.CFG` contains `0`, unless `nogen3` or `--no-gen3` is also present. `ZERO` and the `gen2-experiment` entries ignore this option.
-
-By default, the EFI derives the minimal 4-gate payload in place from `v67_payload.bin` (`0x0210e0`, `0x0210dc`, `0x088ab4`, `0x08e1b0`) and checks its SHA-256 digest (`a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878`) before DMA staging. After native compute completion, `cmp40_efi_core::gen3::run` snapshots the 960 fuse shadow registers (`0x021100..0x021ffc`), resenses Row 0/1 with `DEBUGCTRL` bit 5 set (`0x20`) to clear `DISABLE_SW_OVERRIDE`, enables `EN_SW_OVERRIDE`, restores non-masked shadows (skipping `0xbadf*` and `0xffffffff` so SEC2 and GSP return to production mode), clears `0x021250`, `0x02157c`, and `0x021580`, enables `OPT_SM_TTU_EN` (`0x021168`), clears all seven `OPT_SM_SPEED_SELECT_*` shadows (`0x0217d4..0x0217ec`), clears only non-defective/non-CP TPC disables across `GPC0..2` (`0x021760..0x021768`, unlocking 36 SMs / 2304 CUDA cores on healthy dies while keeping defective TPCs disabled), optionally swaps `OPT_PCIE_DEVIDA/B` (with `OPT_DEVID_SW_OVERRIDE_DIS = 0`: 36 SM -> `0x1f07`/`0x1f47` RTX 2070, 34 SM -> `0x1f06`/`0x1f46` RTX 2060 SUPER), applies the Gen3 XVE/XP_PL/XP3G policy, seeds `LnkCtl2.TLS = 3`, and closes all four PLM gates. `FUSE_WDATA` (`0x02100c`) is never written and must remain zero throughout; `CMD_WRITE` is never issued. If Booter or Gen3 fails after opening gates, the EFI attempts best-effort gate closure before entering the parked failure path.
+By default, the EFI derives the minimal 4-gate payload in place from `v67_payload.bin` (`0x0210e0`, `0x0210dc`, `0x088ab4`, `0x08e1b0`) and checks its SHA-256 digest (`a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878`) before DMA staging. After native compute completion, `cmp40_efi_core::fuse::run` snapshots the 960 fuse shadow registers (`0x021100..0x021ffc`), resenses Row 0/1 with `DEBUGCTRL` bit 5 set (`0x20`) to clear `DISABLE_SW_OVERRIDE`, enables `EN_SW_OVERRIDE`, restores non-masked shadows (skipping `0xbadf*` and `0xffffffff` so SEC2 and GSP return to production mode), clears `0x021250`, `0x02157c`, and `0x021580`, enables `OPT_SM_TTU_EN` (`0x021168`), clears all seven `OPT_SM_SPEED_SELECT_*` shadows (`0x0217d4..0x0217ec`), clears only non-defective/non-CP TPC disables across `GPC0..2` (`0x021760..0x021768`, unlocking 36 SMs / 2304 CUDA cores on healthy dies while keeping defective TPCs disabled), optionally swaps `OPT_PCIE_DEVIDA/B` (with `OPT_DEVID_SW_OVERRIDE_DIS = 0`: 36 SM -> `0x1f07`/`0x1f47` RTX 2070, 34 SM -> `0x1f06`/`0x1f46` RTX 2060 SUPER), applies the Gen3 XVE/XP_PL/XP3G policy, seeds `LnkCtl2.TLS = 3`, and closes all four PLM gates. `FUSE_WDATA` (`0x02100c`) is never written and must remain zero throughout; `CMD_WRITE` is never issued. If Booter or Fuse fails after opening gates, the EFI attempts best-effort gate closure before entering the parked failure path.
 
 The [experimental ASUS display profile](../../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md)
-requires FULL with Gen3 active and one CMP target with subsystem `0x88041043`.
+requires FULL and one CMP target with subsystem `0x88041043`.
 The EFI reads `\EFI\40HX\DISPLAY.CFG` from its own volume. With the stock ID,
 use `CMP40HX_DISPLAY_V1=1\n` or the load option `--experimental-display`.
 With DEVID swap enabled, only `CMP40HX_DISPLAY_V2=1F06\n` (34 SM) or
@@ -270,23 +175,22 @@ overrides both sources.
 Without an explicit request the EFI uses the standard four-gate image. The
 installer also needs the matching [V19 software override](../README.md#experimental-asus-display-output).
 
-Optional volatile PCI Device ID swap is disabled by default. Writing `CMP40HX_DEVID_SWAP_V1=1\n` to `\EFI\40HX\DEVID.CFG` on the EFI image's own volume (via `40HXInstaller.exe -devid-swap` or the GUI checkbox), or passing `--devid-swap` in load options, enables it when Gen3 is active; `CMP40HX_DEVID_SWAP_V1=0\n` or `--no-devid-swap` disables it.
+Optional volatile PCI Device ID swap is disabled by default. Writing `CMP40HX_DEVID_SWAP_V1=1\n` to `\EFI\40HX\DEVID.CFG` on the EFI image's own volume (via `40HXInstaller.exe -devid-swap` or the GUI checkbox), or passing `--devid-swap` in load options, enables it in FULL. `CMP40HX_DEVID_SWAP_V1=0\n` or `--no-devid-swap` disables it.
 
 On Windows, `40HXInstaller.exe` and `40HXCheck.exe` no longer embed or load `WinRing0x64.sys` or `ThrottleStop.sys`:
 
-- Default installation (`40HXInstaller.exe`) deploys `40HXUNLK.EFI`, removes legacy Gen2 tasks and BYOVD driver services if present, writes `GEN3.CFG`, sets `RMPcieLinkSpeed = 0x5` (DWORD) on the CMP 40HX Display Class key so `nvlddmkm` keeps Gen3 link capabilities at driver load, and registers the `40HX PCIe Gen3 Bring-up` SYSTEM logon task.
+- Default installation (`40HXInstaller.exe`) deploys `40HXUNLK.EFI`, removes legacy Gen2 tasks and BYOVD driver services if present, sets `RMPcieLinkSpeed = 0x5` (DWORD) on the CMP 40HX Display Class key so `nvlddmkm` keeps Gen3 link capabilities at driver load, and registers the `40HX PCIe Gen3 Bring-up` SYSTEM logon task.
 - `40HXInstaller.exe -devid-swap` / `-nodevid-swap` toggles `\EFI\40HX\DEVID.CFG`. `40hxcore` matches both stock `VEN_10DE&DEV_1F0B` and DEVID-swapped `1F06`/`1F07` instances only when `HardwareID` contains `CC_0302` (displayless 3D controller), so retail VGA GeForce cards (`CC_0300`) are never matched.
 - `40HXInstaller.exe -gen3` queries the CMP 40HX through `nvlddmkm` RM escapes (`\\.\NvAdminDevice` with `D3DKMTEscape` fallback) and requests `NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` (`0x20801805`) for Gen2 then Gen3 with retries for transient RM initialization statuses.
 - `40HXInstaller.exe -gen3-status` prints current and maximum PCIe link speed, width, and BAR1 size reported by RM without changing link state.
-- `40HXInstaller.exe -gen3-disable` writes `CMP40HX_GEN3_V1=0\n`, removes the installer-managed `RMPcieLinkSpeed = 0x5` DWORD, and deletes the Gen3 logon task.
+- `40HXInstaller.exe -gen3-disable` removes the installer-managed `RMPcieLinkSpeed = 0x5` value and the Gen3 logon task. `-gen3-enable` restores them. Both commands leave Fuse unchanged.
 - `40HXCheck.exe` reads PCIe link state and BAR1 (ReBAR) size via `nvlddmkm` RM escapes (`NV2080_CTRL_CMD_BUS_GET_INFO_V2` and `NV2080_CTRL_CMD_BUS_GET_PCI_BAR_INFO`) and verifies compute unlock via lightweight `nvcuda.dll` PTX microbenchmarks (INT8 `dp4a` and Tensor Core FP16 WMMA, thresholds `>= 5.0 TOPS` and `>= 10.0 TFLOPS`).
 
-Live Windows testing on NVIDIA `621.01` with this EFI and RM path trained the CMP 40HX to PCIe Gen3 x16 (`8.0 GT/s`), reached `12.80 GB/s` send / `12.59 GB/s` receive / `28.85 TIOPs/s` INT8 `dp4a` in OpenCL-Benchmark (with an undervolt of 800 mV at 1755 MHz), and ran 30 minutes of Cyberpunk 2077 with zero PCIe errors reported in HWiNFO64. Core unit tests (`core/tests/gen3.rs`), `40hxcore` wire/PTX tests (`rm_wire_test.go`, `cuda_ptx_test.go`), and six QEMU policy cases (`qemu_smoke.py --gen3`) cover the offline logic. The driverless `40HXCheck.exe` and updated `40HXInstaller.exe` GUI still require live testing on Windows.
+Earlier Windows testing on NVIDIA `621.01` trained the CMP 40HX to PCIe Gen3 x16 (`8.0 GT/s`), reached `12.80 GB/s` send / `12.59 GB/s` receive / `28.85 TIOPs/s` INT8 `dp4a` in OpenCL-Benchmark (with an undervolt of 800 mV at 1755 MHz), and ran 30 minutes of Cyberpunk 2077 with zero PCIe errors reported in HWiNFO64. Core unit tests (`core/tests/fuse.rs`), `40hxcore` wire/PTX tests (`rm_wire_test.go`, `cuda_ptx_test.go`), and QEMU tests for legacy options and display profiles (`qemu_smoke.py --fuse`) cover the offline logic. The driverless `40HXCheck.exe` and updated `40HXInstaller.exe` GUI still require live testing on Windows.
 
 ## Build the installer EFI
 
-The installer uses FULL with compute unlock, opt-in ReBAR and managed ESP logs.
-The release image omits the Gen2 experiment and the ZERO control payload.
+The installer embeds only FULL, with opt-in ReBAR and managed ESP logs.
 Build it on x86-64 Linux with Python 3 and Rust 1.100.1.
 
 ```bash

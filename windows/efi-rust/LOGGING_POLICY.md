@@ -15,26 +15,31 @@ The case-sensitive load-option token `--trace` requests all retained traces.
 It is independent of `norebar`, `--experimental-rebar` and parent handoff.
 Handled errors before handoff automatically select full traces. A requested
 ReBAR operation that cannot become `Active`, including a best-effort rollback,
-also selects full traces even when EFI can continue booting. Gen2 preparation
-refusals and reported errors select diagnostics in experimental Gen2 images.
+also selects full traces even when EFI can continue booting.
 Any dropped event selects full output and keeps the nonzero loss counter.
 
 All completed phase traces stay in RAM until the overall pre-handoff result
-is known. A late error therefore retains earlier compute unlock and Gen2 observations.
+is known. A late error therefore retains earlier compute and Fuse observations.
 `LOG_DETAIL` states the selected mode and its reasons. Successful compact logs
 contain `TRACE_SUMMARY` lines; diagnostic logs contain named `TRACE_BEGIN` /
-`TRACE_END` blocks for `UNLOCK`, `GEN2` and `REBAR` as applicable. Console and file messages use
+`TRACE_END` blocks for `UNLOCK`, `FUSE` and `REBAR` as applicable. Console and file messages use
 `CMPUNLOCKER:` or a component tag such as `CMPUNLOCKER-REBAR:`,
-`CMPUNLOCKER-GEN2:` or `CMPUNLOCKER-ENTRYCHECK:`. Earlier images emitted `CMP40-CPU-RM:` and named
+`CMPUNLOCKER-FUSE:` or `CMPUNLOCKER-ENTRYCHECK:`. Earlier images emitted `CMP40-CPU-RM:` and named
 the phase `CPU_RM`; the decoder accepts both phase names.
 These records follow `HANDOFF_READY` on success and precede `ABORT` on failure.
 `HANDOFF_READY` alone does not establish a sealed log.
 
+FULL records `FUSE_SHADOWS` and one `FUSE_GATE` line for each gate in the
+selected profile. The optional display records start with `FUSE_DISPLAY`.
+`CMPUNLOCKER-FUSE: RESULT` includes `gpu_tls` and `port_tls`. A true value
+means the target speed was already set or the write succeeded. Check the
+negotiated speed in Windows. ZERO records `CMPUNLOCKER-FUSE: SKIPPED`.
+
 The unlock transaction preallocates 131072 event slots before its hardware operation.
-Gen2 and ReBAR use conservative bounds based on up to eight roots and the GPU
+Fuse and ReBAR use conservative bounds based on up to eight roots and the GPU
 bus number, capped at the same 131072-slot limit. Bounds include dense live
-functions, repeated conflict scans, capability walks, retrain polling and
-restoration. Small topologies use smaller buffers; large topologies keep the
+functions, repeated conflict scans, PCIe capability walks and
+display polling. Small topologies use smaller buffers; large topologies keep the
 previous limit. Recording, data-port omission and single-event run counts
 are unchanged. Capture limits are explicit even if an allocator supplies
 more capacity than requested.
@@ -206,7 +211,7 @@ current sources using the optimization-r1 commands below.
 The archive contains `EFI/CMP40/FULLLOG.EFI`, `ZEROLOG.EFI`, FULL at
 `EFI/BOOT/BOOTX64.EFI`, an enabled `EFI/40HX/REBAR.CFG`, this guide and
 checksums. `TOOLS/trace_log.py` is the standalone host decoder. It contains
-no Gen2 experiment, Windows helper or installer. Keep the accepted binaries
+no Windows helper or installer. Keep the accepted binaries
 available for recovery and preserve any existing USB fallback loader.
 Use the firmware and NVIDIA settings from the accepted ReBAR tests.
 
@@ -263,7 +268,7 @@ python3 tests/package_unlock.py --optimize --image-dir target/opt-r1/normal/x86_
 `FULLOPT.EFI` and `ZEROOPT.EFI` are the new images. FULL is also the USB fallback;
 `BASEFULL.EFI` is the hash-checked accepted logging-r1 control. The archive
 includes an enabled ReBAR policy, checksums, this guide and the host decoder.
-It contains no Gen2 experiment, installer or Windows helper.
+It contains no installer or Windows helper.
 
 Extract onto a separate writable FAT test USB, preserving its existing
 fallback loader. Use the accepted firmware and NVIDIA settings. Fully power

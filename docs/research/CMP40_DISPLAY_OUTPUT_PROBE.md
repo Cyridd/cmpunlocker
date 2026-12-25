@@ -54,8 +54,8 @@ has no hardware test result yet.
 
 ## EFI selection and scope
 
-FULL uses the four-gate Gen3 profile by default. Display requires an explicit
-request, active Gen3 and one `10de:1f0b` target with subsystem `0x88041043`
+FULL uses the four-gate Fuse profile by default. Display requires an explicit
+request and one `10de:1f0b` target with subsystem `0x88041043`
 before any ID change. The EFI reads `\EFI\40HX\DISPLAY.CFG` from its own
 volume before GPU writes. Each file contains one ASCII line ending in LF.
 
@@ -67,7 +67,7 @@ volume before GPU writes. Each file contains one ASCII line ending in LF.
 
 The load option `--experimental-display` applies only to the stock ID.
 `--no-display` takes precedence. A mismatched swap policy falls back to the
-standard Gen3 profile. If the automatic swap selects a different ID or SM
+standard Fuse profile. If the automatic swap selects a different ID or SM
 count after the gates open, the EFI skips PDISP and closes all seven gates.
 It checks the PCI configuration ID against XVE before display initialization
 and again after gate closure. The subsystem ID cannot confirm the PCB
@@ -77,7 +77,7 @@ The [DEVID tests](PCIE_GEN3_CMP40HX_RESEARCH.md) used the stock VBIOS.
 The reference display tests used `1F0B`. The installer uses the same V19
 image for all three IDs and leaves its PCI identifiers unchanged.
 
-The [Gen3 core](../../windows/efi-rust/core/src/gen3.rs) selects the same
+The [Fuse core](../../windows/efi-rust/core/src/fuse.rs) selects the same
 profile for the payload, initial snapshot, checks, recovery and logging.
 The display profile uses these gates in the order shown.
 
@@ -96,7 +96,7 @@ The payload SHA-256 is pinned to
 The source payload in `windows/tools/unlock40x/v67_payload.bin` remains unchanged.
 The EFI prepares the validated gate blocks in memory before DMA staging.
 
-The display stage starts after Gen3 fuse-shadow verification.
+The display stage starts after fuse-shadow verification.
 
 1. Capture display-related fuse shadows and PDISP capability/status registers.
    Stop before changing display settings if the UPHY shadow is unreadable.
@@ -113,15 +113,15 @@ The display stage starts after Gen3 fuse-shadow verification.
    and check `FUSE_WDATA`. Once the native and link checks pass, route GPIO14
    to J5 and return pad 0 to I2C mode for EDID on I2C3.
 
-The EFI log adds `GEN3_DISPLAY*` records for the fuse transitions, PDISP/UPHY
+The EFI log adds `FUSE_DISPLAY*` records for the fuse transitions, PDISP/UPHY
 state, GPIO mapping, selected PMGR registers and per-port AUX/DPCD observations.
 The complete MMIO trace remains available through the existing diagnostic log
-path. The installer looks for `GEN3_DISPLAY_V2 READY` in the newest FULL
-log. This record requires a successful Gen3 result, PDISP class `0xc5700400`
+path. The installer looks for `FUSE_DISPLAY_V2 READY` in the newest FULL
+log. This record requires a successful Fuse result, PDISP class `0xc5700400`
 before and after gate closure, clock initialization, J5 register readback
 and zero final `FUSE_WDATA`. It does not require a monitor.
 
-`GEN3_DISPLAY_GPIO in_post` precedes J5 setup. Use `GEN3_DISPLAY_J5_IO` for
+`FUSE_DISPLAY_GPIO in_post` precedes J5 setup. Use `FUSE_DISPLAY_J5_IO` for
 the HPD, PADCTL, SPARE and I2C3 samples taken around the final writes.
 `Unreadable` with `skipped=true` means the initial sample failed and the
 EFI skipped the writes. Other failure codes identify the first mismatch.
@@ -188,7 +188,7 @@ The generator works offline on Linux. The Linux pre-driver module and
 - An AUX port is considered probeable only when its status, pad-control and
   spare registers are readable. `dpcd_probed` means the transaction was
   attempted. A monitor may still be absent.
-- `GEN3_DISPLAY_J5 ready=true` records register readback only. Verify a real
+- `FUSE_DISPLAY_J5 ready=true` records register readback only. Verify a real
   EDID, link training, stable modes and a visible picture separately. Retest
   Gen3, compute and recovery on the same board.
 - Host tests exercise the stock and swapped profiles, simulated display registers, failure

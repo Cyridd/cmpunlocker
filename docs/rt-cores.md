@@ -10,31 +10,31 @@ also enables them.
 Traversal Unit). It reads `0` on the CMP 40HX and `1` on the sampled RTX 2060
 Super / 2070 cards ([fuse comparison](research/PCIE_GEN3_CMP40HX_RESEARCH.md)).
 
-Before the NVIDIA driver loads, the Gen3 stage clears `DISABLE_SW_OVERRIDE`, sets
+Before the NVIDIA driver loads, the fuse-shadow stage clears `DISABLE_SW_OVERRIDE`, sets
 `EN_SW_OVERRIDE = 1` and writes `1` to the `OPT_SM_TTU_EN` shadow, then verifies
 it by readback. No fuse is programmed and the VBIOS is not flashed. The unlock
-has to be applied again after a power cycle or full GPU reset.
+has to be applied again after a power cycle.
 
-The code is in [`core/src/gen3.rs`](../windows/efi-rust/core/src/gen3.rs)
+The code is in [`core/src/fuse.rs`](../windows/efi-rust/core/src/fuse.rs)
 (Windows EFI) and [`unlock.c`](../linux/preboot/kernel/unlock.c)
 (`tu_unlock_gen3`, Linux).
 
 ## Enabling it
 
-RT cores follow the Gen3 setting. There is no separate switch.
+There is no separate RT switch.
 
 | Path | RT cores |
 | --- | --- |
-| Windows Rust EFI | On by default. `GEN3.CFG` set to `0`, `nogen3` or `--no-gen3` also turns RT off |
+| Windows Rust EFI | Always enabled by Fuse in FULL. The Windows Gen3 logon task has no effect on RT cores. |
 | Linux pre-driver module | Opt-in: `unlock.sh --gen3`, or `cmp40.gen3` on the kernel command line for initramfs hooks ([guide](../linux/preboot/README.md#opt-in-pcie-gen3-unlock-volatile-fuse-shadow-override)) |
 | Linux open-module patches (`install.sh`) | Not included |
 | Old C EFI | Not included |
 
 ## Verifying
 
-- The EFI log line `GEN3_SHADOWS`, or the Linux kernel log line `GEN3: shadows`,
+- The EFI log line `FUSE_SHADOWS`, or the Linux kernel log line `GEN3: shadows`,
   should contain `ttu=1` (`ttu=0x1`).
-- HWiNFO64 on Windows should report 34 RT cores (0 when stock), one per SM.
+- HWiNFO64 on Windows should report one RT core per active SM (34 on the reference card, 0 when stock).
 - Vulkan should list the ray tracing extensions below.
 
 ## Observed results

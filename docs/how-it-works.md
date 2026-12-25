@@ -144,7 +144,7 @@ unlock is volatile and no fuse is programmed. Programming the fuses permanently
 would need a supply circuit (`FP_FUSE_GPU`) that stock ASUS CMP 40HX boards leave
 unpopulated.
 
-The Windows Rust EFI runs the four-gate Gen3 path by default. The
+The Windows FULL EFI always runs Fuse. Its standard profile uses four gates. The
 [ASUS display profile](research/CMP40_DISPLAY_OUTPUT_PROBE.md) adds PDISP,
 clock setup and connector routing for a single matching board.
 The Linux pre-driver module retains its separate four-gate implementation and
@@ -154,9 +154,8 @@ including the negative PCIe probes, is in
 
 ## RT-core unlock
 
-The Gen3 fuse-shadow stage also writes `1` to `OPT_SM_TTU_EN` (`0x021168`),
-which enables the RT cores. Turning the Gen3 step off therefore turns RT off
-too. See [`rt-cores.md`](rt-cores.md).
+The fuse-shadow stage also writes `1` to `OPT_SM_TTU_EN` (`0x021168`),
+which enables the RT cores. Windows configures PCIe link speed separately. See [`rt-cores.md`](rt-cores.md).
 
 ## Resizable BAR unlock
 
@@ -258,14 +257,14 @@ third-party kernel driver:
   using the 960 KiB small-WPR layout tested with GSP enabled and disabled;
 - opt-in experimental 8 GiB Resizable BAR relocation in the same EFI image
   (disabled by default, controlled via `\EFI\40HX\REBAR.CFG` and boot options);
-- a volatile PCIe Gen3 x16 unlock in the same EFI image (on by default, controlled
-  via `\EFI\40HX\GEN3.CFG` and the `nogen3` option), followed by an RM speed
-  request from a logon task after the NVIDIA driver loads;
+- a mandatory [Fuse stage](../windows/efi-rust/README.md#fuse-stage) that
+  clears the seven `OPT_SM_SPEED_SELECT_*` shadows and enables RT cores and
+  PCIe Gen3 support. The Windows task requests Gen3 after the driver loads.
 - GUI, command-line, status-check, and uninstall tools in English, Russian, and
   Chinese. Installation preserves the adapter's GSP setting by default and
   offers an explicit **Disable GSP** option.
 
 Like the Linux paths, this is a volatile unlock: it does not flash the VBIOS and
-must be reapplied after a full GPU reset or power cycle. Read
+must be reapplied after a power cycle. Read
 [`windows/README.md`](../windows/README.md) for firmware prerequisites, Secure
 Boot signing, recovery, and current limitations before installing.

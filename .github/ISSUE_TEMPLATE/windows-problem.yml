@@ -10,6 +10,10 @@ body:
         `40HXCheck.exe`, `40HXUninstaller.exe`, the `40HXUNLK.EFI` boot entry,
         or the PCIe Gen3 logon task.
 
+        If compute works but RM reports a maximum of Gen1 or Gen2, shut down
+        completely, power on and choose **40HX Unlock**. Wait for the logon
+        task, then check again with `40HXInstaller.exe -gen3-status`.
+
         For the Linux kernel-module patches and `install.sh`, use the
         **Build problem** or **Unlock not working** templates instead.
 
@@ -41,7 +45,7 @@ body:
         - "Installer fails or reports an error"
         - "Installer succeeds, but the EFI screen never appears at boot"
         - "EFI screen appears, but the unlock doesn't apply (40HXCheck reports failure)"
-        - "Compute unlock works, PCIe Gen2 doesn't"
+        - "Compute unlock works, PCIe Gen3 doesn't"
         - "Compute unlock works, ReBAR / 8 GiB BAR1 doesn't"
         - "System won't boot / boot entry hangs"
         - "Uninstall / cleanup problem"
@@ -65,7 +69,7 @@ body:
     id: check_output
     attributes:
       label: 40HXCheck.exe output
-      description: "Full output of `40HXCheck.exe` run as Administrator. A healthy result shows `SS0=0x88888888` and `SS1=0x00000008`. If the tool won't run at all, say so explicitly."
+      description: "Full output of `40HXCheck.exe` run as Administrator. For link problems, also include `40HXInstaller.exe -gen3-status` after a full shutdown and say whether DEVID swap is enabled. If the tool won't run at all, say so explicitly."
       render: shell
     validations:
       required: true
@@ -85,7 +89,7 @@ body:
     id: efi_log
     attributes:
       label: EFI log
-      description: "Contents of `40hx_log.txt` from the EFI System Partition. Mount the ESP (`mountvol S: /S` from an Administrator prompt) and look under `EFI\\40HX`. If the file is missing, say so — that means the EFI application never ran."
+      description: "Include the numbered EFI log named in `diagnose.txt`. For PCIe issues, keep the `FUSE_SHADOWS` and `CMPUNLOCKER-FUSE: RESULT` lines with `gpu_tls` and `port_tls`. If no log was found, mention the boot entry used."
       render: shell
     validations:
       required: false
@@ -111,7 +115,7 @@ body:
     id: board
     attributes:
       label: Motherboard and firmware version
-      description: "Output of `wmic baseboard get Manufacturer,Product` plus the BIOS/UEFI version from firmware setup. The EFI, Gen2 and ReBAR paths are all firmware-dependent."
+      description: "Output of `wmic baseboard get Manufacturer,Product` plus the BIOS/UEFI version from firmware setup. The EFI, Gen3 and ReBAR paths are all firmware-dependent."
     validations:
       required: true
 

@@ -96,31 +96,30 @@ sudo ./install.sh --no-download
 
 - Requires a UEFI/GPT installation with **Above 4G Decoding** enabled and
   **Secure Boot** and **CSM** disabled, because the EFI application is unsigned.
-- The unlock is volatile and is reapplied at every boot by the EFI entry. POST,
-  FLR, a driver reset, or a power cycle clears it.
+- The EFI reapplies the volatile override at each boot. After a driver reset,
+  check compute throughput and link speed separately.
 - The Windows Rust EFI also passed the [GSP-enabled test](results.md#gsp-enabled-on-linux-and-windows). The Go installer preserves the GSP setting by default. Its optional **Disable GSP** action writes `EnableGpuFirmware=0` after checking the deployed EFI. ZERO/FULL initialization, FULL
   unlock, and the installer's GSP-OFF upgrade were tested; results are recorded in
   [the report](research/CPU_RM_SMALL_WPR.md);
   the exact final Windows driver version was not recorded.
 - Earlier GSP-ON measurements reported about 8024 MB CUDA VRAM instead of
   8191 MB stock. Those are historical measurements, not a GSP requirement.
-- The PCIe Gen3 unlock runs by default in the Rust FULL EFI and reached
-  `8.0 GT/s x16` on NVIDIA `621.01`. It needs a driver that accepts the RM speed
-  request. `\EFI\40HX\GEN3.CFG`, `nogen3` and `--no-gen3` turn it off. See
-  [the Gen3 report](research/PCIE_GEN3_CMP40HX_RESEARCH.md).
+- The mandatory Fuse stage in the Rust FULL EFI enables PCIe Gen3 support.
+  The negotiated link reached `8.0 GT/s x16` on NVIDIA `621.01`. The driver
+  must accept the RM speed request. See [the Gen3 report](research/PCIE_GEN3_CMP40HX_RESEARCH.md).
 - The 8 GiB ReBAR path needs a free 8 GiB-aligned 64-bit MMIO span in the
   root-complex topology. It fails closed and rolls back.
 - The installer and checker load no third-party kernel driver, so HVCI and the
   vulnerable-driver blocklist no longer affect them.
-- RT cores are enabled by the same stage as Gen3, so `GEN3.CFG=0`, `nogen3`
-  and `--no-gen3` disable both. See [RT-core unlock](rt-cores.md).
+- Fuse also enables [RT cores](rt-cores.md). Removing the Windows Gen3
+  logon task leaves the EFI configuration unchanged.
 
 ## Both platforms
 
 - The [experimental Windows display profile](../windows/README.md#experimental-asus-display-output)
   requires a single ASUS CG161P REV. 2.00 (`10de:1f0b`, `SUBSYS_88041043`),
-  a matching stock VBIOS and populated J5 or J1. It requires Gen3 and turns
-  GSP off. The reference tests used the stock ID. The installer also accepts
+  a matching stock VBIOS and populated J5 or J1. It requires the current FULL EFI
+  and turns GSP off. The reference tests used the stock ID. The installer also accepts
   an active `1F06` or `1F07` swap with `CC_0302` and a working NVIDIA driver.
   The [headless checks](research/CMP40_DISPLAY_OUTPUT_PROBE.md#headless-boot-with-devid-swap)
   passed on hardware with `1F07` (36 SMs). The `1F06` profile (34 SMs) still

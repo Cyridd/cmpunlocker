@@ -3,9 +3,8 @@
 These experimental images target the existing CMP40HX TU106 `10de:1f0b`,
 8 GiB, and the project's current board-specific firmware. The completion-gated
 FULL/ZERO images now have [physical acceptance](evidence/stage3e/README.md) on
-the tested board, including FULL compute unlock after OS handoff. The C EFI
-remains the shipped installer image. An earlier ZERO run through Limine failed
-at Booter; the
+the tested board, including FULL compute unlock after OS handoff. The installer
+now ships Rust FULL. An earlier ZERO run through Limine failed at Booter. The
 [follow-up physical trace](evidence/stage3d/README.md) records mailbox `0x91`,
 WPR2 up and GSP still running before Booter preparation. The original log
 was subsequently found, confirming that logging worked.
@@ -14,6 +13,12 @@ For future changed variants, use the accepted FULL/ZERO pair as the baseline.
 Current builds write `EFI/40HX/LOGS/Lxxxxxxx.LOG` with the control in the header
 and the `CMPUNLOCKER:` prefix. The root-level RF/RZ/RL filenames below belong
 to the historical test images. Use the [logging guide](../LOGGING_POLICY.md) for current builds.
+
+For current FULL builds, check `CMPUNLOCKER-FUSE: RESULT Ok(())` and
+`HANDOFF_READY Full`. Record `gpu_tls` and `port_tls` alongside `devid`,
+`sms` and `devid_swap` from `FUSE_SHADOWS`. Compare those fields with
+`40HXInstaller.exe -gen3-status` after a full shutdown and a fresh boot.
+ZERO skips Fuse.
 
 The accepted memory-r1 variant removes the separate zero-image allocation and
 constructs its contents in the radix leaves. It saves 29,339,648 reserved bytes

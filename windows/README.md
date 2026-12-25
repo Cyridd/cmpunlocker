@@ -4,11 +4,12 @@ UEFI and Windows tools for NVIDIA CMP 40HX (TU106, PCI ID `10de:1f0b`). This is
 the Windows half of [`cmpunlocker`](../README.md); the Linux kernel-module
 patches live at the repository root.
 
-The project restores the compute/Tensor path and raises the PCIe link to Gen3
-x16 when the platform and driver allow it.
+The FULL EFI enables compute, Tensor and RT cores and PCIe Gen3 support.
+After sign-in, the Windows task requests Gen3. The negotiated speed and
+width depend on the slot, platform and driver.
 
 This is a volatile boot-time unlock. It does not flash the VBIOS and must be
-applied again after a full GPU reset or power cycle.
+applied again after a power cycle.
 
 ## Results
 
@@ -19,7 +20,7 @@ applied again after a full GPU reset or power cycle.
 | ReBAR | BAR1 enlarged from 64 MiB to 8 GiB; confirmed on hardware in GPU-Z and `40HXCheck.exe` with the ESP-policy build |
 | NVIDIA driver | FULL compute unlock tested with GSP on and off. The GSP-on test used the Rust EFI |
 
-The RT cores are enabled by the same EFI step as Gen3 (see
+The Fuse stage enables RT cores (see
 [RT-core unlock](../docs/rt-cores.md)). This tree targets CMP 40HX only.
 
 ## ReBAR / 8 GiB BAR1
@@ -29,7 +30,7 @@ Compute unlock does not require ReBAR relocation.
 
 The **Experimental ReBAR relocation (8 GB BAR1)** checkbox is unchecked by
 default; full installation also leaves it disabled. To opt in after testing
-your platform, deploy the current Compute EFI and select Experimental ReBAR
+your platform, deploy the current FULL EFI and select Experimental ReBAR
 together. Later, `40HXInstaller.exe -rebar` can enable it as Administrator.
 The installer verifies the BCD loadoptions and writes an explicit policy to
 `\EFI\40HX\REBAR.CFG` on the ESP. Firmware may pass binary Windows
@@ -84,7 +85,7 @@ assembles a package into `release-fork/` from the following inputs:
   [OpenCL-Benchmark](https://github.com/ProjectPhysX/OpenCL-Benchmark).
 
 The installer embeds only Rust FULL from [`efi-rust/`](efi-rust/README.md), with
-the Gen3 unlock on by default. It embeds and loads no kernel driver.
+the mandatory Fuse stage. It embeds and loads no kernel driver.
 The old C implementation in [`tools/unlock40x/`](tools/unlock40x/) supplies
 firmware inputs and reference functions for the Rust tests.
 Fork-specific changes and research boundaries are documented in
@@ -179,7 +180,9 @@ Then install with the signed image:
 ```
 
 A file named `40HXUNLK.signed.efi` placed next to `40HXInstaller.exe` is picked
-up automatically, including when the GUI is used. The installer prints which
+up automatically, including when the GUI is used. Sign the current FULL EFI
+when upgrading. The installer rejects ZERO and older signed images that lack
+the FULL Fuse marker before writing either EFI copy. It prints which
 image it deployed, its SHA-256, and its signature state; a signed image's hash
 intentionally differs from the one in `SHA256SUMS.txt`, because the signature is
 part of the file. Keep signed copies local — `.gitignore` excludes
@@ -219,26 +222,25 @@ certificate's Common Name, which should be the key you enrolled.
 
 Run `40HXInstaller.exe` as Administrator. The GUI scans the current state and
 preselects missing or outdated components. A complete installation preserves
-the configured GSP policy and does the following:
+the configured GSP policy and performs these steps.
 
-- deploys `40HXUNLK.EFI` and registers the firmware boot entry, with the
-  volatile Gen3 unlock on by default;
-- writes `\EFI\40HX\GEN3.CFG` to enable Gen3 and sets
-  `RMPcieLinkSpeed = 0x5` (DWORD) on the CMP 40HX display class key, so
-  `nvlddmkm` keeps its Gen3 link capability at driver load;
-- registers the `40HX PCIe Gen3 Bring-up` SYSTEM logon task, which runs
-  `40HXInstaller.exe -gen3 -silent` 15 seconds after logon;
-- removes the old Gen2 tasks (`40HXGen2`, `40HX PCIe Gen2 Bring-up`,
-  `40HXGen2Retry`), the obsolete `40HXGspEnsure` task, the old Run key, and any
-  ThrottleStop or WinRing0 services and files left by an earlier release;
-- disables Windows Fast Startup and PCIe ASPM.
+- Deploys `40HXUNLK.EFI` and registers the **40HX Unlock** boot entry
+  for PCIe Gen3 support, RT cores and compute.
+- Sets `RMPcieLinkSpeed = 0x5` (DWORD) on the CMP 40HX display class key so
+  `nvlddmkm` keeps its Gen3 link capability at driver load.
+- Registers the `40HX PCIe Gen3 Bring-up` SYSTEM logon task, which runs
+  `40HXInstaller.exe -gen3 -silent` 15 seconds after logon.
+- Removes the old Gen2 tasks (`40HXGen2`, `40HX PCIe Gen2 Bring-up`,
+  `40HXGen2Retry`), the obsolete `40HXGspEnsure` task, the old Run key and any
+  ThrottleStop or WinRing0 services and files left by an earlier release.
+- Disables Windows Fast Startup and PCIe ASPM.
 
 Earlier installer builds were tested with an explicit GSP-OFF upgrade. With
 `EnableGpuFirmware=1` set first, **Disable GSP** changed it to `0`, and the old
 Gen2 login task left it at `0`.
 
 When upgrading, install the new EFI and the new installer together. The GUI
-recognizes an outdated ESP image and preselects Compute EFI. The **Disable GSP**
+recognizes an outdated ESP image and preselects **Install EFI and boot entry**. The **Disable GSP**
 checkbox writes `EnableGpuFirmware=0` on the CMP40HX adapter. A stale EFI
 blocks that change. The optional display profile also disables GSP and saves
 the previous value for rollback. Ordinary uninstall preserves the GSP choice. If
@@ -249,7 +251,7 @@ In checker JSON, `gpu.gsp` describes the registry policy. Values are
 `enabled`, `disabled`, `default` (no override), and `unknown` (unreadable or
 unrecognized). To check the running firmware, use `nvidia-smi -q`.
 
-After installation, reboot. The EFI screen should appear briefly before
+After installation, shut down fully, power on and select **40HX Unlock**. The EFI screen should appear briefly before
 Windows starts. About 15 seconds after login, the Gen3 task asks the NVIDIA
 driver to move the link to Gen3. It loads no helper driver.
 
@@ -273,7 +275,7 @@ cannot identify missing components or a damaged port. Black screens, a failed
 driver start and firmware hangs are possible. Keep another GPU or remote
 access and a working recovery boot entry available.
 
-1. Install the current Compute EFI with Gen3 enabled and disable Fast Startup.
+1. Install the current FULL EFI and disable Fast Startup.
    Start with the stock PCI ID if possible. To test a swapped ID, first
    [complete the swap and driver installation](#after-enabling-devid-swap).
    The reference board displayed a picture with `1F0B`. The installer's
@@ -331,9 +333,9 @@ If the check reports a clock mismatch, look for `UTC_RTC`, `log-boot` and
 the Windows timestamp on `DISPLAY.CFG` unchanged. A stale log can explain
 what happened during an earlier boot. It cannot pass the current boot check.
 
-If PDISP initialized but J5 remains unconfirmed, check `GEN3_DISPLAY_J5_IO`
+If PDISP initialized but J5 remains unconfirmed, check `FUSE_DISPLAY_J5_IO`
 in the EFI log. Older builds only recorded `ready=false`. To update the EFI
-with V19 already enabled, select **Compute + Gen3 EFI + firmware boot entry**
+with V19 already enabled, select **Install EFI and boot entry (PCIe Gen3, RT cores, Compute)**
 and keep **Experimental ReBAR relocation** checked if ReBAR is in use.
 Leave the other boxes clear. Click **Install selected**, then cold-boot
 through **40HX Unlock**. The saved V19 settings and backup stay in place.
@@ -361,7 +363,7 @@ and check link stability. See the [board results and limits](../docs/research/CM
 ### Roll back the display profile
 
 Click **Restore display settings** or run `.\40HXInstaller.exe -display-disable`
-as Administrator before disabling Gen3, switching the device ID or replacing
+as Administrator before switching the device ID or replacing
 the driver. Cold-boot again. The
 command clears the ESP opt-in and restores the saved values, including an
 absent GSP setting. Removing the EFI component also attempts this cleanup.
@@ -378,27 +380,28 @@ in place.
 
 The optional swap changes the PCI Device ID (36 SM: `1f07`, RTX 2070; 34 SM: `1f06`, RTX 2060 SUPER). The driver installed for CMP 40HX (`1f0b`) does not attach to the new ID, and the card shows up as "3D Video Controller".
 
-1. Enable the swap in `40HXInstaller.exe` and cold-reboot through `40HX Unlock`.
+1. Enable the swap in `40HXInstaller.exe`. Shut down completely, then power on and select **40HX Unlock**.
 2. Remove the NVIDIA driver with DDU.
 3. Install the official, unmodified NVIDIA driver. With the DEVID swap enabled, the card identifies itself as an RTX 2070 (`1f07`) or RTX 2060 SUPER (`1f06`), so the standard NVIDIA driver can recognize it. RainCandy/dartraiden-modified drivers, previously used for CMP 40HX (`1f0b`), are no longer required.
-4. Run `40HXInstaller.exe` as Administrator and press **Activate PCIe Gen3 now**. This adds `RMPcieLinkSpeed=0x5` for the new device; an error on this first attempt is expected.
-5. Reboot. The logon task then switches the link to Gen3. Check with `40HXCheck.exe` or GPU-Z.
+4. Run `40HXInstaller.exe -gen3-enable` as Administrator to set
+   `RMPcieLinkSpeed=0x5` for the new device and register the logon task.
+   In the GUI, select **PCIe Gen3 Windows setup** and click **Install selected**.
+5. Shut down completely. Power on, choose **40HX Unlock**, and run
+   `40HXCheck.exe` about 15 seconds after signing in.
 
-If you skip step 4, the logon task adds the value itself and one more reboot is needed. If you had selected **Disable GSP**, apply it again after the driver install.
+If the task adds a missing registry value at logon, the driver picks it up
+on the next boot. Reapply **Disable GSP** after installing the driver if needed.
 
-## Turning PCIe Gen3 off
+## Windows PCIe Gen3 settings
 
-**This also turns off the RT cores**, which are enabled by the same step.
+The FULL EFI always runs Fuse before Windows starts. It ignores old
+`GEN3.CFG` files and the boot options `nogen3`, `--no-gen3` and
+`--experimental-gen3`. Use the original Windows boot entry to skip the EFI.
 
-The EFI skips the Gen3 step when `\EFI\40HX\GEN3.CFG` on its own volume
-contains `CMP40HX_GEN3_V1=0` followed by a newline, or when the load options
-contain `nogen3` or `--no-gen3`. `--experimental-gen3` forces the unlock on when
-`GEN3.CFG` holds `0`, unless `nogen3` or `--no-gen3` is also present. The ZERO
-image and the Gen2 experiment images ignore all of these options.
-
-`40HXInstaller.exe -gen3-disable` writes the `0` file, removes the
-`RMPcieLinkSpeed = 0x5` value the installer set, and deletes the logon task.
-`-gen3-enable` reverses all three.
+`40HXInstaller.exe -gen3-disable` removes the Gen3 logon task and the
+installer-managed `RMPcieLinkSpeed=0x5` value. `-gen3-enable` restores both.
+These commands leave compute, RT cores and display configuration unchanged.
+Removing the task does not force an active link to a lower speed.
 
 ## Command Line
 
@@ -407,8 +410,8 @@ image and the Gen2 experiment images ignore all of these options.
 40HXInstaller.exe -y              # unattended installation (EFI, Gen3 setting, logon task)
 40HXInstaller.exe -gen3           # ask the driver for Gen3 now
 40HXInstaller.exe -gen3-status    # print link speed, width and BAR1 size (read-only)
-40HXInstaller.exe -gen3-enable    # write GEN3.CFG, set RMPcieLinkSpeed, register the task
-40HXInstaller.exe -gen3-disable   # undo the three steps above
+40HXInstaller.exe -gen3-enable    # set RMPcieLinkSpeed and register the task
+40HXInstaller.exe -gen3-disable   # remove the Windows setting and task only
 40HXInstaller.exe -display-enable <v19.bin>       # configure the stock 1F0B display profile
 40HXInstaller.exe -display-enable-swap <v19.bin>  # use an existing 1F06 or 1F07 swap
 40HXInstaller.exe -display-status                 # check EFI, driver and V19 without a monitor
@@ -459,14 +462,17 @@ FP16 WMMA test passes at `10.0 TFLOPS` or more (stock is about 1.1, unlocked
 cards about 41 to 72). The checker first warms the GPU from P8 to P0, and both
 tests together take about 0.45 s. PCIe speed, width and BAR1 size come from the
 NVIDIA RM through `NV2080_CTRL_CMD_BUS_GET_INFO_V2` and
-`NV2080_CTRL_CMD_BUS_GET_PCI_BAR_INFO`. The EFI log also records the compute
-selectors (`SS0=0x88888888` and `SS1=0x00000008` on success).
+`NV2080_CTRL_CMD_BUS_GET_PCI_BAR_INFO`. For the pre-OS state, look for `ttu=1` and `ss_or=0`
+in `FUSE_SHADOWS` and a successful `CMPUNLOCKER-FUSE: RESULT`. The native
+FECS selector values alone cannot establish Windows throughput.
 
 `40HXCheck.exe -json` prints schema `40hxcheck/v2`. `verdict.status` is
 `unlock_ok` when compute is unlocked and the link reached Gen3, and
 `compute_only` when compute is unlocked but the link is below Gen3. The other
 values are `not_unlocked`, `driver_not_ready`, `legacy_boot_no_efi`,
-`secure_boot_blocks_unsigned_efi` and `inconclusive`.
+`secure_boot_blocks_unsigned_efi` and `inconclusive`. The per-GPU field
+`pcie.rm_cap_gen` gives the RM capability when available. The `notes` array
+includes shutdown advice if a card reports a limit below Gen3.
 
 The checker saves its report and EFI log in
 `%LOCALAPPDATA%\40HXUnlock\logs\`. When the unlock EFI is present, the checker copies the
@@ -479,9 +485,20 @@ An idle GPU can report a lower link speed because of link power management.
 The maximum link speed and a measurement under sustained load are more useful
 than one idle snapshot.
 
-If the link stays below Gen3, run `40HXInstaller.exe -gen3-status` to see what
-the driver reports, then run `40HXInstaller.exe -gen3` again. Include the
-`-gen3-status` output and the EFI log in a bug report.
+If the link stays below Gen3, run `40HXInstaller.exe -gen3-status`.
+
+- If both `max` and `cap` are below Gen3, shut down completely. Power on,
+  select **40HX Unlock**, wait for the logon task and check again. A full
+  shutdown helped in [issue #45](https://github.com/Cyridd/cmpunlocker/issues/45).
+  Repeating `-gen3` cannot add a capability missing from RM.
+- If the limit persists, check `RMPcieLinkSpeed=0x5` on the active driver
+  and the newest numbered EFI log. Include `FUSE_SHADOWS`, `gpu_tls` and
+  `port_tls` from the Fuse result, plus the `-gen3-status` output in a report.
+  After a DEVID swap, check that the new ID matches the driver. Earlier EFI
+  builds could miss the upstream port after a swap
+  ([issue #47](https://github.com/Cyridd/cmpunlocker/issues/47#issuecomment-8064417144)).
+- If RM advertises Gen3 and allows changes, run `40HXInstaller.exe -gen3`
+  to request a speed change. Check the result under load.
 
 ## Optional: power and voltage tuning
 
@@ -639,13 +656,13 @@ above. It is disabled by default and is not required for Compute.
 ## Scope and Safety
 
 - This tree is for CMP 40HX hardware and the tested TU106 firmware path.
-- The unlock is not permanent and can be cleared by POST, FLR, driver reset,
-  or a power cycle.
+- The override is volatile. After a driver reset, check throughput and
+  link speed again. A power cycle requires a fresh EFI boot.
 - The installer and checker load no third-party kernel driver. Earlier releases
   bundled WinRing0 and ThrottleStop for the Gen2 helper; upgrading or
   uninstalling removes any leftovers of both. This project does not disable
   Secure Boot, HVCI, Defender, anti-cheat, or the vulnerable-driver blocklist.
-- The Gen3 unlock overrides protected fuse-shadow registers before the NVIDIA
+- The Fuse stage updates volatile shadow registers before the NVIDIA
   driver loads. It is volatile: no fuse write is ever issued and no fuse is
   programmed.
 - Do not use the installer on another GPU family without a separate port and

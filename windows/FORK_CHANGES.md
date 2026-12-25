@@ -67,14 +67,11 @@ The notice asking for manual boot-order setup uses an information icon.
    "Secure Boot is on and the deployed EFI is unsigned" as its own verdict,
    because that combination otherwise looks identical to a silent failure to
    unlock. See the *Secure Boot* section of the [Windows guide](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md#secure-boot).
-9. The Rust FULL EFI runs a volatile PCIe Gen3 x16 unlock by default
-   (`windows/efi-rust/core/src/gen3.rs`, `windows/efi-rust/app/src/policy.rs`). It
-   clears the three Gen3 disable fuse shadows before the driver loads and never
-   writes a fuse. `\EFI\40HX\GEN3.CFG` containing `CMP40HX_GEN3_V1=0`, or the
-   `nogen3` / `--no-gen3` load option, turns it off. The rebuilt embedded
-   `40HXUNLK.EFI` has SHA-256
-   `ae14253106c704a6f467ed147aafd52da20021b42defdab4f10704c90362f055`, and the
-   upgrade test in `tools/inst40hx/efi_upgrade_test.go` pins it.
+9. The Rust FULL EFI always runs the volatile Fuse stage
+   (`windows/efi-rust/core/src/fuse.rs`). It configures compute, RT cores
+   and PCIe Gen3 support before the driver loads. DEVID swap and ASUS display
+   output are optional. The upgrade test in `tools/inst40hx/efi_upgrade_test.go`
+   pins the SHA-256 of the embedded `40HXUNLK.EFI`.
 10. The Windows tools load no third-party kernel driver. The WinRing0 and
     ThrottleStop binaries, the `windows/40HX_Gen2_Windows/` folder, the old
     Gen2 code (`tsdrv.go`, `regs.go`, `drvstate.go`, `defender.go`, `av.go`,
@@ -89,7 +86,7 @@ The notice asking for manual boot-order setup uses an information icon.
     (`sm_75`) micro-benchmarks run through the system `nvcuda.dll`: INT8 `dp4a`
     (threshold 5.0 TOPS) and Tensor Core FP16 WMMA (threshold 10.0 TFLOPS).
 12. `40HXInstaller.exe` and `40HXCheck.exe` were updated to use that engine.
-    The installer deploys the EFI, writes `GEN3.CFG`, sets
+    The installer deploys the EFI, sets
     `RMPcieLinkSpeed = 0x5` and registers the `40HX PCIe Gen3 Bring-up` SYSTEM
     task. Its GUI no longer offers driver-loading strategies or Defender
     handling. The checker reports compute, PCIe and ReBAR without any driver and

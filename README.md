@@ -11,7 +11,7 @@ Hardware-research project for the NVIDIA CMP 40HX (TU106, PCI device ID `10de:1f
 | --- | --- | --- |
 | Linux gaming, Vulkan, 8 GiB ReBAR, or CUPTI profiling | Open kernel modules ([`docs/linux-install.md`](docs/linux-install.md)) | Compute, PCIe Gen2, 8 GiB ReBAR, optional `--pipeline-unlock` and `--profiling` (GSP ON) |
 | Proprietary Linux driver, CUDA/AI, or Proxmox/GRID hosts | Pre-driver module ([`linux/preboot/README.md`](linux/preboot/README.md)) | Compute unlock before NVIDIA loads (GSP ON or OFF), DKMS, initramfs hooks, runtime Gen2 helper/`systemd` unit, plus optional [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) |
-| Windows 10 / 11 (UEFI/GPT) | Windows installer and Rust EFI ([`windows/README.md`](windows/README.md)) | Boot-time compute unlock (GSP preserved by default, optional GSP OFF), PCIe Gen3 x16 unlock on by default, opt-in experimental 8 GiB ReBAR, no third-party drivers |
+| Windows 10 / 11 (UEFI/GPT) | Windows installer and Rust EFI ([`windows/README.md`](windows/README.md)) | Boot-time compute unlock (GSP preserved by default, optional GSP OFF), RT cores and PCIe Gen3 support in FULL, opt-in experimental 8 GiB ReBAR, no third-party drivers |
 | Power limit, clock offsets, voltage readout, V/F curve | Separate tool: [cmp-voltage](https://github.com/Cyridd/cmp-voltage) | Independent GUI/CLI tuner for Linux and Windows x64 |
 
 The Linux pre-driver module and Windows Rust EFI share the published CMP40HX selector payload and small-WPR strategy.
@@ -19,16 +19,16 @@ The Linux pre-driver module and Windows Rust EFI share the published CMP40HX sel
 ## What it unlocks
 
 - **Compute / SM configuration unlock** — changes the protected GSP/SEC2 initialization state used by the tested compute paths.
-- **PCIe Gen2 x16 unlock** — raises the link from the stock PCIe Gen1 x16 (2.5 GT/s) to Gen2 x16 (5 GT/s) using the GSP/RM policy path plus a real link retrain.
-- **PCIe Gen3 x16 unlock** (Windows EFI by default, Linux pre-driver module on request): clears the Gen3 disable fuse shadows before the NVIDIA driver loads, then asks the driver's RM to move the link from Gen2 to Gen3 (8 GT/s). The override is volatile and no fuse is programmed. See [`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md).
-- **RT-core unlock** (Windows EFI by default, Linux pre-driver module with Gen3): enables the 34 RT cores through the same volatile fuse-shadow stage as Gen3. See [`docs/rt-cores.md`](docs/rt-cores.md).
+- **PCIe Gen2 x16 unlock** (Linux) — raises the link from the stock PCIe Gen1 x16 (2.5 GT/s) to Gen2 x16 (5 GT/s) using the GSP/RM policy path plus a real link retrain.
+- **PCIe Gen3 x16 unlock** (Windows FULL EFI, Linux pre-driver module on request): clears the Gen3 disable fuse shadows before the NVIDIA driver loads, then asks the driver's RM to move the link from Gen2 to Gen3 (8 GT/s). The override is volatile and no fuse is programmed. See [`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md).
+- **RT-core unlock** (Windows FULL EFI, Linux pre-driver module with Gen3): enables the RT cores through the same volatile fuse-shadow stage as Gen3. See [`docs/rt-cores.md`](docs/rt-cores.md).
 - **Resizable BAR unlock** — enables an 8 GiB BAR1 aperture.
 - **Pipeline bind / MME throttle unlock** (Linux, optional) — removes the artificial delay executed on classic `vkCmdBindPipeline` paths by clearing RM `0x20810107` response byte 1 (either in the open kernel module with `install.sh --pipeline-unlock`, or via the [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) `LD_PRELOAD` shim for proprietary drivers). The older local `libnvidia-glcore.so` binary patcher remains in [`cmp_glcore_patch/`](cmp_glcore_patch/README.md).
 
 None of these modifications flashes the VBIOS. Compute can be unlocked by
 patched open modules, the Linux pre-driver module, or the Windows EFI.
 The proprietary Linux path covers compute, an optional runtime Gen2
-helper and an opt-in Gen3 mode. The Windows EFI covers compute, Gen3 and the optional ASUS display stage. ReBAR and the profiling patch require the open-module path on Linux.
+helper and an opt-in Gen3 mode. The Windows FULL EFI runs Fuse for compute, RT cores and PCIe Gen3 support. ASUS display output is optional. ReBAR and the profiling patch require the open-module path on Linux.
 The optional pipeline unlock clears RM `0x20810107` response byte 1 in the open
 kernel module or through an `LD_PRELOAD` shim, while the older `cmp_glcore_patch`
 tool patches a local copy of `libnvidia-glcore.so`. Hardware unlocks are
@@ -53,7 +53,7 @@ from `3.45 GB/s` at Gen1 to `12.47 GB/s` in CPU-RM mode and `11.62 GB/s` with
 GSP on. Windows reached `12.80 GB/s` send and `12.59 GB/s` receive in
 OpenCL-Benchmark. See the
 [Gen3 report](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md) and the
-[Rust EFI guide](windows/efi-rust/README.md#default-volatile-pcie-gen3-unlock).
+[Rust EFI guide](windows/efi-rust/README.md#fuse-stage).
 
 Measured with the independent [clpeak](https://github.com/krrishnarraj/clpeak) (CUDA backend) on one Windows system, NVIDIA driver `617.14`:
 
@@ -117,7 +117,7 @@ other metrics and Nsight Compute still need validation. See
 
 ### Windows
 
-Download the Windows ZIP from the [Releases page](https://github.com/Cyridd/cmpunlocker/releases), verify its checksum against the attached `SHA256SUMS.txt`, and extract the entire archive. Then follow [`windows/README.md`](windows/README.md) for firmware prerequisites, installation, verification and recovery. The EFI application is unsigned, so Secure Boot must be off or you must sign it yourself. A default installation turns the PCIe Gen3 unlock on; `windows/README.md` also explains how to turn it off.
+Download the Windows ZIP from the [Releases page](https://github.com/Cyridd/cmpunlocker/releases), verify its checksum against the attached `SHA256SUMS.txt`, and extract the entire archive. Then follow [`windows/README.md`](windows/README.md) for firmware prerequisites, installation, verification and recovery. The EFI application is unsigned, so Secure Boot must be off or you must sign it yourself. The FULL EFI always runs Fuse. The Windows Gen3 setting controls the driver’s speed request at logon.
 
 Hosting links use the `Cyridd/cmpunlocker` repository.
 
@@ -139,7 +139,7 @@ validation notes: [driver support and hardware validation](https://github.com/Cy
 The [Windows display profile](windows/README.md#experimental-asus-display-output)
 combines an optional Rust EFI stage with a software VBIOS override and NVIDIA
 driver settings. It requires one ASUS CG161P REV. 2.00 with populated connectors,
-Gen3 and a matching stock VBIOS dump. The installer leaves video outputs off
+the current FULL EFI and a matching stock VBIOS dump. The installer leaves video outputs off
 by default. It can use the stock ID or a previously configured DEVID swap.
 The installer's [headless checks](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#headless-boot-with-devid-swap)
 passed with `1F07` and 36 SMs. Physical output with a swapped ID remains
@@ -159,7 +159,7 @@ See [issue #44](https://github.com/Cyridd/cmpunlocker/issues/44) and the
 - **Proprietary Linux, earlier GSP-OFF tests:** `610.43.03`, `615.78.08` and `620.70.06`, GSP OFF, 8 GiB TU106. The 620 tests confirmed compute, numerical WMMA and runtime Gen2 after driver unload.
 - **Windows:** UEFI/GPT, Above 4G Decoding on, Secure Boot and CSM off. The installer and checker load no third-party kernel drivers.
 - **Windows GSP setting:** installation preserves the driver setting by default. The GUI offers an explicit GSP-OFF option.
-- **PCIe Gen3 x16 is verified on the Windows Rust EFI and in the Linux pre-driver module. PCIe Gen2 x16 is verified on the Linux paths. RT cores are unlocked by the Gen3 stage of the Windows EFI and the Linux pre-driver module ([details](docs/rt-cores.md)).**
+- **PCIe Gen3 x16 is verified on the Windows Rust EFI and in the Linux pre-driver module. PCIe Gen2 x16 is verified on the Linux paths. The Windows Fuse stage and the Linux pre-driver module’s Gen3 option enable RT cores ([details](docs/rt-cores.md)).**
 - Plan for headless operation, a second GPU or remote access unless the experimental ASUS profile has been tested on the target board.
 
 Full list: [`docs/compatibility.md`](docs/compatibility.md).
