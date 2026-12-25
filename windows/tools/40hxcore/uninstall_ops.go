@@ -88,6 +88,33 @@ func UninstallEspEfi() bool {
 	removed := false
 	target := esp + ":\\EFI\\40HX\\40HXUNLK.EFI"
 	installed, _ := os.ReadFile(target)
+	std := esp + ":\\EFI\\Boot\\bootx64.efi"
+	bak := esp + ":\\EFI\\Boot\\bootx64.efi.40hx.bak"
+	if _, berr := os.Stat(bak); berr == nil {
+		if werr := restoreBootFallback(std, bak, installed); werr != nil {
+			fmt.Println(T("  [!] Failed to write the restored bootx64.efi:", "  [!] Не удалось записать восстановленный bootx64.efi:", "  [!] 还原 bootx64.efi 写失败:"), werr)
+			fmt.Println("      Check EFI_RECOVERY.md before changing bootx64.efi.40hx.bak.")
+			return removed
+		}
+		fmt.Println(T("    Restored the original bootx64.efi from .40hx.bak (verified)", "    Исходный bootx64.efi восстановлен из .40hx.bak (проверка пройдена)", "    已还原原 bootx64.efi (来自 .40hx.bak, 校验 OK)"))
+		removed = true
+	} else if !os.IsNotExist(berr) {
+		fmt.Println("  [EFI] Cannot check the fallback backup:", berr)
+		return false
+	} else if len(installed) != 0 {
+		// A fresh installation may have had no fallback file to back up.
+		// Delete only a byte-identical copy of the installed unlock image.
+		if current, err := os.ReadFile(std); err != nil && !os.IsNotExist(err) {
+			fmt.Println("  [EFI] Cannot check bootx64.efi:", err)
+			return false
+		} else if bytes.Equal(current, installed) {
+			if err := os.Remove(std); err != nil {
+				fmt.Println("  [EFI] Cannot remove the unlock fallback:", err)
+				return false
+			}
+			removed = true
+		}
+	}
 	if err := os.Remove(target); err == nil {
 		removed = true
 	}
@@ -133,31 +160,16 @@ func UninstallEspEfi() bool {
 	if err := os.Remove(esp + ":\\40hx_log.txt"); err == nil {
 		fmt.Println(T("    Removed the stale EFI log 40hx_log.txt", "    Удален устаревший журнал EFI 40hx_log.txt", "    已删除历史 EFI 日志 40hx_log.txt"))
 	}
-	std := esp + ":\\EFI\\Boot\\bootx64.efi"
-	bak := esp + ":\\EFI\\Boot\\bootx64.efi.40hx.bak"
-	if _, berr := os.Stat(bak); berr == nil {
-		if werr := RestoreFileBackupVerified(std, bak); werr != nil {
-			fmt.Println(T("  [!] Failed to write the restored bootx64.efi:", "  [!] Не удалось записать восстановленный bootx64.efi:", "  [!] 还原 bootx64.efi 写失败:"), werr)
-			fmt.Println(T("      The backup is still at bootx64.efi.40hx.bak and can be restored by hand.", "      Резервная копия по-прежнему лежит в bootx64.efi.40hx.bak — ее можно восстановить вручную.", "      原备份仍保留在 bootx64.efi.40hx.bak, 可手动还原"))
-			return removed
-		}
-		fmt.Println(T("    Restored the original bootx64.efi from .40hx.bak (verified)", "    Исходный bootx64.efi восстановлен из .40hx.bak (проверка пройдена)", "    已还原原 bootx64.efi (来自 .40hx.bak, 校验 OK)"))
-		removed = true
-	} else if os.IsNotExist(berr) && len(installed) != 0 {
-		// A fresh installation may have had no fallback file to back up.
-		// Delete only a byte-identical copy of the installed unlock image.
-		if current, err := os.ReadFile(std); err == nil && bytes.Equal(current, installed) {
-			if err := os.Remove(std); err == nil {
-				removed = true
-			}
-		}
-	}
 	return removed
 }
 
-// UninstallDriverServices: 停止并删除历史驱动服务(v2.5 BYOVD + 旧版 bridge/early)
+// Only these names were dedicated to the old 40HX drivers. A matching
+// ThrottleStop or WinRing0 name alone does not establish ownership.
+var legacyDrivers = [...]string{"40hx_bridge", "40hx_early", "40hx_early-d"}
+
+// UninstallDriverServices stops and removes the old 40HX services.
 func UninstallDriverServices() {
-	for _, name := range []string{"ThrottleStop", "40hx_bridge", "40hx_early", "40hx_early-d", "WinRing0_1_2_0", "WinRing0x64", "WinRing0"} {
+	for _, name := range legacyDrivers {
 		RunOut("sc.exe", "stop", name)
 		time.Sleep(300 * time.Millisecond)
 		out, err := RunOut("sc.exe", "delete", name)
@@ -172,9 +184,10 @@ func UninstallDriverServices() {
 	}
 }
 
-// UninstallDriverFiles: 删 System32\drivers 下历史 .sys 与 System32\WinRing0x64.dll
+// UninstallDriverFiles removes only the project-specific driver files.
 func UninstallDriverFiles() {
-	for _, name := range []string{"ThrottleStop.sys", "40hx_bridge.sys", "40hx_early-d.sys", "40hx_early.sys", "WinRing0x64.sys"} {
+	for _, driver := range legacyDrivers {
+		name := driver + ".sys"
 		p := os.Getenv("SystemRoot") + "\\System32\\drivers\\" + name
 		if err := os.Remove(p); err != nil {
 			if _, statErr := os.Stat(p); statErr == nil {
@@ -184,7 +197,6 @@ func UninstallDriverFiles() {
 			fmt.Printf(T("  Removed %s\n", "  Удалено: %s\n", "  已删除 %s\n"), name)
 		}
 	}
-	os.Remove(os.Getenv("SystemRoot") + "\\System32\\WinRing0x64.dll")
 }
 
 // UninstallProgramData cleans ProgramData\40HXUnlock (status cache + legacy driver backups)
@@ -247,9 +259,8 @@ func CheckLeftover() []string {
 	}
 	// v3.0.0: 补查驱动服务与 System32 驱动文件 — 常驻策略/文件被占用时
 	// 卸载可能只删了服务注册、文件要重启后才能删, 不能假装干净。
-	svcNames := []string{"ThrottleStop", "40hx_bridge", "40hx_early", "40hx_early-d", "WinRing0_1_2_0", "WinRing0x64", "WinRing0"}
 	svcLeft := false
-	for _, sn := range svcNames {
+	for _, sn := range legacyDrivers {
 		if _, err := RunOut("sc.exe", "query", sn); err == nil {
 			rem = append(rem, T("- Driver service ", "- Служба драйвера ", "- 驱动服务 ")+sn)
 			fmt.Println(T("  [!] Driver service ", "  [!] Служба драйвера ", "  [!] 驱动服务 ") + sn + T(" left over (possibly still running; reboot and run the uninstaller again)", " осталась (возможно, еще работает; перезагрузитесь и запустите деинсталлятор снова)", " 仍有残留(可能仍在运行, 重启后重跑卸载器)"))
@@ -264,7 +275,8 @@ func CheckLeftover() []string {
 		sysRoot = `C:\Windows`
 	}
 	fileLeft := false
-	for _, fn := range []string{"ThrottleStop.sys", "40hx_bridge.sys", "40hx_early-d.sys", "40hx_early.sys", "WinRing0x64.sys"} {
+	for _, driver := range legacyDrivers {
+		fn := driver + ".sys"
 		if _, err := os.Stat(sysRoot + "\\System32\\drivers\\" + fn); err == nil {
 			rem = append(rem, T("- Driver file ", "- Файл драйвера ", "- 驱动文件 ")+fn)
 			fmt.Println(T("  [!] Driver file ", "  [!] Файл драйвера ", "  [!] 驱动文件 ") + fn + T(" left over (possibly in use; reboot and run the uninstaller again)", " остался (возможно, занят; перезагрузитесь и запустите деинсталлятор снова)", " 仍有残留(可能被占用, 重启后重跑卸载器)"))

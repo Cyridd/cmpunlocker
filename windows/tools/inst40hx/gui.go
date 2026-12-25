@@ -44,9 +44,9 @@ func scanStatus() []statusItem {
 	items = append(items, statusItem{"RMPcieLinkSpeed", gen3RegOK,
 		map[bool]string{true: fmt.Sprintf("0x%x (OK)", regVal), false: tr("not set to 0x5", "не задан (0x5)", "未设为 0x5")}[gen3RegOK]})
 
-	taskOK, _, _ := hxcore.TaskInfo(hxcore.Gen3TaskName)
+	taskOK := currentGen3Task()
 	items = append(items, statusItem{tr("Gen3 login task", "Задача входа Gen3", "Gen3 登录任务"), taskOK,
-		map[bool]string{true: tr("registered", "зарегистрирована", "已注册"), false: tr("not registered", "не зарегистрирована", "未注册")}[taskOK]})
+		map[bool]string{true: tr("registered", "зарегистрирована", "已注册"), false: tr("Gen3 task missing or outdated", "задача Gen3 отсутствует или устарела", "Gen3 任务缺失或过期")}[taskOK]})
 
 	fsOn := hxcore.FastStartupOn()
 	items = append(items, statusItem{tr("Fast Startup", "Быстрый запуск", "快速启动"), !fsOn,
@@ -259,7 +259,7 @@ func (st *guiState) summaryText(items []statusItem) string {
 		warns = append(warns, "RMPcieLinkSpeed != 0x5")
 	}
 	if it, ok := m[tr("Gen3 login task", "Задача входа Gen3", "Gen3 登录任务")]; ok && !it.ok {
-		warns = append(warns, tr("Gen3 logon task not registered", "задача входа Gen3 не зарегистрирована", "Gen3 登录任务未注册"))
+		warns = append(warns, it.note)
 	}
 	if len(warns) == 0 {
 		return tr("Environment ready (no third-party kernel drivers required).", "Окружение готово (сторонние драйверы ядра не требуются).", "✓ 环境就绪（无需第三方内核驱动）。")
@@ -319,10 +319,6 @@ func (st *guiState) applySmartDefaults() {
 }
 
 func runGUI() {
-	if !isAdmin() {
-		selfElevate()
-		return
-	}
 	st := &guiState{log: &guiLog{}}
 
 	createErr := MainWindow{
@@ -502,21 +498,19 @@ func (st *guiState) installSelected(sel map[string]bool, displayImage []byte) {
 	if displayImage == nil || sel["efi"] || sel["gen3"] {
 		removeLegacyGen2Artifacts()
 	}
-	efiOK := true
-	if sel["efi"] {
-		efiOK = installEFI()
-		if efiOK && !sel["rebar"] {
-			applyRebarLoadOption(false)
-		}
+	efiOK := !sel["efi"] || installEFI()
+	ok := efiOK
+	if efiOK && sel["efi"] && !sel["rebar"] && !applyRebarLoadOption(false) {
+		ok = false
 	}
-	if sel["gen3"] && efiOK {
-		configureWindowsGen3(true)
+	if sel["gen3"] && efiOK && !configureWindowsGen3(true) {
+		ok = false
 	}
-	if sel["devid"] && efiOK {
-		applyDevidSwapOption(true)
+	if sel["devid"] && efiOK && !applyDevidSwapOption(true) {
+		ok = false
 	}
-	if sel["rebar"] && efiOK {
-		applyRebarLoadOption(true)
+	if sel["rebar"] && efiOK && !applyRebarLoadOption(true) {
+		ok = false
 	}
 	if displayImage != nil {
 		if efiOK && !sel["devid"] {
@@ -553,7 +547,12 @@ func (st *guiState) installSelected(sel map[string]bool, displayImage []byte) {
 			fmt.Println("  [Power] High-performance power plan enabled")
 		}
 	}
-	fmt.Println(tr("== Done; rescanning status ==", "== Готово; повторное сканирование ==", "== 完成，正在重扫 =="))
+	if !ok {
+		warning := tr("EFI or PCIe setup failed. Check the installation log before rebooting.", "Ошибка настройки EFI или PCIe. Перед перезагрузкой проверьте журнал установки.", "EFI 或 PCIe 设置失败。请在重启前检查安装日志。")
+		fmt.Println(warning)
+		st.sync(func() { msgbox("40HX Installer", warning, mbIconError) })
+	}
+	fmt.Println(tr("Rescanning status", "Повторная проверка состояния", "正在重新检查状态"))
 	st.scanOnce()
 	st.applySmartDefaults()
 }

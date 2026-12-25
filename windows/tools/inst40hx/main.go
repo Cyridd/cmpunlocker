@@ -47,21 +47,28 @@ const (
 
 func main() {
 	initLanguage()
-	setupLog("40HX_installer.log")
-	normalizeEFIArg()
-	if len(os.Args) > 2 && (os.Args[1] == displayStock || os.Args[1] == displaySwap) && !strings.HasPrefix(os.Args[2], "-") {
-		if path, err := filepath.Abs(os.Args[2]); err == nil {
-			os.Args[2] = path
-		}
+	cmd, imageIndex, err := installerCommand(os.Args[1:])
+	if err != nil {
+		setupLog("40HX_installer.log", false)
+		fmt.Println(err)
+		printHelp()
+		msgbox("40HX Installer", err.Error()+"\n40HXInstaller.exe -help", mbIconError)
+		os.Exit(2)
 	}
-
-	if len(os.Args) <= 1 || (len(os.Args) == 2 && os.Args[1] == "-elevated") {
-		runGUI()
-		return
+	setupLog("40HX_installer.log", true)
+	normalizeEFIArg()
+	if imageIndex >= 0 {
+		index := imageIndex + 1
+		path, err := filepath.Abs(os.Args[index])
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(2)
+		}
+		os.Args[index] = path
 	}
 
 	needAdmin := true
-	switch os.Args[1] {
+	switch cmd {
 	case "-gen3-status", "-status", "-h", "-help", "--help":
 		needAdmin = false
 	}
@@ -73,13 +80,15 @@ func main() {
 					"Не удалось повысить права: у этой учётной записи нет прав администратора.\nЩёлкните программу правой кнопкой -> Запуск от имени администратора.",
 					"提权失败：当前账户无法获得管理员权限。\n请右键本程序 -> 以管理员身份运行。"),
 				mbIconError)
-			return
+			os.Exit(1)
 		}
 		selfElevate()
 		return
 	}
 
-	switch os.Args[1] {
+	switch cmd {
+	case "":
+		runGUI()
 	case "-gen3":
 		if !gen3Main(false) {
 			os.Exit(1)
@@ -102,19 +111,14 @@ func main() {
 		return
 	case displayStock, displaySwap, displayOff, displayStatus:
 		var image []byte
-		if os.Args[1] == displayStock || os.Args[1] == displaySwap {
-			path := ""
-			if len(os.Args) > 2 && !strings.HasPrefix(os.Args[2], "-") {
-				path = os.Args[2]
-			}
-			var err error
-			image, err = readDisplayImage(path)
+		if imageIndex >= 0 {
+			image, err = readDisplayImage(os.Args[imageIndex+1])
 			if err != nil {
 				reportDisplay("", err)
 				os.Exit(1)
 			}
 		}
-		if !reportDisplay(displayOption(os.Args[1], image)) {
+		if !reportDisplay(displayOption(cmd, image)) {
 			os.Exit(1)
 		}
 		return
@@ -150,9 +154,14 @@ func main() {
 	case "-h", "-help", "--help":
 		printHelp()
 		return
+	case installAction:
+		if !install() {
+			os.Exit(1)
+		}
+	default:
+		printHelp()
+		os.Exit(2)
 	}
-
-	install()
 }
 
 func regTaskOnly() {
@@ -162,6 +171,7 @@ func regTaskOnly() {
 	}
 	if err := hxcore.EnablePcieGen3Registry(); err != nil {
 		fmt.Println("[!] RMPcieLinkSpeed=0x5:", err)
+		os.Exit(1)
 	}
 	if err := setupGen3Task(); err != nil {
 		fmt.Println("[!]", err)
@@ -191,6 +201,7 @@ func selfElevate() {
 				"Не удалось повысить права (код ошибки %d).\nЩёлкните программу правой кнопкой -> Запуск от имени администратора.",
 				"提权失败(错误码 %d)。\n请右键本程序 -> 以管理员身份运行。"), r),
 			mbIconError)
+		os.Exit(1)
 	}
 	os.Exit(0)
 }
@@ -230,9 +241,9 @@ func msgboxYesNo(title, text string) bool {
 	return r == 6
 }
 
-func setupLog(defName string) {
+func setupLog(defName string, custom bool) {
 	p := filepath.Join(os.TempDir(), defName)
-	if i := argIndex("-log"); i >= 0 && i+1 < len(os.Args) {
+	if i := argIndex("-log"); custom && i >= 0 && i+1 < len(os.Args) {
 		p = os.Args[i+1]
 	}
 	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_SYNC, 0o644); err == nil {
@@ -300,7 +311,7 @@ func argIndex(name string) int {
 
 func printHelp() {
 	fmt.Println(tr("CMP 40HX Windows Unlock Installer (driverless)", "Установщик разблокировки CMP 40HX для Windows (без сторонних драйверов)", "CMP 40HX Windows 解锁安装工具 (无第三方内核驱动)"))
-	fmt.Println(tr("  Usage: 40HXInstaller.exe              # open GUI (or install)", "  Использование: 40HXInstaller.exe              # открыть GUI", "  用法: 40HXInstaller.exe              # 打开 GUI"))
+	fmt.Println(tr("  Usage: 40HXInstaller.exe              # open GUI", "  Использование: 40HXInstaller.exe              # открыть GUI", "  用法: 40HXInstaller.exe              # 打开 GUI"))
 	fmt.Println(tr("         40HXInstaller.exe -y           # unattended install (EFI + Gen3 + task)", "         40HXInstaller.exe -y           # автоматическая установка (EFI + Gen3 + задача)", "        40HXInstaller.exe -y           # 静默安装 (EFI + Gen3 + 任务)"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3        # activate PCIe Gen3 via nvlddmkm RM", "         40HXInstaller.exe -gen3        # переключить PCIe на Gen3 через RM nvlddmkm", "        40HXInstaller.exe -gen3        # 通过 nvlddmkm RM 切换至 PCIe Gen3"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3-status # read-only PCIe link status via RM", "         40HXInstaller.exe -gen3-status # статус PCIe через RM (только чтение)", "        40HXInstaller.exe -gen3-status # 通过 RM 只读查询 PCIe 状态"))
@@ -431,32 +442,21 @@ func deployEspEfi(esp string) (backedUp bool, err error) {
 		return false, merr
 	}
 	pA := filepath.Join(dirA, efiFile)
-	if werr := writeVerified(pA, data); werr != nil {
-		return false, werr
-	}
-	fmt.Printf(tr("    [A] %s  (%d bytes, verify OK)\n", "    [A] %s  (%d байт, проверка OK)\n", "    [A] %s  (%d bytes, 校验 OK)\n"), "\\EFI\\40HX\\"+efiFile, len(data))
-
 	dirB := esp + ":" + efiStdDir
 	if merr := os.MkdirAll(dirB, 0o644); merr != nil {
 		return false, merr
 	}
 	pB := filepath.Join(dirB, efiStdF)
 	pBak := pB + efiBakExt
-	if _, berr := os.Stat(pBak); os.IsNotExist(berr) {
-		if old, oerr := os.ReadFile(pB); oerr == nil && !bytes.Equal(old, data) {
-			if cerr := hxcore.BackupFileVerified(pB, pBak); cerr != nil {
-				return false, fmt.Errorf(tr("failed to back up the original %s: %v", "не удалось создать резервную копию исходного %s: %v", "备份原 %s 失败: %v"), pB, cerr)
-			}
-			fmt.Printf(tr("    [B] original %s backed up as %s\n", "    [B] исходный %s сохранён как %s\n", "    [B] 原 %s 已备份为 %s\n"), efiStdF, efiStdF+efiBakExt)
-			backedUp = true
-		} else if oerr != nil && !os.IsNotExist(oerr) {
-			return false, oerr
-		}
-	} else if berr != nil {
-		return false, berr
-	} else if backup, berr := os.ReadFile(pBak); berr != nil || len(backup) == 0 {
-		return false, fmt.Errorf("existing bootx64.efi backup is unreadable or empty: %v", berr)
+	backedUp, err = hxcore.PrepareBootFallback(pA, pB, pBak, data)
+	if err != nil {
+		return false, err
 	}
+	if werr := writeVerified(pA, data); werr != nil {
+		return backedUp, werr
+	}
+	fmt.Printf(tr("    [A] %s  (%d bytes, verify OK)\n", "    [A] %s  (%d байт, проверка OK)\n", "    [A] %s  (%d bytes, 校验 OK)\n"), "\\EFI\\40HX\\"+efiFile, len(data))
+
 	if werr := writeVerified(pB, data); werr != nil {
 		return backedUp, werr
 	}
@@ -548,6 +548,7 @@ func installEFI() bool {
 	fmt.Println(tr("    · Registering the firmware boot entry (40HX Unlock)...", "    · Регистрация записи загрузки прошивки (40HX Unlock)...", "    · 注册固件启动项 (40HX Unlock)..."))
 	if err := setupBootEntry(); err != nil {
 		fmt.Println(tr("[!] Failed to register the boot entry:", "[!] Не удалось зарегистрировать запись загрузки:", "[!] 注册启动项失败:"), err)
+		return false
 	}
 	bootReminder := tr(
 		"Set '40HX Unlock' as the first boot entry in BIOS, or select it manually from the BIOS boot menu before Windows starts.",
@@ -669,7 +670,7 @@ func applyRebarLoadOption(enable bool) bool {
 	return true
 }
 
-func install() {
+func install() bool {
 	fmt.Println("==============================================")
 	fmt.Println("  CMP 40HX Windows Unlock Installer " + hxcore.Version)
 	fmt.Println(tr("  Compute + RT cores + PCIe Gen3 x16 (EFI + nvlddmkm RM, no BYOVD drivers)",
@@ -679,11 +680,11 @@ func install() {
 
 	if !isAdmin() {
 		fmt.Println(tr("[!] Administrator rights are required.", "[!] Требуются права администратора.", "[!] 需要管理员权限。"))
-		return
+		return false
 	}
 	if lockOnce(`Local\40HXInstaller_v1`) == nil {
 		msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), tr("The installer is already running.", "Установщик уже запущен.", "安装器已在运行。"), mbIconInfo)
-		return
+		return false
 	}
 
 	if alreadyInstalled() {
@@ -692,7 +693,7 @@ func install() {
 				"Обнаружена существующая установка 40HX Unlock. Обновить/переустановить?",
 				"检测到已有 40HX 解锁安装。是否覆盖更新？")) {
 			fmt.Println(tr("Cancelled.", "Отменено.", "已取消。"))
-			return
+			return false
 		}
 	}
 
@@ -700,7 +701,7 @@ func install() {
 	if !hxcore.FindGPU() {
 		fmt.Println(tr("not found ", "не найдено ", "未找到 ") + gpuVenDev)
 		msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), tr("CMP 40HX not detected (VEN_10DE&DEV_1F0B).", "CMP 40HX не обнаружена (VEN_10DE&DEV_1F0B).", "未检测到 CMP 40HX (VEN_10DE&DEV_1F0B)。"), mbIconError)
-		return
+		return false
 	}
 	fmt.Println(tr("CMP 40HX found", "CMP 40HX найдена", "CMP 40HX 已找到"))
 
@@ -720,7 +721,7 @@ func install() {
 					"Secure Boot включён, а выбранный EFI не подписан. Отключите Secure Boot в BIOS или передайте подписанный EFI через -efi.",
 					"Secure Boot 已开启且所选 EFI 未签名。请在 BIOS 关闭 Secure Boot 或使用 -efi 指定已签名 EFI。"),
 				mbIconError)
-			return
+			return false
 		}
 		fmt.Println(tr("on (signed EFI provided, OK)", "включён (предоставлен подписанный EFI, OK)", "开启(已提供签名 EFI, OK)"))
 	} else {
@@ -739,19 +740,17 @@ func install() {
 
 	fmt.Println(tr("[5/6] Deploying 40HXUNLK.EFI (Compute, RT cores, PCIe Gen3) and boot entry...", "[5/6] Развёртывание 40HXUNLK.EFI (вычисления, RT-ядра, PCIe Gen3) и записи загрузки...", "[5/6] 部署 40HXUNLK.EFI (算力、RT 核心、PCIe Gen3) 并注册启动项..."))
 	efiOK := installEFI()
-	if efiOK {
-		applyRebarLoadOption(false)
-	}
+	rebarOK := efiOK && applyRebarLoadOption(false)
 
 	fmt.Println(tr("[6/6] Enabling PCIe Gen3 Windows policy (RMPcieLinkSpeed=0x5 + SYSTEM logon task)...", "[6/6] Включение политики PCIe Gen3 в Windows (RMPcieLinkSpeed=0x5 + задача входа SYSTEM)...", "[6/6] 配置 Windows PCIe Gen3 策略 (RMPcieLinkSpeed=0x5 + SYSTEM 登录任务)..."))
 	gen3OK := efiOK && configureWindowsGen3(true)
 
 	fmt.Println()
-	if !efiOK || !gen3OK {
-		warning := tr("EFI or Windows Gen3 setup failed. Check the log at ", "Ошибка установки EFI или настройки Gen3 в Windows. Проверьте журнал ", "EFI 安装或 Windows Gen3 配置失败。请查看日志 ") + filepath.Join(os.TempDir(), "40HX_installer.log")
+	if !efiOK || !rebarOK || !gen3OK {
+		warning := tr("EFI, ReBAR or Windows Gen3 setup failed. Check the log at ", "Ошибка установки EFI, ReBAR или Gen3 в Windows. Проверьте журнал ", "EFI 安装或 Windows Gen3 配置失败。请查看日志 ") + os.Stdout.Name()
 		fmt.Println(warning)
 		msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), warning, mbIconError)
-		return
+		return false
 	}
 	summary := tr("Installation complete.\n\n", "Установка завершена.\n\n", "安装完成。\n\n") + tr(
 		"1. Shut down fully, then boot via '40HX Unlock' (set it first in BIOS or pick it from the boot menu).\n2. After Windows logs in, the '40HX PCIe Gen3 Bring-up' task requests PCIe Gen3 via nvlddmkm RM (no third-party drivers).\n3. Run 40HXCheck.exe to verify dp4a / WMMA FP16 compute and PCIe Gen3 x16.",
@@ -760,6 +759,7 @@ func install() {
 	)
 	fmt.Println(summary)
 	msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), summary, mbIconInfo)
+	return true
 }
 
 func uninstall() {
@@ -787,7 +787,7 @@ func uninstall() {
 		icon = mbIconError
 		txt += "\n\n" + tr("Leftovers remain:\n", "Остались следы:\n", "仍有残留:\n") + strings.Join(left, "\n")
 	}
-	txt += "\n\n" + tr("Detailed log: ", "Подробный журнал: ", "详细日志: ") + filepath.Join(os.TempDir(), "40HX_installer.log")
+	txt += "\n\n" + tr("Detailed log: ", "Подробный журнал: ", "详细日志: ") + os.Stdout.Name()
 	msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), txt, icon)
 }
 
@@ -810,6 +810,9 @@ func status() {
 		fmt.Println("RMPcieLinkSpeed: absent")
 	}
 	taskOK, taskState, taskRes := hxcore.TaskInfo(hxcore.Gen3TaskName)
+	if taskOK {
+		fmt.Println("Gen3 task uses this installer:", currentGen3Task())
+	}
 	fmt.Printf("Gen3 task (%s): registered=%v (%s, last=%s)\n", hxcore.Gen3TaskName, taskOK, taskState, taskRes)
 
 	st := hxcore.ProbeUnlockState(true)

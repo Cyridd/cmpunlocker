@@ -168,10 +168,6 @@ func setupGen3Task() error {
 	return fmt.Errorf("Gen3 scheduled task creation failed: %s", lastErr)
 }
 
-func removeGen3Task() {
-	_, _ = hxcore.RunOut("schtasks.exe", "/delete", "/tn", hxcore.Gen3TaskName, "/f")
-}
-
 // removeLegacyGen2Artifacts cleans up obsolete BYOVD Gen2 tasks, Run key,
 // and kernel driver services/files when upgrading from an older install.
 func removeLegacyGen2Artifacts() {
@@ -224,12 +220,19 @@ func configureWindowsGen3(enable bool) bool {
 		return true
 	}
 
-	if err := hxcore.DisablePcieGen3Registry(); err != nil {
-		fmt.Printf("  [Gen3] warning: could not clear RMPcieLinkSpeed: %v\n", err)
+	regErr := hxcore.DisablePcieGen3Registry()
+	if regErr != nil {
+		fmt.Printf("  [Gen3] warning: could not clear RMPcieLinkSpeed: %v\n", regErr)
 	} else {
 		fmt.Println("  [Gen3] NVIDIA registry RMPcieLinkSpeed cleared (if installer-managed 0x5)")
 	}
-	removeGen3Task()
+	if err := removeGen3Task(hxcore.RunOut); err != nil {
+		fmt.Println("  [Gen3]", err)
+		return false
+	}
+	if regErr != nil {
+		return false
+	}
 	fmt.Println(tr(
 		"  [Gen3] Windows cleanup finished. The FULL EFI still runs the Fuse stage.",
 		"  [Gen3] Очистка настроек Windows завершена. Стадия Fuse в FULL EFI остаётся активной.",
