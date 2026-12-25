@@ -318,6 +318,13 @@ type RmLinkInfo struct {
 	SpeedChangesDisabled bool
 }
 
+// MissingGen3 distinguishes a reported Gen1/2 limit from an unreadable link.
+// Either RM capability field can establish support, as can the live speed.
+func (link RmLinkInfo) MissingGen3() bool {
+	return !Gen3Reached(link.CurSpeed) && (link.MaxSpeed != 0 || link.CapGen != 0) &&
+		link.MaxSpeed < 3 && link.CapGen < 3
+}
+
 // GenInfoString keeps RM's PCIe policy separate from negotiated link speed.
 func (link RmLinkInfo) GenInfoString() string {
 	if link.CapGen == 0 {

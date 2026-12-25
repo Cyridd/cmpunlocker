@@ -173,6 +173,16 @@ func formatComputeLine(measured, unlocked, dp4aOK bool, dp4aTOPS float64, wmmaOK
 	return fmt.Sprintf("%s (%s)", tag, strings.Join(parts, ", "))
 }
 
+// Check each live link separately. Aggregate minima can come from different GPUs.
+func missingGen3(gpus []hxcore.GPUUnlockState) bool {
+	for _, gpu := range gpus {
+		if gpu.Link.MissingGen3() {
+			return true
+		}
+	}
+	return false
+}
+
 // A saved error belongs to the last task run. Match its PCI address and
 // ignore it once the affected GPU reaches Gen3.
 func gen3Refused(gpus []hxcore.GPUUnlockState, status string) bool {
@@ -206,6 +216,7 @@ func check() {
 	st := hxcore.ProbeUnlockState(true)
 	gen3Status := hxcore.ReadGen3Status()
 	refused := gen3Refused(st.GPUs, gen3Status)
+	missing := missingGen3(st.GPUs)
 
 	bar := strings.Repeat("=", 46)
 	w("\n%s\n", bar)
@@ -213,12 +224,16 @@ func check() {
 	switch {
 	case st.ComputeMeasured && st.Unlocked && hxcore.Gen3Reached(st.Speed):
 		state = tr("full compute + PCIe Gen3 reached", "полная вычислит. мощность + PCIe Gen3 достигнут", "算力满血 + PCIe Gen3 达成")
+	case st.ComputeMeasured && st.Unlocked && missing:
+		state = tr("full compute, RM does not report Gen3 support", "вычисления разблокированы, RM не видит поддержку Gen3", "算力满血，RM 未报告 Gen3 支持")
+	case st.ComputeMeasured && st.Unlocked && st.Speed == 0:
+		state = tr("full compute, PCIe status unavailable", "вычисления разблокированы, статус PCIe недоступен", "算力满血，无法读取 PCIe 状态")
 	case st.ComputeMeasured && st.Unlocked && hxcore.Gen2Reached(st.Speed):
 		state = tr("full compute + PCIe Gen2 reached", "полная вычислит. мощность + PCIe Gen2 достигнут", "算力满血 + PCIe Gen2 达成")
 	case st.ComputeMeasured && st.Unlocked && refused:
 		state = tr("full compute, check RM speed policy and last Gen3 result", "полная мощность, проверьте политику RM и последний результат Gen3", "算力满血，请检查 RM 速率策略和上次 Gen3 结果")
 	case st.ComputeMeasured && st.Unlocked && hxcore.Gen3Reached(st.MaxSpeed):
-		state = tr("full compute + Gen3 capable (currently Gen1; run -gen3)", "полная мощность + Gen3 доступен (сейчас Gen1; запустите -gen3)", "算力满血 + 支持 Gen3 (当前 Gen1；请运行 -gen3)")
+		state = tr("full compute + Gen3 capable (currently Gen1)", "полная мощность + Gen3 доступен (сейчас Gen1)", "算力满血 + 支持 Gen3 (当前 Gen1)")
 	case st.ComputeMeasured && st.Unlocked:
 		state = tr("full compute, PCIe Gen1", "полная мощность, PCIe Gen1", "算力满血，PCIe Gen1")
 	case st.ComputeMeasured:
@@ -317,6 +332,12 @@ func check() {
 		if st.Width >= 1 {
 			verdict += fmt.Sprintf(" x%d", st.Width)
 		}
+	case st.Unlocked && missing:
+		verdict = ">>> " + hxcore.Gen3PowerOffHint()
+	case st.Unlocked && (st.Speed == 0 || st.MaxSpeed == 0):
+		verdict = tr(">>> Full compute unlocked. Check PCIe status with 40HXInstaller.exe -gen3-status.",
+			">>> Вычисления разблокированы. Проверьте PCIe через 40HXInstaller.exe -gen3-status.",
+			">>> 算力已解锁。请运行 40HXInstaller.exe -gen3-status 检查 PCIe 状态。")
 	case st.Unlocked && hxcore.Gen2Reached(st.Speed):
 		verdict = tr(">>> Unlock succeeded: full compute + PCIe Gen2", ">>> Разблокировка удалась: полные вычисления + PCIe Gen2", ">>> 解锁成功: 算力满血 + PCIe Gen2")
 		if st.Width >= 1 {
@@ -354,14 +375,17 @@ func check() {
 	if fsOn {
 		tips = append(tips, tr("· Fast Startup is on: cold-boot or disable Fast Startup so the EFI runs at every boot", "· Быстрый запуск включён: отключите его, чтобы EFI выполнялся при каждом включении", "· 快速启动已开启: 建议关闭以确保每次开机都执行 EFI"))
 	}
+	if missing && !st.Unlocked {
+		tips = append(tips, hxcore.Gen3PowerOffHint())
+	}
 	if st.Unlocked && !hxcore.Gen3Reached(st.Speed) {
 		if regVal, ok := hxcore.PcieLinkSpeedRegistrySetting(); !ok || regVal&0x5 != 0x5 {
-			tips = append(tips, tr("· RMPcieLinkSpeed=0x5 is missing: run 40HXInstaller.exe -gen3-enable and cold-reboot", "· Отсутствует RMPcieLinkSpeed=0x5: запустите 40HXInstaller.exe -gen3-enable и выполните холодную перезагрузку", "· 缺少 RMPcieLinkSpeed=0x5: 请运行 40HXInstaller.exe -gen3-enable 并冷重启"))
-		} else if refused {
+			tips = append(tips, tr("· RMPcieLinkSpeed=0x5 is missing: run 40HXInstaller.exe -gen3-enable and shut down fully before starting through 40HX Unlock", "· Отсутствует RMPcieLinkSpeed=0x5: запустите 40HXInstaller.exe -gen3-enable и полностью выключите ПК перед загрузкой через 40HX Unlock", "· 缺少 RMPcieLinkSpeed=0x5: 请运行 40HXInstaller.exe -gen3-enable 并完全关机，再通过 40HX Unlock 启动"))
+		} else if !missing && refused {
 			tips = append(tips, tr("· Collect 40HXInstaller.exe -gen3-status and compare with the stock driver in the same slot",
 				"· Сохраните вывод 40HXInstaller.exe -gen3-status и сравните со штатным драйвером в том же слоте",
 				"· 保存 40HXInstaller.exe -gen3-status 的输出并在同一插槽上与原版驱动进行比较"))
-		} else {
+		} else if !missing && st.Speed != 0 && hxcore.Gen3Reached(st.MaxSpeed) {
 			tips = append(tips, tr("· Run 40HXInstaller.exe -gen3 as administrator to switch the PCIe link to Gen3", "· Запустите 40HXInstaller.exe -gen3 от имени администратора для переключения PCIe на Gen3", "· 请以管理员运行 40HXInstaller.exe -gen3 以将 PCIe 切换至 Gen3"))
 		}
 	}

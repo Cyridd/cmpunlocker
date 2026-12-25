@@ -52,3 +52,24 @@ func TestLastGen3Unsupported(t *testing.T) {
 		t.Fatal("incorrect status match")
 	}
 }
+
+func TestMissingGen3(t *testing.T) {
+	for _, tc := range []struct {
+		current, maximum, capGen uint32
+		want                     bool
+	}{
+		{1, 2, 2, true}, // #45
+		{1, 1, 1, true}, // #47
+		{2, 2, 0, true},
+		{1, 0, 2, true},
+		{1, 3, 2, false},
+		{1, 2, 3, false},
+		{3, 2, 2, false},
+		{0, 0, 0, false},
+	} {
+		link := RmLinkInfo{CurSpeed: tc.current, MaxSpeed: tc.maximum, CapGen: tc.capGen}
+		if link.MissingGen3() != tc.want {
+			t.Fatalf("unexpected Gen3 advice for %+v", link)
+		}
+	}
+}

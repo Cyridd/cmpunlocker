@@ -489,9 +489,16 @@ func TrainPcieGen3(logf func(format string, args ...any)) (found int, trained in
 			trained++
 			return nil
 		}
-		if info.Link.MaxSpeed < 3 && info.Link.CapGen < 3 {
-			return fmt.Errorf("GPU %s does not advertise Gen3 capability (max=Gen%d, cap=Gen%d). Verify 40HXUNLK.EFI boot log and registry RMPcieLinkSpeed=0x5",
-				bdfStr, info.Link.MaxSpeed, info.Link.CapGen)
+		if info.Link.MissingGen3() {
+			return fmt.Errorf("GPU %s (max=Gen%d, cap=Gen%d). %s",
+				bdfStr, info.Link.MaxSpeed, info.Link.CapGen, Gen3PowerOffHint())
+		}
+		if info.Link.MaxSpeed == 0 && info.Link.CapGen == 0 {
+			return fmt.Errorf(T(
+				"GPU %s. RM could not report the supported PCIe speed.",
+				"GPU %s. Не удалось получить от RM поддерживаемую скорость PCIe.",
+				"GPU %s。无法从 RM 获取支持的 PCIe 速率。",
+			), bdfStr)
 		}
 
 		for _, targetSpeed := range []uint32{2, 3} {

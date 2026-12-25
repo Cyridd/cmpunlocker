@@ -12,8 +12,7 @@ import (
 // The installer, the checker, and the uninstaller all link this package, so
 // putting the language here is what makes "pick a language in the installer and
 // the other two follow" work. The selection is persisted as the DWORD
-// Language under ConfigKeyPath (HKLM\SOFTWARE\40HXUnlock), next to the Gen2
-// policy values, and is removed together with that key on uninstall.
+// Language under ConfigKeyPath (HKLM\SOFTWARE\40HXUnlock), and is removed together with that key on uninstall.
 //
 // English is the default. The original upstream tools were Chinese-only; a
 // missing or unreadable registry value must therefore resolve to English
@@ -144,7 +143,7 @@ func LanguageTag(l Language) string {
 // readable, makes it obvious which text is user-facing, and avoids a key
 // catalogue that can drift out of sync with the code. Identifiers that other
 // code parses — registry names, task names, service names, log markers such as
-// [GSP] or SS0= — must stay outside T.
+// [GSP] or FUSE_SHADOWS — must stay outside T.
 func T(en, ru, zh string) string {
 	switch currentLanguage {
 	case LanguageRussian:
@@ -169,3 +168,12 @@ func languageKeyReadable() bool {
 
 // LanguagePersistAvailable reports whether a language choice can be stored.
 func LanguagePersistAvailable() bool { return languageKeyReadable() }
+
+// Gen3PowerOffHint is shared by the RM task, the installer and the checker.
+func Gen3PowerOffHint() string {
+	return T(
+		"RM does not report Gen3 support. Shut down the PC completely, then power on and boot through 40HX Unlock. If Gen3 is still missing, check RMPcieLinkSpeed=0x5 and the latest EFI log (gpu_tls, port_tls) and save the output of 40HXInstaller.exe -gen3-status.",
+		"RM не видит поддержку Gen3. Полностью выключите ПК, затем включите его и загрузитесь через 40HX Unlock. Если Gen3 по-прежнему недоступен, проверьте RMPcieLinkSpeed=0x5 и последний журнал EFI (gpu_tls, port_tls), сохраните вывод 40HXInstaller.exe -gen3-status.",
+		"RM 未报告 Gen3 支持。请完全关机，重新开机并通过 40HX Unlock 启动。如果仍无 Gen3，请检查 RMPcieLinkSpeed=0x5 和最新的 EFI 日志（gpu_tls、port_tls），并保存 40HXInstaller.exe -gen3-status 的输出。",
+	)
+}

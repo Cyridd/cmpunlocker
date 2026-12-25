@@ -38,6 +38,7 @@ type jsonGPUPCIe struct {
 	LinkSpeed    uint32 `json:"link_speed_gen,omitempty"`
 	MaxLinkSpeed uint32 `json:"max_link_speed_gen,omitempty"`
 	LinkWidth    uint32 `json:"link_width,omitempty"`
+	CapGen       uint32 `json:"rm_cap_gen,omitempty"`
 }
 
 type jsonGPU struct {
@@ -175,6 +176,7 @@ func jsonGPUsFromState(gpus []hxcore.GPUUnlockState) []jsonGPUReport {
 				LinkSpeed:    g.Speed,
 				MaxLinkSpeed: g.MaxSpeed,
 				LinkWidth:    g.Width,
+				CapGen:       g.Link.CapGen,
 			},
 			ReBAR: jsonReBAR{
 				Measured: g.RebarOK,
@@ -274,6 +276,10 @@ func writeJSONReport(st hxcore.UnlockState, efi efiFacts, aspm string, aspmAC, a
 		Status:  status,
 		Compute: computeStr,
 		PCIe:    hxcore.PcieLinkStatusString(st.Speed, st.MaxSpeed),
+	}
+
+	if missingGen3(st.GPUs) {
+		rep.Notes = append(rep.Notes, hxcore.Gen3PowerOffHint())
 	}
 
 	enc := json.NewEncoder(os.Stdout)
