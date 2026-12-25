@@ -11,6 +11,8 @@ use cmp40_efi_core::{
 };
 use uefi::Status;
 
+mod gcd;
+
 /// Fallible GetMemoryMap boundary matching C's two calls and four-descriptor
 /// allocation headroom. The high-level uefi-rs helper can panic on map growth.
 fn inspect_memory_map(mut visit: impl FnMut(u64, u64) -> Result<(), Status>) -> Result<(), Status> {
@@ -95,6 +97,7 @@ struct Backend<'a> {
     roots: RebarRoots,
     trace: Trace,
     placement: Option<Placement>,
+    reservation: Option<Result<gcd::Reservation, Status>>,
 }
 impl Io for Backend<'_> {
     fn gpu_read(&mut self, offset: u8) -> u32 {
@@ -178,8 +181,9 @@ impl Io for Backend<'_> {
         value
     }
     fn placement(&mut self, bridge: Bridge, old: Range) -> Placement {
-        let placement = RebarRoots::placement(self.pci, bridge, old);
-        if let Placement::Bounded(range) = placement {
+        let id = self.bridge_read(bridge, 0);
+        let placement = RebarRoots::placement(self.pci, bridge, old, id);
+        if let Placement::Bounded(range) | Placement::AmdFootprint(range) = placement {
             self.trace
                 .record(b'A', (range.min >> 32) as u32, range.min as u32);
             self.trace
@@ -187,6 +191,15 @@ impl Io for Backend<'_> {
         }
         self.placement = Some(placement);
         placement
+    }
+    fn reserve_mmio(&mut self, range: Range) -> bool {
+        let Some(Placement::AmdFootprint(footprint)) = self.placement else {
+            return false;
+        };
+        let claim = gcd::Reservation::claim(range, footprint);
+        let ok = claim.is_ok();
+        self.reservation = Some(claim);
+        ok
     }
 }
 fn key(bridge: Bridge, offset: u8) -> u32 {
@@ -224,10 +237,36 @@ pub fn execute(pci: &mut Pci, mmio: &mut Mmio, output: &mut Output) -> Result<()
         roots,
         trace,
         placement: None,
+        reservation: None,
     };
     let report = rebar::relocate(&mut backend, bus);
-    if report.outcome != rebar::Outcome::Active {
+    if report.outcome == rebar::Outcome::RollbackFailed {
+        crate::cprintln!("CMPUNLOCKER-REBAR: rollback verification failed");
+        return Err(crate::terminal::failure(Status::DEVICE_ERROR, true));
+    }
+    if !matches!(
+        report.outcome,
+        rebar::Outcome::Active | rebar::Outcome::Configured
+    ) {
         output.diagnostic();
+    }
+    if let Some(claim) = backend.reservation {
+        let status = match claim {
+            Ok(reservation) if report.outcome == rebar::Outcome::Configured => {
+                // Keep the active decode reserved across OS or parent handoff.
+                core::mem::forget(reservation);
+                "retained"
+            }
+            Ok(reservation) => {
+                drop(reservation);
+                "rolled back"
+            }
+            Err(error) => {
+                output.write(format_args!("REBAR_GCD_ERROR {:?}\n", error))?;
+                "refused"
+            }
+        };
+        output.write(format_args!("REBAR_GCD {} VRAM_PROBE=skipped\n", status))?;
     }
     let placement = backend.placement;
     output.retain_trace("REBAR", backend.trace)?;

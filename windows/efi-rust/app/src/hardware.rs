@@ -314,7 +314,7 @@ impl RebarRoots {
             .get_mut(bridge.root)
             .is_some_and(|pci| pci.write_control16(bridge.bdf, offset, value))
     }
-    pub fn placement(target: &Pci, bridge: Bridge, old: Range) -> Placement {
+    pub fn placement(target: &Pci, bridge: Bridge, old: Range, port_id: u32) -> Placement {
         // Config IO may use CF8, or a limited set of protocol handles.
         // Independently enumerate all root resources before touching BARs.
         let mut roots = Vec::new();
@@ -335,6 +335,13 @@ impl RebarRoots {
             }
             Err(error) if error.status() == Status::NOT_FOUND => (),
             Err(_) => return Placement::Unavailable,
+        }
+        if target.segment == 0 && roots.len() <= 1 {
+            if let Some(placement) =
+                rebar::amd_placement(roots.first(), port_id, bridge.bdf.bus, target.bdf, old)
+            {
+                return placement;
+            }
         }
         rebar::placement_for_roots(&roots, bridge.bdf.bus, target.bdf.bus, old)
     }

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! The C EFI's opt-in 8 GiB BAR1 relocation, driven by a caller's PCI/MMIO IO.
 //! Placement checks are not an ACPI resource grant or proof of root routing.
-//! A parent on bus 0 with at most one root bridge keeps the C EFI's placement.
-//! Other topologies must stay inside the aperture holding the original window.
+//! AMD ports with a private BAR window can use a DXE reservation instead.
 use crate::{options::has_load_option, pci::Bdf};
+
+mod amd;
+pub use amd::{amd_placement, GcdDescriptor};
 
 pub const BAR1_BYTES: u64 = 0x200000000;
 pub const CYA: u32 = 0x88724;
@@ -173,6 +175,8 @@ pub enum Placement {
     Unavailable,
     /// The whole new window must lie inside this root bridge aperture.
     Bounded(Range),
+    /// A single AMD root's current footprint. Require a separate DXE grant.
+    AmdFootprint(Range),
     /// The C EFI's search above the top of the memory map.
     Legacy,
 }
@@ -181,7 +185,7 @@ impl Placement {
     /// Arithmetic check made before any write; BAR3's size is not known yet.
     fn may_fit(self) -> bool {
         match self {
-            Self::Unavailable => false,
+            Self::Unavailable | Self::AmdFootprint(_) => false,
             Self::Legacy => true,
             Self::Bounded(range) => align_up(range.min.max(HIGH_MMIO), BAR1_BYTES)
                 .and_then(|base| base.checked_add(BAR1_BYTES + MIN_BAR3_BYTES - 1))
@@ -266,6 +270,11 @@ pub trait Io {
     fn memory_top(&mut self) -> u64;
     fn memory_conflict(&mut self, base: u64, bytes: u64) -> bool;
     fn vram_read(&mut self, address: u64) -> u32;
+    /// Claim existing free MMIO through the end of the transaction. Retain
+    /// only on Configured, release on verified rollback.
+    fn reserve_mmio(&mut self, _range: Range) -> bool {
+        false
+    }
     /// Where the new window may go. The default keeps the C EFI's search.
     fn placement(&mut self, _bridge: Bridge, _old: Range) -> Placement {
         Placement::Legacy
@@ -383,7 +392,7 @@ pub fn choose_window(
         return None;
     }
     let (anchor, limit) = match placement {
-        Placement::Unavailable => return None,
+        Placement::Unavailable | Placement::AmdFootprint(_) => return None,
         Placement::Legacy => (io.memory_top().max(HIGH_MMIO), u64::MAX),
         Placement::Bounded(range) => (range.min.max(HIGH_MMIO), range.max),
     };
@@ -429,6 +438,11 @@ pub enum Outcome {
     Bar3SizeRejected,
     NoWindow,
     ApertureRejected,
+    RouteRejected,
+    ReservationRejected,
+    RollbackFailed,
+    /// PCI configuration verified without reading the relocated aperture.
+    Configured,
     Active,
 }
 
@@ -513,6 +527,10 @@ pub fn relocate(io: &mut impl Io, target_bus: u8) -> Report {
     // Decide the route while nothing has been written. An unreadable original
     // window is refused by resize(), with the same accesses as C.
     let placement = window(saved.window).map_or(Placement::Legacy, |old| io.placement(bridge, old));
+    if let Placement::AmdFootprint(footprint) = placement {
+        report.outcome = amd::relocate(io, target_bus, saved, footprint, &mut report);
+        return report;
+    }
     if !placement.may_fit() {
         report.outcome = Outcome::NoWindow;
         return report;

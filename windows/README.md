@@ -46,17 +46,21 @@ supported; a literal `norebar` overrides both sources. The installer reports
 saved configuration. Confirm activation through the EFI allocator result and
 the actual Windows BAR1 size after a cold boot.
 
-The experimental allocator resizes BAR1 to 8 GiB and relocates BAR1, BAR3 and
-the immediate upstream bridge's prefetchable window. On systems with multiple
-PCI roots or a parent bridge outside bus 0, the EFI requires a matching
-UEFI root bus range and a 64-bit MMIO range that contains the original
-bridge window. Both BARs must fit in that range. If the firmware reports
-only a small allocation, the EFI can return `NoWindow` even with Above 4G
-Decoding enabled. See [ReBAR placement and logs](efi-rust/tests/REBAR_HARDWARE.md#refusal-rollback-and-logs)
-for the single-root fallback and diagnostic fields.
+If an earlier build hangs or reports `NoWindow` on an AMD board like the ones
+in [issue #25](https://github.com/Cyridd/cmpunlocker/issues/25), redeploy
+the updated FULL EFI before enabling ReBAR. Keep a separate Windows boot
+entry for recovery. Enabling the option alone leaves the old EFI in place.
 
-The EFI checks the memory map, some other bridge windows, BAR readback
-and VRAM responses. These checks
+On supported AMD ports, the EFI requests free MMIO from the firmware and
+moves the prefetchable window on each bridge between the root and the GPU.
+`RESULT Configured` means the BARs and bridge registers read back correctly.
+The EFI skips VRAM reads on this path. After a cold boot, check for an
+8 GiB BAR1 in `40HXCheck.exe` or GPU-Z and confirm that the driver starts.
+If the firmware refuses the reservation, compute can still work with
+stock BARs. See [ReBAR placement and logs](efi-rust/tests/REBAR_HARDWARE.md#refusal-rollback-and-logs).
+
+Other systems use the existing bridge and memory map checks followed by
+BAR readback and VRAM probes. These checks
 do **not** establish an ACPI `_CRS` resource grant, root-complex routing or safe
 resource allocation for every topology. Failed checks attempt to restore the
 original registers, but rollback cannot guarantee recovery from a stalled

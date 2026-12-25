@@ -91,6 +91,15 @@ or `ApertureRejected`.
 
 Check `REBAR_PLACEMENT` in the current EFI log.
 
+- `AmdFootprint` lists the resources already assigned to a single root in
+  segment zero. This path covers AMD ports `1022:14db` and `1022:43f5` with
+  a `1022:14db` root port. Up to eight bridges can forward the same private
+  96 MiB window (64 MiB BAR1 and 32 MiB BAR3). The EFI checks the route,
+  other bridge windows, peer BARs and the memory map before asking DXE
+  for the highest 8 GiB-aligned pair below the current allocation.
+  A single free MMIO descriptor must cover the pair and the gap up to
+  that allocation. The EFI verifies ownership before writing registers.
+  It never retries above the memory map on this path.
 - `Bounded` lists the inclusive MMIO limits in hexadecimal. The EFI matches
   the parent bus and GPU bus to one root in the GPU's PCI segment. This
   lookup uses RootBridge `Configuration()` even when PCI access uses CF8.
@@ -105,9 +114,18 @@ Check `REBAR_PLACEMENT` in the current EFI log.
   limited to a parent on bus 0 with at most one reported root in the
   segment. Some firmware reports only the existing allocation.
 
-Both searches check the EFI memory map and other bridges' prefetchable
-windows. Neither evaluates ACPI `_CRS` methods or proves that the platform
-routes every byte of the new window. BAR0 stays in place.
+`REBAR_GCD retained` and `RESULT Configured` indicate that the EFI reserved
+the range and verified the new BARs and every bridge window. With
+`VRAM_PROBE=skipped` the two zero VRAM fields are placeholders. Check for
+8192 MiB BAR1 in Windows. The AMD path still needs hardware validation.
+
+`ReservationRejected` leaves the original registers intact. Record the
+`REBAR_GCD_ERROR` status and the proposed BAR addresses. For `RouteRejected`,
+preserve the complete bridge trace. If a write fails, the AMD path checks
+the restored registers and parks the machine if it cannot verify them.
+
+All paths keep BAR0 in place. None evaluates ACPI `_CRS` methods or proves
+that the platform routes every byte of the new window.
 
 Logging checkpoints precede ReBAR entry and follow return. PCI/MMIO operations
 are buffered in RAM; a stalled firmware or VRAM access can leave only the
