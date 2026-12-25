@@ -19,7 +19,6 @@ func TestDisplayPolicyAndConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, good, bad string }{
-		{gen3PolicyFile, gen3PolicyEnabled, gen3PolicyDisabled},
 		{devidPolicyFile, devidPolicyDisabled, devidPolicyEnabled},
 		{display.Policy, display.Disabled, display.Enabled},
 	} {
@@ -62,9 +61,9 @@ func TestDisplaySwapRequiresEnabledDEVIDAndExactProfile(t *testing.T) {
 			}
 		}
 		write(display.Policy, device.Policy())
-		write(gen3PolicyFile, gen3PolicyDisabled)
-		if checkTargetPolicies(dir, device, true) == nil {
-			t.Fatal("accepted disabled Gen3")
+		write("GEN3.CFG", "CMP40HX_GEN3_V1=0\n")
+		if err := checkTargetPolicies(dir, device, true); err != nil {
+			t.Fatal("legacy Gen3 opt-out must be ignored", err)
 		}
 	}
 }

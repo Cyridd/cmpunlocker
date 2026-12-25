@@ -67,7 +67,6 @@ jobs:
           cargo +"$RUST_TOOLCHAIN" clippy --locked --offline --target x86_64-unknown-uefi -p cmp40-efi -p cmp40-efi-boot-fixture -- -D warnings
           cargo +"$RUST_TOOLCHAIN" clippy --locked --offline --target x86_64-unknown-uefi -p cmp40-efi --features unlock -- -D warnings
           cargo +"$RUST_TOOLCHAIN" clippy --locked --offline --target x86_64-unknown-uefi -p cmp40-efi-boot-fixture --features adapters -- -D warnings
-          cargo +"$RUST_TOOLCHAIN" clippy --locked --offline --target x86_64-unknown-uefi -p cmp40-efi -p cmp40-efi-boot-fixture --features gen2-experiment,adapters -- -D warnings
       - name: Compare Rust boot data and firmware operations with the actual C EFI functions
         run: |
           set -euo pipefail
@@ -89,13 +88,9 @@ jobs:
           bash build_installer_efi.sh
           python3 tests/compare_installer_efi.py target/x86_64-unknown-uefi/release/cmp40-unlock-full.efi ../tools/inst40hx/embed/40HXUNLK.EFI
       - name: Boot the installer EFI and verify persisted logs and parked failure in QEMU
-        run: python3 tests/qemu_smoke.py --unlock --adapters --raw --rebar --gen3
+        run: python3 tests/qemu_smoke.py --unlock --adapters --raw --rebar --fuse
       - name: Check early logs and unstarted candidate images
         run: python3 tests/qemu_smoke.py --case entrycheck --case entrycheck-invalid
-      - name: Build the Gen2 experiment and test fixtures
-        run: cargo +"$RUST_TOOLCHAIN" build --locked --offline --release --target x86_64-unknown-uefi --target-dir target/gen2 -p cmp40-efi -p cmp40-efi-boot-fixture --features gen2-experiment,adapters
-      - name: Boot the Gen2 experiment in QEMU
-        run: python3 tests/qemu_smoke.py --image-dir target/gen2/x86_64-unknown-uefi/release --gen2
       - name: Preserve the QEMU boot evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -36,27 +36,6 @@ pub fn rebar_requested() -> bool {
 }
 
 #[cfg(feature = "unlock")]
-pub fn gen3_requested() -> bool {
-    let Ok(image) = protocol::<LoadedImage>(boot::image_handle()) else {
-        return false;
-    };
-    let policy = read_policy(
-        &image,
-        cstr16!("\\EFI\\40HX\\GEN3.CFG"),
-        cmp40_efi_core::gen3::file_policy,
-    );
-    let file_policy = policy.ok().flatten();
-    let enabled =
-        cmp40_efi_core::gen3::requested(image.load_options_as_bytes().unwrap_or(&[]), file_policy);
-    crate::cprintln!(
-        "CMPUNLOCKER-GEN3: POLICY file={:?} requested={}",
-        policy,
-        enabled
-    );
-    enabled
-}
-
-#[cfg(feature = "unlock")]
 fn read_policy<T>(
     image: &LoadedImage,
     path: &uefi::CStr16,
@@ -91,10 +70,10 @@ pub fn devid_swap_requested() -> bool {
     let policy = read_policy(
         &image,
         cstr16!("\\EFI\\40HX\\DEVID.CFG"),
-        cmp40_efi_core::gen3::devid_file_policy,
+        cmp40_efi_core::fuse::devid_file_policy,
     );
     let file_policy = policy.ok().flatten();
-    let enabled = cmp40_efi_core::gen3::devid_swap_requested(
+    let enabled = cmp40_efi_core::fuse::devid_swap_requested(
         image.load_options_as_bytes().unwrap_or(&[]),
         file_policy,
     );
@@ -107,17 +86,17 @@ pub fn devid_swap_requested() -> bool {
 }
 
 #[cfg(feature = "unlock")]
-pub fn display_requested(swap: bool) -> cmp40_efi_core::gen3::Profile {
-    use cmp40_efi_core::gen3::{self, Profile};
+pub fn display_requested(swap: bool) -> cmp40_efi_core::fuse::Profile {
+    use cmp40_efi_core::fuse::{self, Profile};
     let Ok(image) = protocol::<LoadedImage>(boot::image_handle()) else {
         return Profile::Standard;
     };
     let policy = read_policy(
         &image,
         cstr16!("\\EFI\\40HX\\DISPLAY.CFG"),
-        gen3::display_policy,
+        fuse::display_policy,
     );
-    let profile = gen3::display_profile(
+    let profile = fuse::display_profile(
         image.load_options_as_bytes().unwrap_or(&[]),
         policy.ok().flatten(),
         swap,

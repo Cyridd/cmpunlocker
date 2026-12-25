@@ -9,7 +9,7 @@
 //! display-enable implementation or a board-independent compatibility claim.
 
 use super::bad;
-use crate::gen2::{Io as Gen2Io, ReadIo as Gen2ReadIo};
+use crate::pcie::{Io, ReadIo};
 
 pub const FUSE_PRIV2INTFC: u32 = 0x0002_1028;
 pub const FUSE_OPT_PLM: u32 = 0x0002_10fc;
@@ -265,7 +265,7 @@ pub struct DisplayProbeReport {
     pub wdata_end: u32,
 }
 
-pub fn capture(io: &mut impl Gen2ReadIo) -> DisplaySnapshot {
+pub fn capture(io: &mut impl ReadIo) -> DisplaySnapshot {
     DisplaySnapshot {
         fs_plm: io.mmio_read(FUSE_FLOORSWEEP_PLM),
         opt_plm: io.mmio_read(FUSE_OPT_PLM),
@@ -293,7 +293,7 @@ pub fn capture(io: &mut impl Gen2ReadIo) -> DisplaySnapshot {
     }
 }
 
-fn restore_uphy(io: &mut impl Gen2Io, original: u32) -> Result<(), super::Error> {
+fn restore_uphy(io: &mut impl Io, original: u32) -> Result<(), super::Error> {
     if original != 0 {
         io.mmio_write(FUSE_OPT_SEC_UPHY_WR_SECURE, original);
         io.delay_us(100);
@@ -304,7 +304,7 @@ fn restore_uphy(io: &mut impl Gen2Io, original: u32) -> Result<(), super::Error>
     Ok(())
 }
 
-pub(super) fn run(io: &mut impl Gen2Io, out: &mut DisplayProbeReport) -> Result<(), super::Error> {
+pub(super) fn run(io: &mut impl Io, out: &mut DisplayProbeReport) -> Result<(), super::Error> {
     out.ran = true;
     out.pre = capture(io);
     out.uphy_fuse_pre = io.mmio_read(FUSE_OPT_SEC_UPHY_WR_SECURE);
@@ -691,7 +691,7 @@ const J5_PAD_I2C: u32 = 0xe3a1;
 const I2C3_OVR: u32 = 0xd074;
 
 impl J5Registers {
-    fn read(io: &mut impl Gen2Io) -> Self {
+    fn read(io: &mut impl Io) -> Self {
         Self {
             hpd: io.mmio_read(HPD_A),
             pad: io.mmio_read(PMGR_HYBRID_PADCTL_BASE),
@@ -726,7 +726,7 @@ impl J5Registers {
 }
 
 // The AUX probe leaves pad 0 in DP mode. J5 needs the I2C3 bus idle for EDID.
-pub(super) fn prepare_j5(io: &mut impl Gen2Io, out: &mut DisplayProbeReport) {
+pub(super) fn prepare_j5(io: &mut impl Io, out: &mut DisplayProbeReport) {
     out.j5_before = J5Registers::read(io);
     if !out.j5_before.readable() {
         out.j5_status = J5Status::Unreadable;

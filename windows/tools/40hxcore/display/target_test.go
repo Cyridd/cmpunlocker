@@ -84,14 +84,18 @@ func TestHeadlessDisplayLog(t *testing.T) {
 		d   Device
 		sms int
 	}{{Stock, 34}, {Stock, 36}, {RTX2060S, 34}, {RTX2070, 36}} {
-		ready := fmt.Sprintf("GEN3_DISPLAY_V2 READY devid=%s sms=%d swap=%t\n", tc.d, tc.sms, tc.d != Stock)
-		result := "CMPUNLOCKER-GEN3: RESULT Ok(()) LCAP=00453d03\n"
+		ready := fmt.Sprintf("FUSE_DISPLAY_V2 READY devid=%s sms=%d swap=%t\n", tc.d, tc.sms, tc.d != Stock)
+		result := "CMPUNLOCKER-FUSE: RESULT Ok(()) LCAP=00453d03\n"
 		handoff := "CMPUNLOCKER: HANDOFF_READY Full\n"
-		valid := "GEN3_DISPLAY_GPIO sense=00000000\n" + ready + result + handoff
+		valid := "FUSE_DISPLAY_GPIO sense=00000000\n" + ready + result + handoff
 		if err := tc.d.CheckLog([]byte(valid)); err != nil {
 			t.Fatal(err)
 		}
-		for _, bad := range []string{result + handoff, ready + result, ready + handoff, ready + valid, valid + "CMPUNLOCKER: ABORT test\n", "GEN3_DISPLAY_SKIPPED expected=1f07\n" + valid,
+		for _, bad := range []string{
+			"CMPUNLOCKER-FUSE: FULL=false\n" + valid,
+			"CMPUNLOCKER-FUSE: SKIPPED ZERO control\n" + valid,
+			valid + "CMPUNLOCKER: HANDOFF_READY Zero\n",
+			result + handoff, ready + result, ready + handoff, ready + valid, valid + "CMPUNLOCKER: ABORT test\n", "FUSE_DISPLAY_SKIPPED expected=1f07\n" + valid,
 			strings.Replace(valid, "Ok(())", "Err(GateRestore)", 1), strings.Replace(valid, "sms=3", "sms=2", 1), strings.Replace(valid, "devid=1F", "devid=2F", 1), strings.Replace(valid, "swap=", "swap=x", 1), strings.Replace(valid, "Full", "Zero", 1)} {
 			if tc.d.CheckLog([]byte(bad)) == nil {
 				t.Fatalf("accepted %q", bad)

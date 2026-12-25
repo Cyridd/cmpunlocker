@@ -49,7 +49,6 @@ func checkTargetPolicies(dir string, device display.Device, active bool) error {
 		file, expected string
 		required       bool
 	}{
-		{gen3PolicyFile, gen3PolicyEnabled, false},
 		{devidPolicyFile, devid, swap},
 		{display.Policy, value, active},
 	} {
@@ -61,7 +60,7 @@ func checkTargetPolicies(dir string, device display.Device, active bool) error {
 			return err
 		}
 		if string(data) != policy.expected || policy.expected == "" {
-			return fmt.Errorf(tr("Check %s for DEV_%s. Gen3 must be enabled and the DEVID policy must match the active driver.", "Проверьте %s для DEV_%s. Включите Gen3 и убедитесь, что настройка DEVID соответствует активному драйверу.", "请检查 DEV_%[2]s 的 %[1]s。须启用 Gen3，且 DEVID 设置须与当前驱动匹配。"), policy.file, device)
+			return fmt.Errorf(tr("Check %s for DEV_%s. The DEVID policy must match the active driver.", "Проверьте %s для DEV_%s. Убедитесь, что настройка DEVID соответствует активному драйверу.", "请检查 DEV_%[2]s 的 %[1]s。DEVID 设置须与当前驱动匹配。"), policy.file, device)
 		}
 	}
 	return nil
@@ -158,9 +157,9 @@ func displayOption(action string, image []byte) (string, error) {
 		return "", err
 	}
 	if !displayPolicySupported(selected) || (swap && !devidPolicySupported(selected)) {
-		return "", errors.New(tr("Update Compute EFI before enabling display.", "Перед включением видеовыходов обновите Compute EFI.", "请先更新算力 EFI，再启用显示输出。"))
+		return "", errors.New(tr("Update FULL EFI before enabling display.", "Перед включением видеовыходов обновите FULL EFI.", "请先更新 FULL EFI，再启用显示输出。"))
 	}
-	if err := verifyGen3Images(selected, filepath.Join(dir, efiFile), esp+":"+efiStdDir+"\\"+efiStdF); err != nil {
+	if err := verifyFuseImages(selected, filepath.Join(dir, efiFile), esp+":"+efiStdDir+"\\"+efiStdF); err != nil {
 		return "", err
 	}
 	if managed, err := hxcore.DisplayManaged(); err != nil {
@@ -210,7 +209,7 @@ func displayBlocksChange(esp string) bool {
 		return true
 	}
 	if managed || (err == nil && string(data) != display.Disabled) {
-		fmt.Println(tr("[Display] Run -display-disable before changing the device ID or disabling Gen3.", "[Display] Перед сменой ID или отключением Gen3 выполните -display-disable.", "[Display] 请先运行 -display-disable，再切换设备 ID 或关闭 Gen3。"))
+		fmt.Println(tr("[Display] Run -display-disable before changing the device ID.", "[Display] Перед сменой ID выполните -display-disable.", "[Display] 请先运行 -display-disable，再切换设备 ID。"))
 		return true
 	}
 	return false

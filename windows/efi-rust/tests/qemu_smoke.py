@@ -20,12 +20,10 @@ from fat32_fixture import Fat32
 from trace_log import transform, managed_payload, fnv
 
 WORKSPACE = Path(__file__).resolve().parents[1]
-GEN2_CASES = [f"gen2-{mode}-{control}" for mode in ("prepare", "targets", "retrain")
-              for control in ("no-gpu", "optout")]
-GEN3_CASES = ["gen3-enabled", "gen3-disabled", "gen3-invalid", "gen3-literal", "gen3-optout", "gen3-other-volume",
-              "gen3-display", "gen3-display-invalid", "gen3-display-optout",
-              "gen3-display-2060s", "gen3-display-2070", "gen3-display-missing-swap",
-              "gen3-display-swap-optout", "gen3-display-v1-swap"]
+FUSE_CASES = ["fuse-legacy-enabled", "fuse-legacy-disabled", "fuse-legacy-invalid", "fuse-legacy-literal", "fuse-legacy-optout", "fuse-legacy-other-volume",
+              "fuse-display", "fuse-display-invalid", "fuse-display-optout",
+              "fuse-display-2060s", "fuse-display-2070", "fuse-display-missing-swap",
+              "fuse-display-swap-optout", "fuse-display-v1-swap"]
 
 
 def firmware(explicit, filename):
@@ -76,32 +74,14 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
     app, windows, parent = binaries[:3]
     volumes = [esp]
     rebar_case = case.startswith("rebar-")
-    gen2_case = case.startswith("gen2-")
-    gen3_case = case.startswith("gen3-")
-    unlock = case in ("cpu-full-no-gpu", "cpu-zero-no-gpu") or rebar_case or gen2_case or gen3_case
+    fuse_case = case.startswith("fuse-")
+    unlock = case in ("cpu-full-no-gpu", "cpu-zero-no-gpu") or rebar_case or fuse_case
     adapter_case = case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full")
     raw_case = case.startswith("raw-")
     entry_case = case.startswith("entrycheck")
     disk_image = None
     extra_disks = []
-    if gen2_case:
-        mode = case.split("-")[1]
-        image = next(path for path in binaries if path.name == f"cmp40-gen2-{mode}.efi")
-        required = ["CMPUNLOCKER: BEGIN control=full",
-                    f"CMPUNLOCKER-GEN2: MODE {'Off' if case.endswith('optout') else {'prepare': 'Prepare', 'targets': 'Targets', 'retrain': 'Retrain'}[mode]} GPU_WRITES=0",
-                    "GPU_NOT_FOUND NOT_FOUND GPU_WRITES=0"]
-        forbidden = ["CMPUNLOCKER-GEN2: BEGIN", "CMPUNLOCKER-GEN2: FINAL_BEGIN", "CMPUNLOCKER-REBAR: BEGIN", "TRANSACTION_BEGIN", "NATIVE_READY", "WINDOWS_PREPARED"]
-        if case.endswith("optout"):
-            fixture = next(path for path in binaries if path.name == "cmp40-fixture-rebar-policy.efi")
-            copy(fixture, esp, "EFI/BOOT/BOOTX64.EFI")
-            copy(image, esp, "EFI/CMP40/FULL.EFI")
-            (esp / "MODE.TXT").write_bytes(b"no-gen2")
-            required.insert(0, "START_REBAR_POLICY_CHILD")
-            required.append("REBAR_POLICY_CHILD_RETURNED NOT_FOUND GPU_WRITES=0")
-            forbidden += ["REBAR_POLICY_FAILED"]
-        else:
-            copy(image, esp, "EFI/BOOT/BOOTX64.EFI")
-    elif rebar_case:
+    if rebar_case:
         fixture = next(path for path in binaries if path.name == "cmp40-fixture-rebar-policy.efi")
         copy(fixture, esp, "EFI/BOOT/BOOTX64.EFI")
         copy(binaries[3], esp, "EFI/CMP40/FULL.EFI")
@@ -128,31 +108,32 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
                     "REBAR_POLICY_CHILD_RETURNED NOT_FOUND GPU_WRITES=0"]
         required.insert(3, f"LOG_MODE trace={'true' if case == 'rebar-trace' else 'false'} GPU_WRITES=0")
         forbidden = ["REBAR_POLICY_FAILED", "CMPUNLOCKER-REBAR: BEGIN", "TRANSACTION_BEGIN", "NATIVE_READY", "WINDOWS_PREPARED"]
-    elif gen3_case:
+    elif fuse_case:
         fixture = next(path for path in binaries if path.name == "cmp40-fixture-rebar-policy.efi")
         copy(fixture, esp, "EFI/BOOT/BOOTX64.EFI")
         copy(binaries[3], esp, "EFI/CMP40/FULL.EFI")
-        (esp / "MODE.TXT").write_bytes(b"gen3-optout" if case == "gen3-optout" else b"gen3-literal" if case == "gen3-literal" else b"")
-        if case.startswith("gen3-display"):
+        mode = case.encode() if case in ("fuse-legacy-optout", "fuse-legacy-literal") else b""
+        (esp / "MODE.TXT").write_bytes(mode)
+        if case.startswith("fuse-display"):
             policy = esp / "EFI/40HX/DISPLAY.CFG"
             policy.parent.mkdir(parents=True)
             value = b"CMP40HX_DISPLAY_V1=1\n"
-            if case in ("gen3-display-2060s", "gen3-display-2070", "gen3-display-missing-swap", "gen3-display-swap-optout"):
+            if case in ("fuse-display-2060s", "fuse-display-2070", "fuse-display-missing-swap", "fuse-display-swap-optout"):
                 value = b"CMP40HX_DISPLAY_V2=1F06\n" if case.endswith("2060s") else b"CMP40HX_DISPLAY_V2=1F07\n"
-            if case in ("gen3-display-2060s", "gen3-display-2070", "gen3-display-swap-optout", "gen3-display-v1-swap"):
+            if case in ("fuse-display-2060s", "fuse-display-2070", "fuse-display-swap-optout", "fuse-display-v1-swap"):
                 policy.with_name("DEVID.CFG").write_bytes(b"CMP40HX_DEVID_SWAP_V1=1\n")
             policy.write_bytes(value + (b"extra" if case.endswith("invalid") else b""))
             if case.endswith("optout"):
                 (esp / "MODE.TXT").write_bytes(b"display-optout")
-        policies = {"gen3-enabled": b"CMP40HX_GEN3_V1=1\n",
-                    "gen3-disabled": b"CMP40HX_GEN3_V1=0\n",
-                    "gen3-invalid": b"CMP40HX_GEN3_V1=1\nextra",
-                    "gen3-optout": b"CMP40HX_GEN3_V1=1\n"}
+        policies = {"fuse-legacy-enabled": b"CMP40HX_GEN3_V1=1\n",
+                    "fuse-legacy-disabled": b"CMP40HX_GEN3_V1=0\n",
+                    "fuse-legacy-invalid": b"CMP40HX_GEN3_V1=1\nextra",
+                    "fuse-legacy-optout": b"CMP40HX_GEN3_V1=1\n"}
         if case in policies:
             policy = esp / "EFI/40HX/GEN3.CFG"
             policy.parent.mkdir(parents=True)
             policy.write_bytes(policies[case])
-        if case == "gen3-other-volume":
+        if case == "fuse-legacy-other-volume":
             other = root / "other-esp"
             other.mkdir()
             policy = other / "EFI/40HX/GEN3.CFG"
@@ -160,27 +141,21 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
             policy.write_bytes(b"CMP40HX_GEN3_V1=0\n")
             volumes.append(other)
         expected_line = {
-            "gen3-display": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=true",
-            "gen3-display-invalid": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(None) requested=false",
-            "gen3-display-optout": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false",
-            "gen3-display-2060s": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=true swap=true profile=AsusDisplay2060S",
-            "gen3-display-2070": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=true swap=true profile=AsusDisplay2070",
-            "gen3-display-missing-swap": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false swap=false profile=Standard",
-            "gen3-display-swap-optout": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false swap=true profile=Standard",
-            "gen3-display-v1-swap": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false swap=true profile=Standard",
-            "gen3-enabled": "CMPUNLOCKER-GEN3: POLICY file=Ok(Some(true)) requested=true",
-            "gen3-disabled": "CMPUNLOCKER-GEN3: POLICY file=Ok(Some(false)) requested=false",
-            "gen3-invalid": "CMPUNLOCKER-GEN3: POLICY file=Ok(None) requested=true",
-            "gen3-literal": "CMPUNLOCKER-GEN3: POLICY file=Err(NOT_FOUND) requested=true",
-            "gen3-optout": "CMPUNLOCKER-GEN3: POLICY file=Ok(Some(true)) requested=false",
-            "gen3-other-volume": "CMPUNLOCKER-GEN3: POLICY file=Err(NOT_FOUND) requested=true",
-        }[case]
+            "fuse-display": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=true",
+            "fuse-display-invalid": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(None) requested=false",
+            "fuse-display-optout": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false",
+            "fuse-display-2060s": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=true swap=true profile=AsusDisplay2060S",
+            "fuse-display-2070": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=true swap=true profile=AsusDisplay2070",
+            "fuse-display-missing-swap": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false swap=false profile=Standard",
+            "fuse-display-swap-optout": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false swap=true profile=Standard",
+            "fuse-display-v1-swap": "CMPUNLOCKER-DISPLAY: POLICY file=Ok(Some(true)) requested=false swap=true profile=Standard",
+        }.get(case, "CMPUNLOCKER-DISPLAY: POLICY file=Err(NOT_FOUND) requested=false swap=false profile=Standard")
         required = ["CMPUNLOCKER-FIXTURE: REBAR_MEMORY_MAP_OK GPU_WRITES=0",
                     "START_REBAR_POLICY_CHILD", "CMPUNLOCKER: BEGIN",
-                    expected_line,
+                    "CMPUNLOCKER-FUSE: FULL=true GPU_WRITES=0", expected_line,
                     "GPU_NOT_FOUND NOT_FOUND GPU_WRITES=0",
                     "REBAR_POLICY_CHILD_RETURNED NOT_FOUND GPU_WRITES=0"]
-        forbidden = ["REBAR_POLICY_FAILED", "CMPUNLOCKER-GEN3: BEGIN", "TRANSACTION_BEGIN", "NATIVE_READY", "WINDOWS_PREPARED"]
+        forbidden = ["REBAR_POLICY_FAILED", "CMPUNLOCKER-GEN3:", "CMPUNLOCKER-FUSE: BEGIN", "TRANSACTION_BEGIN", "NATIVE_READY", "WINDOWS_PREPARED"]
     elif entry_case:
         checker = next(path for path in binaries if path.name == "cmp40-entrycheck.efi")
         copy(checker, esp, "EFI/BOOT/BOOTX64.EFI")
@@ -314,10 +289,8 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
         app = binaries[3 if case == "cpu-full-no-gpu" else 4]
         copy(app, esp, "EFI/BOOT/BOOTX64.EFI")
         required = ["CMPUNLOCKER: BEGIN", "GPU_NOT_FOUND NOT_FOUND GPU_WRITES=0"]
-        if any(path.name == "cmp40-gen2-prepare.efi" for path in binaries):
-            required.insert(1, "CMPUNLOCKER-GEN2: MODE Off GPU_WRITES=0")
+        required.insert(1, f"CMPUNLOCKER-FUSE: FULL={'true' if case == 'cpu-full-no-gpu' else 'false'} GPU_WRITES=0")
         forbidden = ["HANDOFF_PREPARED", "TRANSACTION_BEGIN", "NATIVE_READY", "WINDOWS_PREPARED"]
-        forbidden += ["CMPUNLOCKER-GEN2: BEGIN", "CMPUNLOCKER-GEN2: FINAL_BEGIN"]
     elif case == "parent":
         copy(parent, esp, "EFI/BOOT/BOOTX64.EFI")
         copy(app, esp, "EFI/CMP40/READONLY.EFI")
@@ -362,7 +335,7 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
             forbidden += ["WINDOWS_CHAIN_REACHED"]
         else:
             raise ValueError(f"unknown case: {case}")
-    forbidden += ["LOG_VERIFIED", "CMPUNLOCKER: LOG_FAILED", "CMPUNLOCKER: *** UNLOCKED"]
+    forbidden += ["CMPUNLOCKER-FUSE: READY", "LOG_VERIFIED", "CMPUNLOCKER: LOG_FAILED", "CMPUNLOCKER: *** UNLOCKED"]
     private_variables = root / "OVMF_VARS.fd"
     shutil.copyfile(variables, private_variables)
     serial, stderr = root / "serial.log", root / "qemu.log"
@@ -538,13 +511,12 @@ def main():
                         "no-windows", "invalid-windows", "ambiguous-windows", "self-windows",
                         "cpu-full-no-gpu", "cpu-zero-no-gpu", "logging", "failed-parent", "failed-start", "retention", "volume-full", "logcheck", "entrycheck", "entrycheck-invalid",
                         "raw-windows", "raw-corrupt-chain", "raw-ambiguous", "raw-parent", "raw-gpt-windows", "raw-gpt-4k", "raw-gpt-bad-crc",
-                        "rebar-enabled", "rebar-disabled", "rebar-invalid", "rebar-literal", "rebar-optout", "rebar-other-volume", "rebar-trace"] + GEN2_CASES + GEN3_CASES)
+                        "rebar-enabled", "rebar-disabled", "rebar-invalid", "rebar-literal", "rebar-optout", "rebar-other-volume", "rebar-trace"] + FUSE_CASES)
     parser.add_argument("--unlock", action="store_true", help="also boot FULL/ZERO no-GPU paths")
     parser.add_argument("--adapters", action="store_true", help="test persistent logs and parked failure")
     parser.add_argument("--raw", action="store_true", help="test BlockIo loading with failing SFS")
     parser.add_argument("--rebar", action="store_true", help="test real ReBAR policy reads and fallible memory-map access without a GPU")
-    parser.add_argument("--gen2", action="store_true", help="test all Gen2 image entries and --no-gen2 precedence without a GPU")
-    parser.add_argument("--gen3", action="store_true", help="test real Gen3 policy reads and nogen3 precedence without a GPU")
+    parser.add_argument("--fuse", action="store_true", help="test mandatory FULL fuse setup, legacy options and display profiles without a GPU")
     parser.add_argument("--output-dir", type=Path, default=WORKSPACE / "target/qemu-smoke")
     args = parser.parse_args()
     if not args.qemu:
@@ -553,7 +525,7 @@ def main():
     variables = firmware(args.ovmf_vars, "OVMF_VARS.4m.fd")
     binaries = [args.image_dir / name for name in ("cmp40-readonly.efi", "cmp40-fixture-windows.efi",
                                                   "cmp40-fixture-parent.efi")]
-    if args.unlock or args.adapters or args.raw or args.rebar or args.gen2 or args.gen3 or any(case.startswith(("cpu-", "entrycheck", "rebar-", "gen2-", "gen3-")) or case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full") for case in (args.case or [])):
+    if args.unlock or args.adapters or args.raw or args.rebar or args.fuse or any(case.startswith(("cpu-", "entrycheck", "rebar-", "fuse-")) or case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full") for case in (args.case or [])):
         binaries += [args.image_dir / name for name in ("cmp40-unlock-full.efi", "cmp40-unlock-zero.efi")]
     if args.adapters or any(case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full") for case in (args.case or [])):
         binaries += [args.image_dir / name for name in ("cmp40-fixture-log.efi", "cmp40-fixture-failed-parent.efi")]
@@ -562,10 +534,8 @@ def main():
         binaries += [args.image_dir / "cmp40-fixture-raw.efi"]
     if any(case.startswith("entrycheck") for case in (args.case or [])):
         binaries += [args.image_dir / "cmp40-entrycheck.efi"]
-    if args.rebar or args.gen2 or args.gen3 or any(case.startswith(("rebar-", "gen2-", "gen3-")) for case in (args.case or [])):
+    if args.rebar or args.fuse or any(case.startswith(("rebar-", "fuse-")) for case in (args.case or [])):
         binaries += [args.image_dir / "cmp40-fixture-rebar-policy.efi"]
-    if args.gen2 or any(case.startswith("gen2-") for case in (args.case or [])):
-        binaries += [args.image_dir / f"cmp40-gen2-{mode}.efi" for mode in ("prepare", "targets", "retrain")]
     hashes = {str(path): check_efi(path) for path in binaries}
     output = args.output_dir
     output.mkdir(parents=True, exist_ok=True)
@@ -581,10 +551,8 @@ def main():
         cases += ["raw-windows", "raw-corrupt-chain", "raw-ambiguous", "raw-parent", "raw-gpt-windows", "raw-gpt-4k", "raw-gpt-bad-crc"]
     if args.rebar and not args.case:
         cases += ["rebar-enabled", "rebar-disabled", "rebar-invalid", "rebar-literal", "rebar-optout", "rebar-other-volume", "rebar-trace"]
-    if args.gen2 and not args.case:
-        cases += GEN2_CASES
-    if args.gen3 and not args.case:
-        cases += GEN3_CASES
+    if args.fuse and not args.case:
+        cases += FUSE_CASES
     try:
         for case in cases:
             result = run_case(case, artifacts, binaries, args.qemu, code, variables, args.timeout)

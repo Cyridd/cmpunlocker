@@ -227,3 +227,18 @@ fn upstream_bus_master_enables_only_bridges_on_target_path_without_clearing_stat
     assert_eq!(bus0.bridges_found, 0);
     assert!(io.writes.is_empty());
 }
+
+#[test]
+fn initial_discovery_does_not_select_geforce_ids() {
+    for id in [0x1f07_10de, 0x1f06_10de] {
+        let mut io = Model::default();
+        io.registers.insert(key(TARGET, 0), id);
+        io.registers.insert(key(TARGET, 0x0c), 0);
+        assert_eq!(pci::find(&mut io, Encoding::Standard), None);
+        assert_eq!(
+            pci::find_all(&mut io, Encoding::Standard, &mut [TARGET; 2]),
+            0
+        );
+        assert!(io.writes.is_empty());
+    }
+}

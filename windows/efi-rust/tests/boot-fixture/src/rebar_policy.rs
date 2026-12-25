@@ -50,9 +50,8 @@ fn run() -> Result<(), Status> {
         b"literal" => cstr16!("--experimental-rebar"),
         b"optout" => cstr16!("--experimental-rebar norebar"),
         b"display-optout" => cstr16!("--experimental-display --no-display"),
-        b"gen3-literal" => cstr16!("--experimental-gen3"),
-        b"gen3-optout" => cstr16!("--experimental-gen3 nogen3"),
-        b"no-gen2" => cstr16!("--no-gen2"),
+        b"fuse-legacy-literal" => cstr16!("--experimental-gen3"),
+        b"fuse-legacy-optout" => cstr16!("--no-gen3 nogen3"),
         b"trace" => cstr16!("--trace norebar"),
         _ => cstr16!(""),
     };

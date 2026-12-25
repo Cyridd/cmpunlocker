@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -11,7 +12,7 @@ import (
 // Pin the entire installer image for the local Windows packaging script.
 // Rust CI independently compares the installer copy with a build from source.
 func TestEmbeddedRustEfiIsFull(t *testing.T) {
-	const fullSHA256 = "6a23762dd48f6a9a752e4a079861231d97e3af95e27aff2fa3a1ee358bd30ec8"
+	const fullSHA256 = "a4e0a6b05290a13f5b8023c7b5ec9f74a8d28c588810e5b878b9b5ec458e6a96"
 	data, err := embedded.ReadFile("embed/" + efiFile)
 	if err != nil {
 		t.Fatal(err)
@@ -20,8 +21,8 @@ func TestEmbeddedRustEfiIsFull(t *testing.T) {
 	if got := hex.EncodeToString(sum[:]); got != fullSHA256 {
 		t.Fatalf("embedded EFI SHA-256 = %s, want reviewed Rust FULL %s", got, fullSHA256)
 	}
-	if !gen3PolicySupported(data) {
-		t.Fatal("embedded EFI must support GEN3.CFG policy")
+	if !fuseStageSupported(data) {
+		t.Fatal("embedded EFI must include the Fuse stage")
 	}
 	if !devidPolicySupported(data) {
 		t.Fatal("embedded EFI must support DEVID.CFG policy")
@@ -50,6 +51,18 @@ func TestEfiUpgradeDetection(t *testing.T) {
 	}
 	if !efiFileCurrent(deployed) {
 		t.Fatal("selected EFI must be recognized as current")
+	}
+	zero := bytes.ReplaceAll(data, []byte("FULL=true GPU_WRITES=0"), []byte("FULL=false GPU_WRITES=0"))
+	for _, path := range []string{expected, deployed} {
+		if err := os.WriteFile(path, zero, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if efiFileCurrent(deployed) {
+		t.Fatal("matching ZERO copies must not count as current FULL")
+	}
+	if err := os.WriteFile(expected, data, 0600); err != nil {
+		t.Fatal(err)
 	}
 	stale := append([]byte(nil), data...)
 	stale[len(stale)/2] ^= 1

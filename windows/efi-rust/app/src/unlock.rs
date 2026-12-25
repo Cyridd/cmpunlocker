@@ -3,7 +3,7 @@
 use crate::{
     assets,
     dma::{Dma, IommuSession},
-    gen3, handoff,
+    fuse, handoff,
     hardware::{Mmio, Pci},
     output::{Output, Trace},
     policy, rebar, terminal,
@@ -11,40 +11,39 @@ use crate::{
 use alloc::vec::Vec;
 use cmp40_efi_core::{
     allocation::HighSlots,
-    gen3::Profile,
+    fuse::Profile,
     metadata::{self, DmaAddresses, SignatureKind, WprMetadata},
     options::UnlockOptions,
     pci::Config,
     radix::RadixPlan,
-    state::{Control, Snapshot, SS0_FULL, SS1_FULL},
+    state::{Control, Snapshot},
     timer::{self, Rtc},
     transaction::{self, reg, Io, Transaction},
 };
-#[cfg(feature = "gen2-experiment")]
-use cmp40_efi_core::{gen2::Action, options::has_load_option};
 use uefi::{boot, Handle, Status};
 
 struct RunOptions {
     boot: UnlockOptions,
     rebar: bool,
-    gen3: Option<Profile>,
+    fuse: Option<Profile>,
     devid_swap: bool,
-    #[cfg(feature = "gen2-experiment")]
-    gen2: Action,
 }
 
 #[derive(Clone, Copy)]
 struct ComputeImage {
     control: Control,
+    fuse_banner: &'static str,
     payload: &'static [u8; metadata::PAYLOAD_BYTES],
 }
 
 const FULL: ComputeImage = ComputeImage {
     control: Control::Full,
+    fuse_banner: "CMPUNLOCKER-FUSE: FULL=true GPU_WRITES=0",
     payload: assets::FULL,
 };
 const ZERO: ComputeImage = ComputeImage {
     control: Control::Zero,
+    fuse_banner: "CMPUNLOCKER-FUSE: FULL=false GPU_WRITES=0",
     payload: assets::ZERO,
 };
 
@@ -85,30 +84,14 @@ impl Io for Backend {
 }
 
 pub fn full_entry() -> Status {
-    entry_variant(
-        FULL,
-        #[cfg(feature = "gen2-experiment")]
-        Action::Off,
-    )
+    entry_variant(FULL)
 }
 
 pub fn zero_entry() -> Status {
-    entry_variant(
-        ZERO,
-        #[cfg(feature = "gen2-experiment")]
-        Action::Off,
-    )
+    entry_variant(ZERO)
 }
 
-#[cfg(feature = "gen2-experiment")]
-pub fn gen2_entry(action: Action) -> Status {
-    entry_variant(FULL, action)
-}
-
-fn entry_variant(
-    image: ComputeImage,
-    #[cfg(feature = "gen2-experiment")] action: Action,
-) -> Status {
+fn entry_variant(image: ComputeImage) -> Status {
     if let Err(error) = uefi::helpers::init() {
         return error.status();
     }
@@ -144,24 +127,12 @@ fn entry_variant(
     crate::cprintln!("CMPUNLOCKER: LOG_MODE trace={} GPU_WRITES=0", options.trace);
     // Cache the policies on this image's volume before any GPU mutation.
     let rebar_requested = policy::rebar_requested();
-    #[cfg(feature = "gen2-experiment")]
-    let action = {
-        let disabled =
-            crate::image::protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle())
-                .is_ok_and(|image| {
-                    has_load_option(image.load_options_as_bytes().unwrap_or(&[]), "--no-gen2")
-                });
-        let action = if disabled { Action::Off } else { action };
-        crate::cprintln!("CMPUNLOCKER-GEN2: MODE {:?} GPU_WRITES=0", action);
-        action
-    };
-    #[cfg(feature = "gen2-experiment")]
-    let gen3_requested =
-        control == Control::Full && action == Action::Off && policy::gen3_requested();
-    #[cfg(not(feature = "gen2-experiment"))]
-    let gen3_requested = control == Control::Full && policy::gen3_requested();
-    let devid_swap = gen3_requested && policy::devid_swap_requested();
-    let display = if gen3_requested {
+    let full = control == Control::Full;
+    // A distinct literal per image lets the installer recognize FULL even
+    // when both binaries retain the same shared Fuse logging code.
+    crate::cprintln!("{}", image.fuse_banner);
+    let devid_swap = full && policy::devid_swap_requested();
+    let display = if full {
         policy::display_requested(devid_swap)
     } else {
         Profile::Standard
@@ -169,10 +140,8 @@ fn entry_variant(
     let mut options = RunOptions {
         boot: options,
         rebar: rebar_requested,
-        gen3: gen3_requested.then_some(Profile::Standard),
+        fuse: full.then_some(Profile::Standard),
         devid_swap,
-        #[cfg(feature = "gen2-experiment")]
-        gen2: action,
     };
     // Resolve all targets without any writes. No-device QEMU exits here.
     let mut gpus = match Pci::discover_all() {
@@ -186,13 +155,13 @@ fn entry_variant(
         let subsystem = gpus
             .first_mut()
             .map_or(u32::MAX, |gpu| gpu.read32(gpu.bdf, 0x2c));
-        options.gen3 = Some(display.on_board(gpus.len(), subsystem));
+        options.fuse = Some(display.on_board(gpus.len(), subsystem));
         crate::cprintln!(
             "CMPUNLOCKER-DISPLAY: targets={} subsystem={:08x} devid_swap={} profile={:?}",
             gpus.len(),
             subsystem,
             devid_swap,
-            options.gen3
+            options.fuse
         );
     }
     if gpus.len() > 1 {
@@ -263,15 +232,8 @@ fn entry_variant(
         }
         return terminal::failure(status, gpu_attempted);
     }
-    if control == Control::Full {
-        crate::cprintln!(
-            "CMPUNLOCKER: *** UNLOCKED (SS0=0x{:08x} SS1=0x{:x}) ***",
-            SS0_FULL,
-            SS1_FULL
-        );
-        if gen3_requested {
-            crate::cprintln!("CMPUNLOCKER-GEN3: READY (volatile PCIe Gen3 x16 unlocked)");
-        }
+    if full {
+        crate::cprintln!("CMPUNLOCKER-FUSE: READY (compute, RT cores, PCIe Gen3 capability)");
     }
     if let Some(image) = windows {
         // Logs and scoped hardware protocols are closed before entering Windows.
@@ -302,12 +264,12 @@ fn run(
         options.rebar
     ))?;
     output.write(format_args!(
-        "CMPUNLOCKER-GEN3: POLICY requested={}\n",
-        options.gen3.is_some()
+        "CMPUNLOCKER-FUSE: FULL={}\n",
+        options.fuse.is_some()
     ))?;
     output.write(format_args!(
         "CMPUNLOCKER-DISPLAY: profile={:?}\n",
-        options.gen3
+        options.fuse
     ))?;
     if gpus.len() > 1 {
         output.write(format_args!("TARGET_COUNT {}\n", gpus.len()))?;
@@ -411,9 +373,9 @@ fn unlock_one(
         booter_wait: None,
         fwsec_result: None,
     };
-    let gen3_gates = options
-        .gen3
-        .map(|profile| gen3::capture_gates(&mut io.mmio, profile));
+    let fuse_gates = options
+        .fuse
+        .map(|profile| fuse::capture_gates(&mut io.mmio, profile));
     let mut txn = Transaction::new();
     // Retain even a preparation/checkpoint failure's captured observations.
     let native_result = (|| {
@@ -424,7 +386,7 @@ fn unlock_one(
             slots,
             output,
             image,
-            options.gen3,
+            options.fuse,
         );
         if result.is_err() && txn.failed_at() == Some(transaction::Phase::Fwsec) {
             let dmactl = io.mmio.read32(reg::GSP + reg::DMA);
@@ -478,32 +440,24 @@ fn unlock_one(
             output.write(format_args!("IOMMU_UNMAPPED count={}\n", unmapped))?;
         }
         output.checkpoint(format_args!("CMPUNLOCKER: NATIVE_READY {:?}\n", control))?;
-        if let Some(ref gates) = gen3_gates {
-            gen3::execute(pci, &mut io.mmio, gates, options.devid_swap, output)
+        if let Some(ref gates) = fuse_gates {
+            fuse::execute(pci, &mut io.mmio, gates, options.devid_swap, output)
         } else {
-            output.write(format_args!(
-                "CMPUNLOCKER-GEN3: SKIPPED no effective opt-in\n"
-            ))
+            output.write(format_args!("CMPUNLOCKER-FUSE: SKIPPED ZERO control\n"))
         }
     })();
     if let Err(status) = finish {
-        if let Some(ref gates) = gen3_gates {
-            gen3::recover_gates(&mut io.mmio, gates, output);
+        if let Some(ref gates) = fuse_gates {
+            fuse::recover_gates(&mut io.mmio, gates, output);
         }
         return Err(status);
     }
-    #[cfg(feature = "gen2-experiment")]
-    let gen2_watch = crate::gen2::execute(pci, &mut io.mmio, output, options.gen2)?;
     if options.rebar {
         rebar::execute(pci, &mut io.mmio, output)?;
     } else {
         output.checkpoint(format_args!(
             "CMPUNLOCKER-REBAR: SKIPPED no effective opt-in; stock BARs retained\n"
         ))?;
-    }
-    #[cfg(feature = "gen2-experiment")]
-    if let Some(watch) = gen2_watch {
-        crate::gen2::final_check(pci, &mut io.mmio, output, watch)?;
     }
     Ok(())
 }
@@ -515,7 +469,7 @@ fn prepare_and_execute(
     slots: &mut HighSlots,
     output: &mut Output,
     image: ComputeImage,
-    gen3_profile: Option<Profile>,
+    fuse_profile: Option<Profile>,
 ) -> Result<(), Status> {
     let boot0 = io.read32(0);
     let initial = Snapshot {
@@ -556,16 +510,16 @@ fn prepare_and_execute(
     timer::seed(io, rtc);
     let mut payload = Dma::allocate(slots, metadata::PAYLOAD_BYTES)?;
     payload.copy(image.payload);
-    if let Some(profile) = gen3_profile {
+    if let Some(profile) = fuse_profile {
         let slice: &mut [u8; metadata::PAYLOAD_BYTES] = payload
             .bytes_mut()
             .get_mut(..metadata::PAYLOAD_BYTES)
             .and_then(|s| s.try_into().ok())
             .ok_or(Status::INVALID_PARAMETER)?;
-        cmp40_efi_core::gen3::apply_gate_payload(profile, slice)
+        cmp40_efi_core::fuse::apply_gate_payload(profile, slice)
             .map_err(|_| Status::INVALID_PARAMETER)?;
         output.hex_line(
-            format_args!("GEN3_PAYLOAD {}gate=true sha256=", profile.gates().len()),
+            format_args!("FUSE_PAYLOAD {}gate=true sha256=", profile.gates().len()),
             &profile.digest(),
         )?;
     }

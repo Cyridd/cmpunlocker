@@ -5,8 +5,8 @@
 //
 // Default installation:
 //  1. Deploys 40HXUNLK.EFI to \EFI\40HX\40HXUNLK.EFI and \EFI\Boot\bootx64.efi
-//     (with verified backup of any existing bootx64.efi). Volatile PCIe Gen3
-//     unlock is enabled by default in 40HXUNLK.EFI.
+//     (with verified backup of any existing bootx64.efi). The FULL EFI runs
+//     the Fuse stage for compute, RT cores and PCIe Gen3 capability.
 //  2. Registers the "40HX Unlock" firmware boot entry.
 //  3. Sets RMPcieLinkSpeed = 0x5 (DWORD) on the hardware-bound CMP 40HX key
 //     and registers the SYSTEM logon task "40HX PCIe Gen3 Bring-up" calling
@@ -18,7 +18,6 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
-	"embed"
 	"errors"
 	"fmt"
 	"io"
@@ -34,13 +33,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-//go:embed embed/*
-var embedded embed.FS
-
 const (
 	gpuVenDev         = "VEN_10DE&DEV_1F0B"
 	efiDir            = "\\EFI\\40HX"
-	efiFile           = "40HXUNLK.EFI"
 	bootDesc          = "40HX Unlock"
 	rebarPolicyFile   = "REBAR.CFG"
 	efiStdDir         = "\\EFI\\Boot"
@@ -96,12 +91,12 @@ func main() {
 		}
 		return
 	case "-gen3-enable":
-		if !applyGen3BootOption(true) {
+		if !configureWindowsGen3(true) {
 			os.Exit(1)
 		}
 		return
 	case "-gen3-disable":
-		if !applyGen3BootOption(false) {
+		if !configureWindowsGen3(false) {
 			os.Exit(1)
 		}
 		return
@@ -309,8 +304,8 @@ func printHelp() {
 	fmt.Println(tr("         40HXInstaller.exe -y           # unattended install (EFI + Gen3 + task)", "         40HXInstaller.exe -y           # автоматическая установка (EFI + Gen3 + задача)", "        40HXInstaller.exe -y           # 静默安装 (EFI + Gen3 + 任务)"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3        # activate PCIe Gen3 via nvlddmkm RM", "         40HXInstaller.exe -gen3        # переключить PCIe на Gen3 через RM nvlddmkm", "        40HXInstaller.exe -gen3        # 通过 nvlddmkm RM 切换至 PCIe Gen3"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3-status # read-only PCIe link status via RM", "         40HXInstaller.exe -gen3-status # статус PCIe через RM (только чтение)", "        40HXInstaller.exe -gen3-status # 通过 RM 只读查询 PCIe 状态"))
-	fmt.Println(tr("         40HXInstaller.exe -gen3-enable # enable GEN3.CFG + RMPcieLinkSpeed=0x5 + logon task", "         40HXInstaller.exe -gen3-enable # включить GEN3.CFG + RMPcieLinkSpeed=0x5 + задачу", "        40HXInstaller.exe -gen3-enable # 启用 GEN3.CFG + RMPcieLinkSpeed=0x5 + 登录任务"))
-	fmt.Println(tr("         40HXInstaller.exe -gen3-disable# disable Gen3 opt-in and clean task/registry", "         40HXInstaller.exe -gen3-disable# отключить Gen3 и очистить реестр/задачу", "        40HXInstaller.exe -gen3-disable# 关闭 Gen3 并清理注册表/任务"))
+	fmt.Println(tr("         40HXInstaller.exe -gen3-enable # enable RMPcieLinkSpeed=0x5 + logon task", "         40HXInstaller.exe -gen3-enable # включить RMPcieLinkSpeed=0x5 + задачу", "        40HXInstaller.exe -gen3-enable # 启用 RMPcieLinkSpeed=0x5 + 登录任务"))
+	fmt.Println(tr("         40HXInstaller.exe -gen3-disable# remove Windows Gen3 task and registry setting only", "         40HXInstaller.exe -gen3-disable# удалить только задачу Gen3 и параметр реестра Windows", "        40HXInstaller.exe -gen3-disable# 仅清除 Windows Gen3 注册表设置和任务"))
 	fmt.Println("         40HXInstaller.exe -display-enable <v19.bin>       #", tr("experimental ASUS display, GSP off", "экспериментальные видеовыходы ASUS, GSP выкл.", "实验性 ASUS 显示输出，关闭 GSP"))
 	fmt.Println("         40HXInstaller.exe -display-enable-swap <v19.bin>  #", tr("active 1F06/1F07 driver only", "только с работающим драйвером 1F06/1F07", "仅适用于已启动的 1F06/1F07 驱动"))
 	fmt.Println("         40HXInstaller.exe -display-status                 #", tr("check EFI, driver and V19 without a monitor", "проверить EFI, драйвер и V19 без монитора", "无需显示器即可检查 EFI、驱动和 V19"))
@@ -354,7 +349,7 @@ func setGspDisabled() error {
 		defer hxcore.UnmountESP(esp)
 		path := esp + ":" + efiDir + "\\" + efiFile
 		if _, err := os.Stat(path); err == nil && !efiFileCurrent(path) {
-			return errors.New(tr("Update Compute EFI before selecting Disable GSP", "Обновите compute EFI перед отключением GSP", "请先更新算力 EFI，再关闭 GSP"))
+			return errors.New(tr("Update FULL EFI before selecting Disable GSP", "Обновите FULL EFI перед отключением GSP", "请先更新 FULL EFI，再关闭 GSP"))
 		} else if err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -364,7 +359,7 @@ func setGspDisabled() error {
 
 func efiFileCurrent(path string) bool {
 	want, _, err := resolveEFIPayload()
-	if err != nil || len(want) == 0 {
+	if err != nil || !fuseStageSupported(want) {
 		return false
 	}
 	got, err := os.ReadFile(path)
@@ -416,6 +411,9 @@ func deployEspEfi(esp string) (backedUp bool, err error) {
 	}
 	if !bytes.HasPrefix(data, []byte("MZ")) {
 		return false, fmt.Errorf(tr("the EFI payload from %s is not a valid PE image (missing MZ header)", "образ EFI из %s не является корректным PE (нет заголовка MZ)", "来自 %s 的 EFI 不是有效 PE 镜像(缺 MZ 头)"), source)
+	}
+	if !fuseStageSupported(data) {
+		return false, fuseImageError()
 	}
 	fmt.Printf(tr("    payload: %s\n", "    образ: %s\n", "    使用的 EFI: %s\n"), source)
 	fmt.Printf("    sha256: %x\n", sha256.Sum256(data))
@@ -632,9 +630,9 @@ func find40HXBootGUIDInOutput(out string) string {
 func applyRebarLoadOption(enable bool) bool {
 	guid := find40HXBootGUID()
 	if guid == "" {
-		fmt.Println(tr("  [ReBAR] no '40HX Unlock' boot entry found — deploy the compute EFI first",
-			"  [ReBAR] запись загрузки '40HX Unlock' не найдена — сначала разверните compute EFI",
-			"  [ReBAR] 未找到 '40HX Unlock' 启动项 — 请先部署算力 EFI"))
+		fmt.Println(tr("  [ReBAR] no '40HX Unlock' boot entry found — deploy the FULL EFI first",
+			"  [ReBAR] запись загрузки '40HX Unlock' не найдена — сначала разверните FULL EFI",
+			"  [ReBAR] 未找到 '40HX Unlock' 启动项 — 请先部署 FULL EFI"))
 		return false
 	}
 	esp := hxcore.MountESP()
@@ -674,9 +672,9 @@ func applyRebarLoadOption(enable bool) bool {
 func install() {
 	fmt.Println("==============================================")
 	fmt.Println("  CMP 40HX Windows Unlock Installer " + hxcore.Version)
-	fmt.Println(tr("  Compute + PCIe Gen3 x16 (EFI + nvlddmkm RM, no BYOVD drivers)",
-		"  Вычисления + PCIe Gen3 x16 (EFI + RM nvlddmkm, без BYOVD-драйверов)",
-		"  算力 + PCIe Gen3 x16 解锁 (EFI + nvlddmkm RM，无 BYOVD 驱动)"))
+	fmt.Println(tr("  Compute + RT cores + PCIe Gen3 x16 (EFI + nvlddmkm RM, no BYOVD drivers)",
+		"  Вычисления + RT-ядра + PCIe Gen3 x16 (EFI + RM nvlddmkm, без BYOVD-драйверов)",
+		"  算力 + RT 核心 + PCIe Gen3 x16 解锁 (EFI + nvlddmkm RM，无 BYOVD 驱动)"))
 	fmt.Println("==============================================")
 
 	if !isAdmin() {
@@ -739,40 +737,28 @@ func install() {
 	fmt.Println(tr("[4/6] Cleaning up legacy Gen2 tasks/drivers (if present)...", "[4/6] Очистка устаревших задач/драйверов Gen2 (если были)...", "[4/6] 清理旧版 Gen2 任务与驱动残留(如有)..."))
 	removeLegacyGen2Artifacts()
 
-	fmt.Println(tr("[5/6] Deploying 40HXUNLK.EFI (compute + PCIe Gen3 default) and boot entry...", "[5/6] Развёртывание 40HXUNLK.EFI (вычисления + PCIe Gen3 по умолчанию) и записи загрузки...", "[5/6] 部署 40HXUNLK.EFI (默认含算力 + PCIe Gen3) 并注册启动项..."))
+	fmt.Println(tr("[5/6] Deploying 40HXUNLK.EFI (Compute, RT cores, PCIe Gen3) and boot entry...", "[5/6] Развёртывание 40HXUNLK.EFI (вычисления, RT-ядра, PCIe Gen3) и записи загрузки...", "[5/6] 部署 40HXUNLK.EFI (算力、RT 核心、PCIe Gen3) 并注册启动项..."))
 	efiOK := installEFI()
 	if efiOK {
 		applyRebarLoadOption(false)
 	}
 
-	fmt.Println(tr("[6/6] Enabling PCIe Gen3 Windows policy (GEN3.CFG + RMPcieLinkSpeed=0x5 + SYSTEM logon task)...", "[6/6] Включение политики PCIe Gen3 в Windows (GEN3.CFG + RMPcieLinkSpeed=0x5 + задача входа SYSTEM)...", "[6/6] 配置 Windows PCIe Gen3 策略 (GEN3.CFG + RMPcieLinkSpeed=0x5 + SYSTEM 登录任务)..."))
-	gen3OK := false
-	if efiOK {
-		gen3OK = applyGen3BootOption(true)
-	} else {
-		if err := hxcore.EnablePcieGen3Registry(); err != nil {
-			fmt.Println("  [Gen3] RMPcieLinkSpeed:", err)
-		}
-		if err := setupGen3Task(); err != nil {
-			fmt.Println("  [Gen3] task:", err)
-		}
-	}
+	fmt.Println(tr("[6/6] Enabling PCIe Gen3 Windows policy (RMPcieLinkSpeed=0x5 + SYSTEM logon task)...", "[6/6] Включение политики PCIe Gen3 в Windows (RMPcieLinkSpeed=0x5 + задача входа SYSTEM)...", "[6/6] 配置 Windows PCIe Gen3 策略 (RMPcieLinkSpeed=0x5 + SYSTEM 登录任务)..."))
+	gen3OK := efiOK && configureWindowsGen3(true)
 
 	fmt.Println()
-	fmt.Println(tr("Installation complete! Cold-reboot through '40HX Unlock' and run 40HXCheck.exe to verify.",
-		"Установка завершена! Выполните холодную перезагрузку через '40HX Unlock' и запустите 40HXCheck.exe для проверки.",
-		"安装完成！请通过 '40HX Unlock' 冷重启，然后运行 40HXCheck.exe 验证。"))
-
-	summary := tr("Installation complete.\n\n", "Установка завершена.\n\n", "安装完成。\n\n")
-	if efiOK && gen3OK {
-		summary += tr(
-			"1. Cold-reboot and boot via '40HX Unlock' (set it first in BIOS or pick it from the boot menu).\n2. After Windows logs in, the '40HX PCIe Gen3 Bring-up' task switches the GPU to PCIe Gen3 x16 via nvlddmkm RM (no third-party drivers).\n3. Run 40HXCheck.exe to verify dp4a / WMMA FP16 compute and PCIe Gen3 x16.",
-			"1. Выполните холодную перезагрузку и загрузитесь через '40HX Unlock' (выставьте первым в BIOS или выберите в меню загрузки).\n2. После входа в Windows задача '40HX PCIe Gen3 Bring-up' переключит GPU на PCIe Gen3 x16 через RM nvlddmkm (без сторонних драйверов).\n3. Запустите 40HXCheck.exe для проверки dp4a / WMMA FP16 и PCIe Gen3 x16.",
-			"1. 冷重启并通过 '40HX Unlock' 启动（在 BIOS 设为第一启动项或从启动菜单选择）。\n2. 进入 Windows 登录后，'40HX PCIe Gen3 Bring-up' 任务会通过 nvlddmkm RM 切换至 PCIe Gen3 x16（无第三方驱动）。\n3. 运行 40HXCheck.exe 验证 dp4a / WMMA FP16 算力与 PCIe Gen3 x16。",
-		)
-	} else {
-		summary += tr("One or more steps reported warnings; inspect the log at ", "Некоторые шаги завершились с предупреждениями; см. журнал ", "部分步骤有警告，请查看日志 ") + filepath.Join(os.TempDir(), "40HX_installer.log")
+	if !efiOK || !gen3OK {
+		warning := tr("EFI or Windows Gen3 setup failed. Check the log at ", "Ошибка установки EFI или настройки Gen3 в Windows. Проверьте журнал ", "EFI 安装或 Windows Gen3 配置失败。请查看日志 ") + filepath.Join(os.TempDir(), "40HX_installer.log")
+		fmt.Println(warning)
+		msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), warning, mbIconError)
+		return
 	}
+	summary := tr("Installation complete.\n\n", "Установка завершена.\n\n", "安装完成。\n\n") + tr(
+		"1. Shut down fully, then boot via '40HX Unlock' (set it first in BIOS or pick it from the boot menu).\n2. After Windows logs in, the '40HX PCIe Gen3 Bring-up' task requests PCIe Gen3 via nvlddmkm RM (no third-party drivers).\n3. Run 40HXCheck.exe to verify dp4a / WMMA FP16 compute and PCIe Gen3 x16.",
+		"1. Полностью выключите ПК и загрузитесь через '40HX Unlock' (выставьте первым в BIOS или выберите в меню загрузки).\n2. После входа в Windows задача '40HX PCIe Gen3 Bring-up' запросит PCIe Gen3 через RM nvlddmkm (без сторонних драйверов).\n3. Запустите 40HXCheck.exe для проверки dp4a / WMMA FP16 и PCIe Gen3 x16.",
+		"1. 完全关机后通过 '40HX Unlock' 启动（在 BIOS 设为第一启动项或从启动菜单选择）。\n2. 进入 Windows 登录后，'40HX PCIe Gen3 Bring-up' 任务会通过 nvlddmkm RM 请求切换至 PCIe Gen3（无第三方驱动）。\n3. 运行 40HXCheck.exe 验证 dp4a / WMMA FP16 算力与 PCIe Gen3 x16。",
+	)
+	fmt.Println(summary)
 	msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), summary, mbIconInfo)
 }
 
@@ -834,5 +820,8 @@ func status() {
 		fmt.Printf("GPU %s: PCIe Gen%d x%d (max Gen%d) | BAR1 %d MiB | dp4a=%.1f TOPS WMMA_FP16=%.1f TFLOPS unlocked=%v\n",
 			hxcore.FormatBDF(g.BDF), g.Speed, g.Width, g.MaxSpeed, g.RebarSizeMB,
 			g.Dp4aTOPS, g.WmmaFP16TFLOPS, g.Unlocked)
+		if g.Link.MissingGen3() {
+			fmt.Println("[Gen3]", hxcore.Gen3PowerOffHint())
+		}
 	}
 }

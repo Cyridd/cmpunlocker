@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! Opt-in volatile software fuse-shadow unlock for TU106 CMP 40HX
+//! Volatile software fuse-shadow unlock for TU106 CMP 40HX
 //! (PCIe Gen3 x16, RT/TTU cores, SM speed-select, and experimental display probe).
 //!
 //! Mirrors `linux/preboot/kernel/unlock.c` (`tu_unlock_gen3`) and
 //! `linux/preboot/firmware/prepare.py` (`audit_payload`):
 //! - Never writes `FUSE_WDATA` (`0x02100c`) or issues `CMD_WRITE`.
-//! - Uses the four-gate Gen3 profile unless an eligible board opts into display.
+//! - Uses the four-gate fuse profile unless an eligible board opts into display.
 //! - Resenses Row 0/1 with `DEBUGCTRL` bit 5 set (`0x20`) to clear
 //!   `DISABLE_SW_OVERRIDE`, restores all non-masked shadows under
 //!   `EN_SW_OVERRIDE = 1` (skipping `0xbadf*` and `0xffffffff`), returns SEC2
@@ -16,9 +16,9 @@
 //!   XVE/XP_PL/XP3G policy, optionally runs the ASUS display probe,
 //!   seeds `LnkCtl2.TLS = 3`, and closes the selected PLM gates.
 use crate::{
-    gen2::{self, Device, Io as Gen2Io, ReadIo as Gen2ReadIo},
     metadata::PAYLOAD_BYTES,
     options::has_load_option,
+    pcie::{self, Device, Io, ReadIo},
     sha256,
     state::{Control, Snapshot},
     transaction::reg,
@@ -146,7 +146,7 @@ pub const GATES: [Gate; 4] = [
     DISPLAY_GATES[1],
     DISPLAY_GATES[2],
 ];
-pub const GEN3_PAYLOAD_SHA256: [u8; 32] = [
+pub const FUSE_PAYLOAD_SHA256: [u8; 32] = [
     0xa5, 0xd1, 0xba, 0xaf, 0xc8, 0x02, 0x87, 0xaa, 0x6e, 0xc1, 0x3e, 0xa3, 0xfe, 0x8c, 0xf8, 0xa7,
     0x6b, 0x1b, 0x5b, 0x7d, 0x0f, 0xc5, 0x04, 0x90, 0x9c, 0xf7, 0x79, 0x14, 0x26, 0xc7, 0x08, 0x78,
 ];
@@ -190,7 +190,7 @@ impl Profile {
 
     pub fn digest(self) -> [u8; 32] {
         match self {
-            Self::Standard => GEN3_PAYLOAD_SHA256,
+            Self::Standard => FUSE_PAYLOAD_SHA256,
             _ => DISPLAY_PAYLOAD_SHA256,
         }
     }
@@ -251,24 +251,6 @@ const AUDIT_TAIL: [u32; 29] = [
     0xcbd, 0xcbd, 0, 0, 0, 0, 0xcbd, 0x1cdd, 0x7c43,
 ];
 
-pub fn file_policy(bytes: &[u8]) -> Option<bool> {
-    match bytes {
-        b"CMP40HX_GEN3_V1=1\n" => Some(true),
-        b"CMP40HX_GEN3_V1=0\n" => Some(false),
-        _ => None,
-    }
-}
-
-pub fn requested(options: &[u8], file_policy: Option<bool>) -> bool {
-    if has_load_option(options, "nogen3") || has_load_option(options, "--no-gen3") {
-        return false;
-    }
-    if has_load_option(options, "--experimental-gen3") {
-        return true;
-    }
-    file_policy.unwrap_or(true)
-}
-
 pub fn devid_file_policy(bytes: &[u8]) -> Option<bool> {
     match bytes {
         b"CMP40HX_DEVID_SWAP_V1=1\n" => Some(true),
@@ -307,7 +289,7 @@ fn write_u32_le(buf: &mut [u8], offset: usize, value: u32) {
     buf[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
-/// Derive the selected Gen3 payload in-place from the validated stock
+/// Derive the selected fuse payload in-place from the validated stock
 /// FULL payload and verify its exact SHA-256 digest before DMA staging.
 pub fn apply_gate_payload(
     profile: Profile,
@@ -426,9 +408,9 @@ pub trait MmioIo {
     fn write32(&mut self, offset: u32, value: u32);
 }
 
-struct Gen2Mmio<'a, T>(&'a mut T);
+struct PcieMmio<'a, T>(&'a mut T);
 
-impl<T: Gen2Io> MmioIo for Gen2Mmio<'_, T> {
+impl<T: Io> MmioIo for PcieMmio<'_, T> {
     fn read32(&mut self, offset: u32) -> u32 {
         self.0.mmio_read(offset)
     }
@@ -549,7 +531,7 @@ pub struct Report {
     pub display: DisplayProbeReport,
 }
 
-fn fuse_sense_ctrl(io: &mut impl Gen2Io) -> Result<(), Error> {
+fn fuse_sense_ctrl(io: &mut impl Io) -> Result<(), Error> {
     if io.mmio_read(FUSE_WDATA) != 0 {
         return Err(Error::WdataNonZero);
     }
@@ -574,7 +556,7 @@ fn fuse_sense_ctrl(io: &mut impl Gen2Io) -> Result<(), Error> {
     Err(Error::SenseTimeout)
 }
 
-fn pcie_cap_offset(io: &mut impl Gen2ReadIo, device: Device) -> Option<u8> {
+fn pcie_cap_offset(io: &mut impl ReadIo, device: Device) -> Option<u8> {
     let cap_ptr = io.config_read(device, 0x34);
     if cap_ptr == u32::MAX {
         return None;
@@ -608,7 +590,7 @@ fn pcie_cap_offset(io: &mut impl Gen2ReadIo, device: Device) -> Option<u8> {
     None
 }
 
-fn seed_tls_gen3(io: &mut impl Gen2Io, device: Device, cap: u8, require_port_gen3: bool) -> bool {
+fn seed_tls_gen3(io: &mut impl Io, device: Device, cap: u8, require_port_gen3: bool) -> bool {
     if require_port_gen3 {
         let lcap = io.config_read(device, cap + 0x0c);
         let lcap2 = io.config_read(device, cap + 0x2c);
@@ -631,7 +613,7 @@ fn seed_tls_gen3(io: &mut impl Gen2Io, device: Device, cap: u8, require_port_gen
     io.config_write16(device, cap + 0x30, wanted)
 }
 
-fn check_native_full(io: &mut impl Gen2ReadIo) -> Result<(), Error> {
+fn check_native_full(io: &mut impl ReadIo) -> Result<(), Error> {
     if !bar_ready(io.mmio_read(0)) {
         return Err(Error::NativeState);
     }
@@ -656,10 +638,10 @@ fn check_native_full(io: &mut impl Gen2ReadIo) -> Result<(), Error> {
 
 /// Execute the volatile software PCIe Gen3, RT/TTU, SM speed-select,
 /// non-defective TPC (+2 SM), optional PCI Device ID swap, and experimental
-/// display-output probe after native FULL compute completion. Always closes
+/// display-output probe after native Booter completion. Always closes
 /// gates in the captured profile.
 pub fn run(
-    io: &mut impl Gen2Io,
+    io: &mut impl Io,
     snapshot: &GateSnapshot,
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
     devid_swap: bool,
@@ -700,7 +682,7 @@ pub fn run(
 
     let work_result = execute_body(io, shadows, devid_swap, snapshot.profile, &mut report);
 
-    let (gates, gates_ok) = restore_gates(&mut Gen2Mmio(io), snapshot);
+    let (gates, gates_ok) = restore_gates(&mut PcieMmio(io), snapshot);
     report.gates = gates;
     if report.display.ran {
         report.display.post_gates = display::capture(io);
@@ -748,7 +730,7 @@ pub fn run(
 }
 
 fn execute_body(
-    io: &mut impl Gen2Io,
+    io: &mut impl Io,
     shadows: &mut [u32; FUSE_SHADOW_COUNT],
     devid_swap: bool,
     profile: Profile,
@@ -784,9 +766,8 @@ fn execute_body(
     report.wdata = wdata;
 
     if !bar_ready(io.mmio_read(0))
-        || (profile != Profile::Standard
-            && (profile.expected_swap().is_some() != devid_swap
-                || io.config_read(Device::Gpu, 0) != crate::pci::CMP40_ID))
+        || io.config_read(Device::Gpu, 0) != crate::pci::CMP40_ID
+        || (profile != Profile::Standard && profile.expected_swap().is_some() != devid_swap)
         || !profile
             .gates()
             .iter()
@@ -881,9 +862,6 @@ fn execute_body(
 
     let mut target_devida = 0u32;
     let mut target_devidb = 0u32;
-    // Port discovery requires the stock CMP identity. Resolve the bridge
-    // before the display swap changes PCI configuration space.
-    let display_port = profile.expected_swap().map(|_| gen2::discover(io));
     if devid_swap {
         target_devida = if active_sms >= 36 {
             TU106_DEVIDA_RTX2070
@@ -978,7 +956,14 @@ fn execute_body(
     if let Some(gpu_cap) = pcie_cap_offset(io, Device::Gpu) {
         report.gpu_tls_set = seed_tls_gen3(io, Device::Gpu, gpu_cap, false);
     }
-    if let Ok(port) = display_port.unwrap_or_else(|| gen2::discover(io)) {
+    // Discovery runs after the swap. Only the exact ID selected for this
+    // boot may identify the endpoint on the original CMP bus.
+    let expected_id = if devid_swap {
+        (target_devida << 16) | 0x10de
+    } else {
+        crate::pci::CMP40_ID
+    };
+    if let Ok(port) = pcie::discover(io, expected_id) {
         let port_dev = Device::Port(port.bridge);
         if let Some(port_cap) = pcie_cap_offset(io, port_dev) {
             report.port_tls_set = seed_tls_gen3(io, port_dev, port_cap, true);

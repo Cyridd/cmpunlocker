@@ -259,7 +259,11 @@ func (target DisplayTarget) CheckLog(root string) error {
 		if j5 == "ready=false" {
 			evidence = errors.New(T("The log confirms PDISP. This EFI reported J5 ready=false without register values. Update the EFI for details.", "Журнал подтверждает запуск PDISP. Эта версия EFI записала J5 ready=false без значений регистров. Обновите EFI для подробной проверки.", "日志确认 PDISP 已启动。此版 EFI 仅记录了 J5 ready=false，没有寄存器值。请更新 EFI 后再检查。"))
 		} else {
-			evidence = fmt.Errorf(T("The log confirms PDISP. J5 readback failed (%s). Check GEN3_DISPLAY_J5_IO in the EFI log.", "Журнал подтверждает запуск PDISP. Проверка регистров J5 не прошла (%s). См. GEN3_DISPLAY_J5_IO в журнале EFI.", "日志确认 PDISP 已启动，但 J5 寄存器回读失败（%s）。请查看 EFI 日志中的 GEN3_DISPLAY_J5_IO。"), string(j5))
+			marker := "FUSE_DISPLAY_J5_IO"
+			if strings.Contains(string(body), "GEN3_DISPLAY_J5_IO ") {
+				marker = "GEN3_DISPLAY_J5_IO"
+			}
+			evidence = fmt.Errorf(T("The log confirms PDISP. J5 readback failed (%s). Check %s in the EFI log.", "Журнал подтверждает запуск PDISP. Проверка регистров J5 не прошла (%s). См. %s в журнале EFI.", "日志确认 PDISP 已启动，但 J5 寄存器回读失败（%s）。请查看 EFI 日志中的 %s。"), string(j5), marker)
 		}
 	}
 	utc, err := utcHardwareClock()

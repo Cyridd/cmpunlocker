@@ -29,7 +29,7 @@ func scanStatus() []statusItem {
 
 	espEFI := false
 	if esp := hxcore.MountESP(); esp != "" {
-		espEFI = efiFileCurrent(esp + ":\\EFI\\40HX\\40HXUNLK.EFI")
+		espEFI = verifyInstalledFuse(esp) == nil
 		hxcore.UnmountESP(esp)
 	}
 	items = append(items, statusItem{tr("ESP unlock EFI", "EFI разблокировки на ESP", "ESP 解锁 EFI"), espEFI,
@@ -123,14 +123,14 @@ func (st *guiState) refreshTexts() {
 	}
 	if st.lblGen3Info != nil {
 		st.lblGen3Info.SetText(tr(
-			"40HXUNLK.EFI unlocks compute + PCIe Gen3 by default. Windows uses RMPcieLinkSpeed=0x5 and NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED (no WinRing0 / ThrottleStop).",
-			"40HXUNLK.EFI по умолчанию разблокирует вычисления и PCIe Gen3. Windows использует RMPcieLinkSpeed=0x5 и NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED (без WinRing0 / ThrottleStop).",
-			"40HXUNLK.EFI 默认解锁算力与 PCIe Gen3。Windows 通过 RMPcieLinkSpeed=0x5 与 NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED 切换速率（无需 WinRing0 / ThrottleStop）。",
+			"The FULL EFI enables Gen3 support. Windows requests the link speed at logon. After installation, shut down fully and boot through 40HX Unlock.",
+			"FULL EFI открывает поддержку Gen3. Windows запрашивает скорость при входе. После установки полностью выключите ПК и загрузитесь через 40HX Unlock.",
+			"FULL EFI 启用 Gen3 支持。Windows 登录时请求切换链路速率。安装后请完全关机，再通过 40HX Unlock 启动。",
 		))
 	}
 	if st.ckEfi != nil {
-		st.ckEfi.SetText(tr("Compute + Gen3 EFI + firmware boot entry", "EFI разблокировки (вычисления + Gen3) + запись загрузки", "算力+Gen3 EFI + 固件启动项"))
-		st.ckGen3.SetText(tr("PCIe Gen3 Windows setup (GEN3.CFG + RMPcieLinkSpeed=0x5 + logon task)", "Настройка PCIe Gen3 в Windows (GEN3.CFG + RMPcieLinkSpeed=0x5 + задача)", "Windows PCIe Gen3 配置 (GEN3.CFG + RMPcieLinkSpeed=0x5 + 登录任务)"))
+		st.ckEfi.SetText(tr("Install EFI and boot entry (PCIe Gen3, RT cores, Compute)", "Установить EFI и запись загрузки (PCIe Gen3, RT-ядра, вычисления)", "安装 EFI 和启动项（PCIe Gen3、RT 核心、算力解锁）"))
+		st.ckGen3.SetText(tr("PCIe Gen3 Windows setup (RMPcieLinkSpeed=0x5 + logon task)", "Настройка PCIe Gen3 в Windows (RMPcieLinkSpeed=0x5 + задача)", "Windows PCIe Gen3 配置 (RMPcieLinkSpeed=0x5 + 登录任务)"))
 		st.ckDevid.SetText(tr("Optional auto DEVID swap (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "Опциональный авто-свап DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "可选自动 DEVID 切换 (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)"))
 		st.ckRebar.SetText(tr("Experimental ReBAR relocation (8 GB BAR1)", "Экспериментальное перемещение ReBAR (BAR1 8 ГБ)", "实验性 ReBAR 地址重分配 (8 GB BAR1)"))
 		st.ckGsp.SetText(tr("Disable GSP (optional)", "Отключить GSP (необязательно)", "关闭 GSP（可选）"))
@@ -146,7 +146,7 @@ func (st *guiState) refreshTexts() {
 		st.pbFull.SetText(tr("Full installation", "Полная установка", "一键完整安装"))
 		st.pbGen3Now.SetText(tr("Activate PCIe Gen3 now", "Включить PCIe Gen3 сейчас", "立即切换 PCIe Gen3"))
 		st.pbGen3Status.SetText(tr("Check RM / PCIe status", "Проверить статус RM / PCIe", "查询 RM / PCIe 状态"))
-		st.pbGen3Disable.SetText(tr("Disable Gen3 opt-in", "Отключить Gen3", "关闭 Gen3"))
+		st.pbGen3Disable.SetText(tr("Remove Windows Gen3 settings", "Сбросить Gen3 в Windows", "清除 Windows Gen3 设置"))
 	}
 }
 
@@ -156,9 +156,9 @@ func (st *guiState) devidNotice() {
 		return
 	}
 	msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), tr(
-		"The card will get a new PCI Device ID, and the CMP 40HX driver will not attach to it (it shows up as \"3D Video Controller\").\n\nAfter installing:\n1. Cold-reboot through '40HX Unlock'.\n2. Remove the NVIDIA driver with DDU.\n3. Install the official NVIDIA driver (621.01 was tested with RTX 2070); RainCandy/dartraiden drivers are no longer needed).\n4. Run this program and press 'Activate PCIe Gen3 now'.\n5. Reboot once more.",
-		"Карта получит новый PCI Device ID, и драйвер для CMP 40HX к ней не подключится (она будет видна как «3D-видеоконтроллер»).\n\nПосле установки:\n1. Холодная перезагрузка через '40HX Unlock'.\n2. Удалите драйвер NVIDIA через DDU.\n3. Установите официальный драйвер NVIDIA (621.01 проверен с RTX 2070); драйверы RainCandy/dartraiden больше не нужны).\n4. Запустите эту программу и нажмите «Включить PCIe Gen3 сейчас».\n5. Перезагрузитесь ещё раз.",
-		"显卡将获得新的 PCI Device ID，CMP 40HX 驱动不会再识别它（显示为“3D 视频控制器”）。\n\n安装后：\n1. 通过 '40HX Unlock' 冷重启。\n2. 用 DDU 卸载 NVIDIA 驱动。\n3. 安装 NVIDIA 官方驱动（621.01 已在 RTX 2070 上测试；不再需要 RainCandy/dartraiden 修改版驱动））。\n4. 运行本程序并点击“立即切换 PCIe Gen3”。\n5. 再重启一次。"), mbIconInfo)
+		"The new PCI ID needs a matching NVIDIA driver. Until then, Windows may show a 3D Video Controller.\n\n1. Shut down fully and boot through 40HX Unlock.\n2. Remove the old driver with DDU and install the official NVIDIA driver for the new ID.\n3. Select PCIe Gen3 Windows setup and click Install selected.\n4. Shut down fully again, boot through 40HX Unlock and check RM / PCIe status.",
+		"Новому PCI ID нужен соответствующий драйвер NVIDIA. До установки Windows может показывать карту как «3D-видеоконтроллер».\n\n1. Полностью выключите ПК и загрузитесь через 40HX Unlock.\n2. Удалите старый драйвер через DDU и установите официальный драйвер NVIDIA для нового ID.\n3. Отметьте «Настройка PCIe Gen3 в Windows» и нажмите «Установить выбранное».\n4. Снова полностью выключите ПК, загрузитесь через 40HX Unlock и проверьте статус RM / PCIe.",
+		"新的 PCI ID 需要对应的 NVIDIA 驱动。安装前 Windows 可能会将显卡显示为“3D 视频控制器”。\n\n1. 完全关机，通过 40HX Unlock 启动。\n2. 用 DDU 卸载旧驱动，再安装新 ID 对应的 NVIDIA 官方驱动。\n3. 勾选“Windows PCIe Gen3 配置”，点击“安装所选组件”。\n4. 再次完全关机，通过 40HX Unlock 启动，然后查询 RM / PCIe 状态。"), mbIconInfo)
 }
 
 // Keep modal dialogs on the GUI thread and validate V19 before any installation.
@@ -456,7 +456,7 @@ func runGUI() {
 									defer st.end()
 									st.setActionsEnabled(false)
 									defer st.setActionsEnabled(true)
-									applyGen3BootOption(false)
+									configureWindowsGen3(false)
 									st.scanOnce()
 									st.applySmartDefaults()
 								}()
@@ -509,14 +509,8 @@ func (st *guiState) installSelected(sel map[string]bool, displayImage []byte) {
 			applyRebarLoadOption(false)
 		}
 	}
-	gen3OK := true
-	if sel["gen3"] {
-		if efiOK {
-			gen3OK = applyGen3BootOption(true)
-		} else {
-			_ = hxcore.EnablePcieGen3Registry()
-			_ = setupGen3Task()
-		}
+	if sel["gen3"] && efiOK {
+		configureWindowsGen3(true)
 	}
 	if sel["devid"] && efiOK {
 		applyDevidSwapOption(true)
@@ -525,11 +519,11 @@ func (st *guiState) installSelected(sel map[string]bool, displayImage []byte) {
 		applyRebarLoadOption(true)
 	}
 	if displayImage != nil {
-		if efiOK && gen3OK && !sel["devid"] {
+		if efiOK && !sel["devid"] {
 			message, err := displayOption(displayAuto, displayImage)
 			st.sync(func() { reportDisplay(message, err) })
 		} else {
-			fmt.Println(tr("[Display] Skipped. Complete EFI, Gen3 and any DEVID change first.", "[Display] Пропущено. Сначала завершите настройку EFI, Gen3 и смену DEVID, если она выбрана.", "[Display] 已跳过。请先完成 EFI、Gen3 和所需的 DEVID 切换。"))
+			fmt.Println(tr("[Display] Skipped. Complete EFI and any DEVID change first.", "[Display] Пропущено. Сначала завершите настройку EFI и смену DEVID, если она выбрана.", "[Display] 已跳过。请先完成 EFI 和所需的 DEVID 切换。"))
 		}
 	} else if sel["gsp"] {
 		if err := setGspDisabled(); err != nil {

@@ -9,7 +9,6 @@ publish = false
 
 [features]
 unlock = ["dep:uefi-raw"]
-gen2-experiment = ["unlock"]
 
 [dependencies]
 cmp40-efi-core = { path = "../core" }
@@ -47,27 +46,6 @@ bench = false
 name = "cmp40-entrycheck"
 path = "src/entrycheck.rs"
 required-features = ["unlock"]
-test = false
-bench = false
-
-[[bin]]
-name = "cmp40-gen2-prepare"
-path = "src/gen2_prepare.rs"
-required-features = ["gen2-experiment"]
-test = false
-bench = false
-
-[[bin]]
-name = "cmp40-gen2-targets"
-path = "src/gen2_targets.rs"
-required-features = ["gen2-experiment"]
-test = false
-bench = false
-
-[[bin]]
-name = "cmp40-gen2-retrain"
-path = "src/gen2_retrain.rs"
-required-features = ["gen2-experiment"]
 test = false
 bench = false
 

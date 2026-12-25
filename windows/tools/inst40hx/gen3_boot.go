@@ -15,10 +15,6 @@ import (
 )
 
 const (
-	gen3PolicyFile     = "GEN3.CFG"
-	gen3PolicyEnabled  = "CMP40HX_GEN3_V1=1\n"
-	gen3PolicyDisabled = "CMP40HX_GEN3_V1=0\n"
-
 	devidPolicyFile     = "DEVID.CFG"
 	devidPolicyEnabled  = "CMP40HX_DEVID_SWAP_V1=1\n"
 	devidPolicyDisabled = "CMP40HX_DEVID_SWAP_V1=0\n"
@@ -41,29 +37,12 @@ func verifyDevidImages(selected []byte, primary, fallback string) error {
 			"未识别到所选 EFI 的 DEVID.CFG 读取功能",
 		))
 	}
-	for _, path := range []string{primary, fallback} {
-		image, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf(tr(
-				"cannot read EFI %s: %w",
-				"не удалось прочитать EFI %s: %w",
-				"无法读取 EFI %s: %w",
-			), path, err)
-		}
-		if !bytes.Equal(image, selected) {
-			return fmt.Errorf(tr(
-				"EFI at %s differs from the selected image; re-run install to update the EFI first",
-				"EFI по пути %s отличается от выбранного образа; сначала обновите EFI через установку",
-				"%s 处的 EFI 与所选映像不一致；请先重新安装以更新 EFI",
-			), path)
-		}
-	}
-	return nil
+	return verifyFuseImages(selected, primary, fallback)
 }
 
 // applyDevidSwapOption enables or disables optional volatile PCI Device ID
 // swap in \EFI\40HX\DEVID.CFG (auto: 36 SM -> 0x1f07 RTX 2070, 34 SM -> 0x1f06
-// RTX 2060 SUPER). Requires GEN3 volatile fuse-shadow unlock to be active.
+// RTX 2060 SUPER). The FULL EFI applies the swap during the Fuse stage.
 func applyDevidSwapOption(enable bool) bool {
 	unlock, err := hxcore.LockDisplayPolicy()
 	if err != nil {
@@ -108,9 +87,9 @@ func applyDevidSwapOption(enable bool) bool {
 	fmt.Printf("  [DEVID] EFI policy %s\\%s: write/readback verified\n", efiDir, devidPolicyFile)
 	if enable {
 		fmt.Println(tr(
-			"  [DEVID] Volatile PCI Device ID swap enabled (auto: 36 SM -> RTX 2070 0x1f07, 34 SM -> RTX 2060 SUPER 0x1f06). Cold-reboot, then reinstall the NVIDIA driver for the new ID and press 'Activate PCIe Gen3 now', then reboot once more.",
-			"  [DEVID] Временный свап PCI Device ID включён (авто: 36 SM -> RTX 2070 0x1f07, 34 SM -> RTX 2060 SUPER 0x1f06). Выполните холодную перезагрузку, переустановите драйвер NVIDIA под новый ID, нажмите «Включить PCIe Gen3 сейчас» и перезагрузитесь ещё раз.",
-			"  [DEVID] 已启用临时 PCI Device ID 切换（自动：36 SM -> RTX 2070 0x1f07，34 SM -> RTX 2060 SUPER 0x1f06）。请冷重启，为新 ID 重新安装 NVIDIA 驱动，点击“立即切换 PCIe Gen3”，然后再重启一次。",
+			"  [DEVID] Swap enabled (36 SM → RTX 2070, 34 SM → RTX 2060 SUPER). Shut down fully. Power on through 40HX Unlock, install the NVIDIA driver for the new ID and run -gen3-enable. Shut down fully again, then boot through 40HX Unlock and check -gen3-status.",
+			"  [DEVID] Смена ID включена (36 SM → RTX 2070, 34 SM → RTX 2060 SUPER). Полностью выключите ПК. Загрузитесь через 40HX Unlock, установите драйвер NVIDIA для нового ID и выполните -gen3-enable. Снова полностью выключите ПК, загрузитесь через 40HX Unlock и проверьте -gen3-status.",
+			"  [DEVID] 已启用 ID 切换（36 SM → RTX 2070，34 SM → RTX 2060 SUPER）。请完全关机，通过 40HX Unlock 启动，安装新 ID 对应的 NVIDIA 驱动并运行 -gen3-enable。再次完全关机，通过 40HX Unlock 启动，再运行 -gen3-status 检查。",
 		))
 	} else {
 		fmt.Println(tr(
@@ -122,22 +101,25 @@ func applyDevidSwapOption(enable bool) bool {
 	return true
 }
 
-func gen3PolicySupported(image []byte) bool {
-	var path []byte
-	for _, c := range efiDir + "\\" + gen3PolicyFile + "\x00" {
-		path = binary.LittleEndian.AppendUint16(path, uint16(c))
-	}
-	return bytes.Contains(image, path) &&
-		bytes.Contains(image, []byte("CMPUNLOCKER-GEN3: POLICY file="))
+func fuseImageError() error {
+	return errors.New(tr(
+		"Select the current FULL EFI with Fuse. If you use a signed EFI, sign the new FULL image and update the signed copy.",
+		"Выберите актуальный FULL EFI со стадией Fuse. Если используете подписанный EFI, подпишите новый FULL и обновите подписанную копию.",
+		"请选择包含 Fuse 阶段的新版 FULL EFI。如使用签名 EFI，请对新版 FULL 映像签名并更新签名副本。",
+	))
 }
 
-func verifyGen3Images(selected []byte, primary, fallback string) error {
-	if !gen3PolicySupported(selected) {
-		return errors.New(tr(
-			"the selected EFI has no recognized ESP Gen3 policy reader",
-			"в выбранном EFI не распознан обработчик файла GEN3.CFG",
-			"未识别到所选 EFI 的 GEN3.CFG 读取功能",
-		))
+func verifyInstalledFuse(esp string) error {
+	selected, _, err := resolveEFIPayload()
+	if err != nil {
+		return err
+	}
+	return verifyFuseImages(selected, esp+":"+efiDir+"\\"+efiFile, esp+":"+efiStdDir+"\\"+efiStdF)
+}
+
+func verifyFuseImages(selected []byte, primary, fallback string) error {
+	if !fuseStageSupported(selected) {
+		return fuseImageError()
 	}
 	for _, path := range []string{primary, fallback} {
 		image, err := os.ReadFile(path)
@@ -201,54 +183,29 @@ func removeLegacyGen2Artifacts() {
 	hxcore.UninstallDriverFiles()
 }
 
-// applyGen3BootOption enables or disables the volatile pre-OS PCIe Gen3 unlock:
-//   - ESP policy file \EFI\40HX\GEN3.CFG (CMP40HX_GEN3_V1=1/0)
-//   - NVIDIA RM adapter registry key RMPcieLinkSpeed=0x5 (or cleanup when disabled)
-//   - SYSTEM logon task running `40HXInstaller.exe -gen3 -silent` (no third-party driver)
-func applyGen3BootOption(enable bool) bool {
+// Windows can request a link speed independently of the mandatory FULL Fuse stage.
+func configureWindowsGen3(enable bool) bool {
 	unlock, err := hxcore.LockDisplayPolicy()
 	if err != nil {
 		fmt.Println("  [Gen3]", err)
 		return false
 	}
 	defer unlock()
-	esp := hxcore.MountESP()
-	if esp == "" {
-		fmt.Println(tr(
-			"  [Gen3] cannot mount the ESP to update GEN3.CFG; no setting changed",
-			"  [Gen3] не удалось смонтировать ESP для записи GEN3.CFG; настройки не изменены",
-			"  [Gen3] 无法挂载 ESP 以更新 GEN3.CFG；未更改任何设置",
-		))
-		return false
-	}
-	defer hxcore.UnmountESP(esp)
-	if !enable && displayBlocksChange(esp) {
-		return false
-	}
-
 	if enable {
-		selected, _, err := resolveEFIPayload()
-		if err == nil {
-			err = verifyGen3Images(selected, esp+":"+efiDir+"\\"+efiFile, esp+":"+efiStdDir+"\\"+efiStdF)
+		esp := hxcore.MountESP()
+		if esp == "" {
+			fmt.Println(tr(
+				"  [Gen3] Cannot mount the ESP to verify the installed EFI.",
+				"  [Gen3] Не удалось подключить ESP для проверки установленного EFI.",
+				"  [Gen3] 无法挂载 ESP 以验证已安装的 EFI。",
+			))
+			return false
 		}
-		if err != nil {
+		defer hxcore.UnmountESP(esp)
+		if err := verifyInstalledFuse(esp); err != nil {
 			fmt.Println("  [Gen3]", err)
 			return false
 		}
-	}
-
-	policy := gen3PolicyDisabled
-	if enable {
-		policy = gen3PolicyEnabled
-	}
-	policyPath := esp + ":" + efiDir + "\\" + gen3PolicyFile
-	if err := writeVerified(policyPath, []byte(policy)); err != nil {
-		fmt.Printf("  [Gen3] EFI policy write/readback failed: %v\n", err)
-		return false
-	}
-	fmt.Printf("  [Gen3] EFI policy %s\\%s: write/readback verified\n", efiDir, gen3PolicyFile)
-
-	if enable {
 		if err := hxcore.EnablePcieGen3Registry(); err != nil {
 			fmt.Printf("  [Gen3] RMPcieLinkSpeed=0x5 registry update failed: %v\n", err)
 			return false
@@ -256,12 +213,13 @@ func applyGen3BootOption(enable bool) bool {
 		fmt.Println("  [Gen3] NVIDIA registry RMPcieLinkSpeed=0x5: write/readback verified")
 		if err := setupGen3Task(); err != nil {
 			fmt.Printf("  [Gen3] warning: %v\n", err)
-			fmt.Println("  [Gen3] You can still run `40HXInstaller.exe -gen3` manually after reboot.")
+			fmt.Println("  [Gen3] You can still run `40HXInstaller.exe -gen3` manually after a full shutdown and boot through 40HX Unlock.")
+			return false
 		}
 		fmt.Println(tr(
-			"  [Gen3] Volatile PCIe Gen3 enabled. Cold-reboot so the EFI unlocks Gen3 before nvlddmkm loads.",
-			"  [Gen3] Временная разблокировка PCIe Gen3 включена. Выполните холодную перезагрузку, чтобы EFI открыл Gen3 до загрузки nvlddmkm.",
-			"  [Gen3] 已启用临时 PCIe Gen3 解锁。请冷重启，使 EFI 在 nvlddmkm 加载前解锁 Gen3。",
+			"  [Gen3] Windows policy set. Shut down fully, then power on and select 40HX Unlock.",
+			"  [Gen3] Windows настроена. Полностью выключите ПК, затем включите его и выберите 40HX Unlock.",
+			"  [Gen3] 已设置 Windows 策略。请完全关机，再开机并选择 40HX Unlock。",
 		))
 		return true
 	}
@@ -273,9 +231,9 @@ func applyGen3BootOption(enable bool) bool {
 	}
 	removeGen3Task()
 	fmt.Println(tr(
-		"  [Gen3] Disabled in GEN3.CFG and logon task removed. Compute unlock is unaffected.",
-		"  [Gen3] Отключено в GEN3.CFG, задача автозапуска удалена. Разблокировка вычислений не затронута.",
-		"  [Gen3] 已在 GEN3.CFG 中关闭并移除自启任务。算力解锁不受影响。",
+		"  [Gen3] Windows cleanup finished. The FULL EFI still runs the Fuse stage.",
+		"  [Gen3] Очистка настроек Windows завершена. Стадия Fuse в FULL EFI остаётся активной.",
+		"  [Gen3] Windows 设置清理完毕。FULL EFI 仍会执行 Fuse 阶段。",
 	))
 	return true
 }
@@ -359,9 +317,9 @@ func gen3Main(statusOnly bool) bool {
 		if added {
 			rebootNeeded = true
 			fmt.Println(tr(
-				"[Gen3] RMPcieLinkSpeed=0x5 was missing and has been added. Reboot once so the driver picks it up.",
-				"[Gen3] Параметр RMPcieLinkSpeed=0x5 отсутствовал и добавлен. Перезагрузитесь, чтобы драйвер его применил.",
-				"[Gen3] 缺少 RMPcieLinkSpeed=0x5，现已添加。请重启一次使驱动生效。",
+				"[Gen3] RMPcieLinkSpeed=0x5 was missing and has been added. Shut down fully and boot through 40HX Unlock to apply it.",
+				"[Gen3] Параметр RMPcieLinkSpeed=0x5 отсутствовал и добавлен. Полностью выключите ПК и загрузитесь через 40HX Unlock, чтобы драйвер его применил.",
+				"[Gen3] 缺少 RMPcieLinkSpeed=0x5，现已添加。请完全关机，再通过 40HX Unlock 启动使设置生效。",
 			))
 		}
 	}
@@ -385,6 +343,9 @@ func gen3Main(statusOnly bool) bool {
 			fmt.Printf("[Gen3] %04x:%02x:%02x.0 (gpu_id=0x%x via %s): cur=Gen%d x%d max=Gen%d x%d BAR1=%d MiB (%s)\n",
 				g.Domain, g.Bus, g.Slot, g.GpuID, g.Transport,
 				g.Link.CurSpeed, g.Link.CurWidth, g.Link.MaxSpeed, g.Link.MaxWidth, g.RebarSizeMB, g.Link.GenInfoString())
+			if g.Link.MissingGen3() {
+				fmt.Println("[Gen3]", hxcore.Gen3PowerOffHint())
+			}
 		}
 		return true
 	}
@@ -405,7 +366,7 @@ func gen3Main(statusOnly bool) bool {
 		fmt.Printf("[Gen3] FAILED: %v\n", err)
 		status := "FAILED: " + err.Error()
 		if rebootNeeded {
-			status += " (RMPcieLinkSpeed=0x5 was just added: reboot once)"
+			status += " (RMPcieLinkSpeed=0x5 was just added, shut down fully and boot through 40HX Unlock)"
 		}
 		_ = hxcore.WriteGen3Status(status)
 		return false

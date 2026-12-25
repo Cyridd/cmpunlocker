@@ -51,7 +51,7 @@ func TestDisplayStoreTypesAndDeletion(t *testing.T) {
 func TestDisplayOnlyAcceptsNewestManagedLog(t *testing.T) {
 	root := t.TempDir()
 	putLogFile(t, root, "EFI/40HX/40HXUNLK.EFI", "fixture")
-	body := "CMPUNLOCKER_LOG_V3 generation=0000001 control=full\nGEN3_DISPLAY_V2 READY devid=1F07 sms=36 swap=true\nCMPUNLOCKER-GEN3: RESULT Ok(()) LCAP=00453d03\nCMPUNLOCKER: HANDOFF_READY Full\n"
+	body := "CMPUNLOCKER_LOG_V3 generation=0000001 control=full\nFUSE_DISPLAY_V2 READY devid=1F07 sms=36 swap=true\nCMPUNLOCKER-FUSE: RESULT Ok(()) LCAP=00453d03\nCMPUNLOCKER: HANDOFF_READY Full\n"
 	putLogFile(t, root, "EFI/40HX/LOGS/L0000001.LOG", logFixture(body, "CMPUNLOCKER", "S"))
 	log, err := readEfiLogMode(root, inspectDisplayLog)
 	if err != nil || log.modified.IsZero() {

@@ -62,7 +62,7 @@ func RecentBoot(log, policy, boot time.Time) bool {
 	return !log.Before(policy) && policy.Before(boot) && !log.Before(boot.Add(-5*time.Minute)) && !log.After(boot.Add(5*time.Second))
 }
 
-const ReadyMarker = "GEN3_DISPLAY_V2 READY devid="
+const ReadyMarker = "FUSE_DISPLAY_V2 READY devid="
 
 // J5Failure identifies a completed PDISP initialization with no J5 confirmation.
 // Older firmware only recorded ready=false, without a reason.
@@ -98,24 +98,42 @@ func (d Device) matchesSetup(id, sms, swap string) bool {
 func (d Device) CheckLog(body []byte) error {
 	var ready, result, handoff bool
 	var shadows, pdisp, clocks bool
-	var j5, reason string
+	var j5, reason, stage string
 	for line := range strings.SplitSeq(string(body), "\n") {
+		// Older managed logs used GEN3 for the entire stage. Normalize only
+		// the record prefix and reject evidence from two different formats.
+		var source string
 		switch {
-		case strings.HasPrefix(line, "CMPUNLOCKER: ABORT"), strings.HasPrefix(line, "GEN3_DISPLAY_SKIPPED"), strings.HasPrefix(line, "TARGET_COUNT "):
+		case strings.HasPrefix(line, "GEN3_"), strings.HasPrefix(line, "CMPUNLOCKER-GEN3:"):
+			source = "GEN3"
+			line = strings.Replace(line, "GEN3", "FUSE", 1)
+		case strings.HasPrefix(line, "FUSE_"), strings.HasPrefix(line, "CMPUNLOCKER-FUSE:"):
+			source = "FUSE"
+		}
+		if source != "" {
+			if stage != "" && stage != source {
+				return errors.New("mixed EFI stage records")
+			}
+			stage = source
+		}
+		switch {
+		case strings.HasPrefix(line, "CMPUNLOCKER: ABORT"), strings.HasPrefix(line, "FUSE_DISPLAY_SKIPPED"), strings.HasPrefix(line, "TARGET_COUNT "),
+			strings.HasPrefix(line, "CMPUNLOCKER-FUSE: SKIPPED"), strings.HasPrefix(line, "CMPUNLOCKER-FUSE: FULL=false"),
+			strings.HasPrefix(line, "CMPUNLOCKER-FUSE: POLICY requested=false"), strings.HasPrefix(line, "CMPUNLOCKER: HANDOFF_READY Zero"):
 			return errors.New("EFI skipped display or aborted")
-		case strings.HasPrefix(line, "GEN3_SHADOWS "):
+		case strings.HasPrefix(line, "FUSE_SHADOWS "):
 			if shadows || ready || result || field(line, "wdata") != "0" ||
 				!d.matchesSetup(strings.ToUpper(field(line, "devid")), field(line, "sms"), field(line, "devid_swap")) {
 				return errors.New("EFI shadow or device mismatch")
 			}
 			shadows = true
-		case strings.HasPrefix(line, "GEN3_DISPLAY_J5 "):
+		case strings.HasPrefix(line, "FUSE_DISPLAY_J5 "):
 			j := field(line, "ready")
 			if j5 != "" || ready || result || (j != "true" && j != "false") {
 				return errors.New("invalid EFI J5 record")
 			}
 			j5 = j
-		case strings.HasPrefix(line, "GEN3_DISPLAY_J5_IO "):
+		case strings.HasPrefix(line, "FUSE_DISPLAY_J5_IO "):
 			if reason != "" || j5 == "" || ready || result {
 				return errors.New("unexpected EFI J5 readback")
 			}
@@ -128,13 +146,13 @@ func (d Device) CheckLog(body []byte) error {
 			if (reason == "Ready") != (j5 == "true") {
 				return errors.New("conflicting EFI J5 status")
 			}
-		case strings.HasPrefix(line, "GEN3_DISPLAY "):
+		case strings.HasPrefix(line, "FUSE_DISPLAY "):
 			if pdisp || ready || result || field(line, "ran") != "true" || field(line, "post_cls") != "c5700400" ||
 				field(line, "post_gates_cls") != "c5700400" || field(line, "wdata_end") != "00000000" {
 				return errors.New("EFI did not confirm PDISP after gate closure")
 			}
 			pdisp = true
-		case strings.HasPrefix(line, "GEN3_DISPLAY_INIT "):
+		case strings.HasPrefix(line, "FUSE_DISPLAY_INIT "):
 			if clocks || ready || result || field(line, "clk_init") != "true" {
 				return errors.New("EFI did not initialize display clocks")
 			}
@@ -146,9 +164,9 @@ func (d Device) CheckLog(body []byte) error {
 				return errors.New("EFI display identity or SM count mismatch")
 			}
 			ready = true
-		case strings.HasPrefix(line, "CMPUNLOCKER-GEN3: RESULT "):
-			if result || !strings.HasPrefix(line, "CMPUNLOCKER-GEN3: RESULT Ok(()) ") {
-				return errors.New("EFI did not confirm PDISP and Gen3 initialization")
+		case strings.HasPrefix(line, "CMPUNLOCKER-FUSE: RESULT "):
+			if result || !strings.HasPrefix(line, "CMPUNLOCKER-FUSE: RESULT Ok(()) ") {
+				return errors.New("EFI did not confirm PDISP and Fuse initialization")
 			}
 			result = true
 		case line == "CMPUNLOCKER: HANDOFF_READY Full":

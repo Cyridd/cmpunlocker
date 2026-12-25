@@ -47,6 +47,8 @@ func TestPartialJ5Log(t *testing.T) {
 		reason J5Failure
 	}{
 		{legacy, "ready=false"},
+		{strings.ReplaceAll(legacy, "GEN3", "FUSE"), "ready=false"},
+		{strings.ReplaceAll(shadows+j5+io+pdisp+result+end, "GEN3", "FUSE"), "PadMode"},
 		{shadows + j5 + io + pdisp + result + end, "PadMode"},
 	} {
 		err := RTX2070.CheckLog([]byte(tc.body))
@@ -56,6 +58,9 @@ func TestPartialJ5Log(t *testing.T) {
 		}
 	}
 	for _, invalid := range []string{
+		"CMPUNLOCKER-GEN3: POLICY requested=false\n" + legacy,
+		strings.Replace(legacy, "GEN3", "FUSE", 1),
+		strings.Replace(ready+result+end, "GEN3: RESULT", "FUSE: RESULT", 1),
 		legacy + "CMPUNLOCKER: ABORT test\n", shadows + j5 + pdisp + ready + result + end,
 		shadows + j5 + pdisp + result, shadows + j5 + result + end, j5 + pdisp + result + end,
 		shadows + j5 + io + io + pdisp + result + end,

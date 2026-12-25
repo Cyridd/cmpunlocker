@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Opt-in FULL-only volatile PCIe Gen3 x16 unlock adapter.
+//! FULL image adapter for the volatile fuse stage.
 use crate::{
     hardware::{Mmio, Pci, RebarRoots},
     output::{Output, Trace},
 };
 use alloc::vec::Vec;
 use cmp40_efi_core::{
-    gen2::{Device, Io, ReadIo},
-    gen3::{self, GateSnapshot, MmioIo, Profile, FUSE_SHADOW_COUNT},
+    fuse::{self, GateSnapshot, MmioIo, Profile, FUSE_SHADOW_COUNT},
     pci::{Bdf, Config},
+    pcie::{Device, Io, ReadIo},
 };
 use uefi::{boot, Status};
 
@@ -109,10 +109,10 @@ pub fn capture_gates(mmio: &mut Mmio, profile: Profile) -> GateSnapshot {
 
 pub fn recover_gates(mmio: &mut Mmio, snapshot: &GateSnapshot, output: &mut Output) {
     let mut direct = DirectMmio(mmio);
-    if let Some(reports) = gen3::recover_gates(&mut direct, snapshot) {
+    if let Some(reports) = fuse::recover_gates(&mut direct, snapshot) {
         for (gate, report) in snapshot.profile.gates().iter().zip(reports) {
             let _ = output.checkpoint(format_args!(
-                "GEN3_RECOVER_GATE {} addr={:08x} before={:08x} post={:08x} after={:08x} status={:?}\n",
+                "FUSE_RECOVER_GATE {} addr={:08x} before={:08x} post={:08x} after={:08x} status={:?}\n",
                 gate.name, gate.addr, report.before, report.post, report.after, report.status
             ));
         }
@@ -130,7 +130,7 @@ pub fn execute(
     let root_count = roots.as_ref().map_or(0, RebarRoots::count);
     let capacity = match snapshot.profile {
         Profile::Standard => cmp40_efi_core::trace::phase_capacity(false, root_count, pci.bdf.bus),
-        _ => cmp40_efi_core::trace::gen3_phase_capacity(root_count, pci.bdf.bus),
+        _ => cmp40_efi_core::trace::display_phase_capacity(root_count, pci.bdf.bus),
     };
     let trace = Trace::with_capacity(capacity)?;
     let mut shadow_vec = Vec::<u32>::new();
@@ -144,7 +144,7 @@ pub fn execute(
         .map_err(|_| Status::INVALID_PARAMETER)?;
 
     output.checkpoint(format_args!(
-        "CMPUNLOCKER-GEN3: BEGIN volatile fuse-shadow unlock; FUSEWDATA=0; no OTP write\n"
+        "CMPUNLOCKER-FUSE: BEGIN volatile fuse-shadow unlock; FUSEWDATA=0; no OTP write\n"
     ))?;
     let mut backend = Backend {
         pci,
@@ -152,13 +152,13 @@ pub fn execute(
         roots,
         trace,
     };
-    let report = gen3::run(&mut backend, snapshot, shadows, devid_swap);
+    let report = fuse::run(&mut backend, snapshot, shadows, devid_swap);
     if report.result.is_err() {
         output.diagnostic();
     }
-    output.retain_trace("GEN3", backend.trace)?;
+    output.retain_trace("FUSE", backend.trace)?;
     output.write(format_args!(
-        "GEN3_SHADOWS restored={} en={:x} g3={:x} g23={:x} bg3={:x} ttu={:x} ss_or={:x} tpc_unlk={} sms={} devid_swap={} devid={:04x} priv_sec={:x} gsp_dbg={:x} scp_sec2={:08x} scp_gsp={:08x} wdata={:x}\n",
+        "FUSE_SHADOWS restored={} en={:x} g3={:x} g23={:x} bg3={:x} ttu={:x} ss_or={:x} tpc_unlk={} sms={} devid_swap={} devid={:04x} priv_sec={:x} gsp_dbg={:x} scp_sec2={:08x} scp_gsp={:08x} wdata={:x}\n",
         report.shadows_restored,
         report.en_sw,
         report.disable_gen3,
@@ -178,7 +178,7 @@ pub fn execute(
     ))?;
     for (gate, gate_report) in snapshot.profile.gates().iter().zip(report.gates) {
         output.write(format_args!(
-            "GEN3_GATE {} addr={:08x} before={:08x} post={:08x} restore={:08x} after={:08x} status={:?}\n",
+            "FUSE_GATE {} addr={:08x} before={:08x} post={:08x} restore={:08x} after={:08x} status={:?}\n",
             gate.name,
             gate.addr,
             gate_report.before,
@@ -190,7 +190,7 @@ pub fn execute(
     }
     if report.display.ran {
         log_display(output, &report.display)?;
-        // One record for the installer's headless check. A successful Gen3
+        // One record for the installer's headless check. A successful fuse stage
         // return alone says nothing about PDISP or monitor detection.
         if report.result.is_ok()
             && report.display.post_pmc.pdisp_cls == 0xc570_0400
@@ -200,18 +200,18 @@ pub fn execute(
             && report.display.wdata_end == 0
         {
             output.write(format_args!(
-                "GEN3_DISPLAY_V2 READY devid={:04X} sms={} swap={}\n",
+                "FUSE_DISPLAY_V2 READY devid={:04X} sms={} swap={}\n",
                 report.active_devid, report.active_sms, report.devid_swapped
             ))?;
         }
     } else if let Some((expected, sms)) = snapshot.profile.expected_swap() {
         output.write(format_args!(
-            "GEN3_DISPLAY_SKIPPED expected={:04x} sms={} actual={:04x} sms={}\n",
+            "FUSE_DISPLAY_SKIPPED expected={:04x} sms={} actual={:04x} sms={}\n",
             expected, sms, report.active_devid, report.active_sms
         ))?;
     }
     output.checkpoint(format_args!(
-        "CMPUNLOCKER-GEN3: RESULT {:?} LCAP={:08x} LCAP2={:08x} VSEC={:08x} XP0={:08x} gpu_tls={} port_tls={}\n",
+        "CMPUNLOCKER-FUSE: RESULT {:?} LCAP={:08x} LCAP2={:08x} VSEC={:08x} XP0={:08x} gpu_tls={} port_tls={}\n",
         report.result,
         report.lcap,
         report.lcap2,
@@ -223,12 +223,12 @@ pub fn execute(
     report.result.map_err(|_| Status::DEVICE_ERROR)
 }
 
-fn log_display(output: &mut Output, display: &gen3::DisplayProbeReport) -> Result<(), Status> {
-    output.write(format_args!("GEN3_DISPLAY_J5 ready={}\n", display.j5_ready))?;
-    if display.j5_status != gen3::display::J5Status::Skipped {
+fn log_display(output: &mut Output, display: &fuse::DisplayProbeReport) -> Result<(), Status> {
+    output.write(format_args!("FUSE_DISPLAY_J5 ready={}\n", display.j5_ready))?;
+    if display.j5_status != fuse::display::J5Status::Skipped {
         let before = display.j5_before;
         output.write(format_args!(
-            "GEN3_DISPLAY_J5_IO status={:?} pre_hpd={:08x} pre_pad={:08x} pre_spare={:08x} pre_i2c3={:08x}",
+            "FUSE_DISPLAY_J5_IO status={:?} pre_hpd={:08x} pre_pad={:08x} pre_spare={:08x} pre_i2c3={:08x}",
             display.j5_status, before.hpd, before.pad, before.spare, before.i2c3
         ))?;
         if let Some(after) = display.j5_after {
@@ -241,7 +241,7 @@ fn log_display(output: &mut Output, display: &gen3::DisplayProbeReport) -> Resul
         }
     }
     output.write(format_args!(
-        "GEN3_DISPLAY ran={} pre_cls={:08x} pre_ip={:08x} pre_cap={:08x} pre_capb={:08x} pre_pmc={:08x} post_cls={:08x} post_ip={:08x} post_cap={:08x} post_capb={:08x} post_pmc={:08x} post_gates_cls={:08x} wdata_end={:08x}\n",
+        "FUSE_DISPLAY ran={} pre_cls={:08x} pre_ip={:08x} pre_cap={:08x} pre_capb={:08x} pre_pmc={:08x} post_cls={:08x} post_ip={:08x} post_cap={:08x} post_capb={:08x} post_pmc={:08x} post_gates_cls={:08x} wdata_end={:08x}\n",
         display.ran,
         display.pre.pdisp_cls,
         display.pre.pdisp_ip,
@@ -257,7 +257,7 @@ fn log_display(output: &mut Output, display: &gen3::DisplayProbeReport) -> Resul
         display.wdata_end,
     ))?;
     output.write(format_args!(
-        "GEN3_DISPLAY_FUSES fs_plm={:08x} opt_plm={:08x} en_sw={:08x} priv2intfc={:08x} fs_wr_sec={:08x} defective={:08x}/{:08x} dis_cp={:08x}/{:08x} dis={:08x}/{:08x} ctrl={:08x}/{:08x} status={:08x}/{:08x} hdmi_dis={:08x} head_dis={:08x} uphy_sec={:08x}->{:08x} disppll_sec={:08x} tmds_cal={:08x} mst_clone={:08x}\n",
+        "FUSE_DISPLAY_FUSES fs_plm={:08x} opt_plm={:08x} en_sw={:08x} priv2intfc={:08x} fs_wr_sec={:08x} defective={:08x}/{:08x} dis_cp={:08x}/{:08x} dis={:08x}/{:08x} ctrl={:08x}/{:08x} status={:08x}/{:08x} hdmi_dis={:08x} head_dis={:08x} uphy_sec={:08x}->{:08x} disppll_sec={:08x} tmds_cal={:08x} mst_clone={:08x}\n",
         display.pre.fs_plm,
         display.pre.opt_plm,
         display.pre.en_sw,
@@ -282,7 +282,7 @@ fn log_display(output: &mut Output, display: &gen3::DisplayProbeReport) -> Resul
         display.mst_clone_fuse,
     ))?;
     output.write(format_args!(
-        "GEN3_DISPLAY_INIT clk_init={} clk_e8d0={:08x} sw_sys_cap={:08x} claim={:08x} uphy_plm={:08x} uphy_ctl={:08x} uphy_data={:08x} uphy_param={:08x} uphy_cfg={:08x}/{:08x} chn={:08x} evt={:08x}/{:08x}\n",
+        "FUSE_DISPLAY_INIT clk_init={} clk_e8d0={:08x} sw_sys_cap={:08x} claim={:08x} uphy_plm={:08x} uphy_ctl={:08x} uphy_data={:08x} uphy_param={:08x} uphy_cfg={:08x}/{:08x} chn={:08x} evt={:08x}/{:08x}\n",
         display.clk_init_ran,
         display.clk_e8d0,
         display.sw_sys_cap,
@@ -298,7 +298,7 @@ fn log_display(output: &mut Output, display: &gen3::DisplayProbeReport) -> Resul
         display.evt_611860_post,
     ))?;
     output.write(format_args!(
-        "GEN3_DISPLAY_GPIO sense={:08x} hpd={:08x?} in={:08x?} in_post={:08x?} sor={:08x?} fuses={:08x?}\n",
+        "FUSE_DISPLAY_GPIO sense={:08x} hpd={:08x?} in={:08x?} in_post={:08x?} sor={:08x?} fuses={:08x?}\n",
         display.gpio_sense_mask,
         display.gpio_hpd_raw,
         display.gpio_in_cntl,
@@ -307,7 +307,7 @@ fn log_display(output: &mut Output, display: &gen3::DisplayProbeReport) -> Resul
         display.fuses_extra,
     ))?;
     output.write(format_args!(
-        "GEN3_DISPLAY_PMGR e5c4_plm={:08x} e5c8={:08x}->{:08x} fbc={:08x}->{:08x} e2e0={:08x}->{:08x} e2e4={:08x}->{:08x} hpd={:08x}->{:08x} e1b8={:08x}->{:08x} e288={:08x}->{:08x} trim={:08x}->{:08x} aux3_cold={:08x}\n",
+        "FUSE_DISPLAY_PMGR e5c4_plm={:08x} e5c8={:08x}->{:08x} fbc={:08x}->{:08x} e2e0={:08x}->{:08x} e2e4={:08x}->{:08x} hpd={:08x}->{:08x} e1b8={:08x}->{:08x} e288={:08x}->{:08x} trim={:08x}->{:08x} aux3_cold={:08x}\n",
         display.e5c4_plm,
         display.e5c8_pre,
         display.e5c8_post,
@@ -329,7 +329,7 @@ fn log_display(output: &mut Output, display: &gen3::DisplayProbeReport) -> Resul
     ))?;
     for (index, aux) in display.aux.iter().enumerate() {
         output.write(format_args!(
-            "GEN3_DISPLAY_AUX{} probed={} stat={:08x}->{:08x} cfg={:08x} pad={:08x} spare={:08x} ctl={:08x} dpcd={:08x}/{:08x}\n",
+            "FUSE_DISPLAY_AUX{} probed={} stat={:08x}->{:08x} cfg={:08x} pad={:08x} spare={:08x} ctl={:08x} dpcd={:08x}/{:08x}\n",
             index,
             aux.dpcd_probed,
             aux.stat_pre,

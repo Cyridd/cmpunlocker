@@ -121,7 +121,7 @@ fn trace_option_is_exact_and_independent_of_handoff_and_rebar() {
 
 #[test]
 fn phase_capacities_cover_the_conservative_topology_bounds() {
-    use cmp40_efi_core::trace::{gen3_phase_capacity, phase_capacity, MAX_EVENTS};
+    use cmp40_efi_core::trace::{display_phase_capacity, phase_capacity, MAX_EVENTS};
     for roots in 0..=8 {
         for bus in 0..=255 {
             let slots = roots * usize::from(bus) * 256;
@@ -134,12 +134,12 @@ fn phase_capacities_cover_the_conservative_topology_bounds() {
                 (16384 + slots * 3).min(MAX_EVENTS)
             );
             assert_eq!(
-                gen3_phase_capacity(roots, bus),
+                display_phase_capacity(roots, bus),
                 (32768 + slots * 3).min(MAX_EVENTS)
             );
         }
     }
     assert!(phase_capacity(false, 1, 16) < MAX_EVENTS);
     assert!(phase_capacity(true, 1, 1) < MAX_EVENTS);
-    assert!(gen3_phase_capacity(1, 16) < MAX_EVENTS);
+    assert!(display_phase_capacity(1, 16) < MAX_EVENTS);
 }
