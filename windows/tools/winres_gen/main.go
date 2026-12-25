@@ -10,7 +10,7 @@ import (
 	"github.com/tc-hib/winres/version"
 )
 
-const windowsVersion = "3.1.5.0"
+const windowsVersion = "3.2.0.0"
 
 func main() {
 	tool := flag.String("tool", "inst40hx", "Go module name of the Windows tool")
@@ -30,7 +30,7 @@ func main() {
 		filename, description = "40HXInstaller.exe", "40HX Installer/Manager"
 		rs.SetManifest(winres.AppManifest{
 			Identity:            winres.AssemblyIdentity{Name: "40HX.Installer", Version: vi.FileVersion},
-			Description:         "CMP 40HX Unlock Manager (compute unlock + PCIe Gen2)",
+			Description:         "CMP 40HX Unlock Manager (compute unlock + PCIe Gen3)",
 			UseCommonControlsV6: true,
 			DPIAwareness:        winres.DPIPerMonitorV2,
 			ExecutionLevel:      winres.AsInvoker,

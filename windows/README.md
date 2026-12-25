@@ -81,8 +81,8 @@ assembles a package into `release-fork/` from the following inputs:
 - `tools/inst40hx/embed/40HXUNLK.EFI` - the UEFI unlock application.
 - [`display/`](display/) - VBIOS preparation, Windows display diagnostics and the MIT notice from cat3399's project.
 - [`release-files/`](release-files/) - documents and helpers that ship alongside
-  the binaries: `make_usb_efi.bat` (FAT32 recovery USB),
-  `EFI应急修复指南.md` (recovery guide), `README.md` (release readme).
+  the binaries, including `make_usb_efi.bat` for a FAT32 unlock USB,
+  [EFI_RECOVERY.md](release-files/EFI_RECOVERY.md) and the package README.
   No benchmark is bundled; for an independent compute
   check use a third-party tool such as
   [clpeak](https://github.com/krrishnarraj/clpeak) (CUDA backend) or
@@ -195,7 +195,9 @@ part of the file. Keep signed copies local — `.gitignore` excludes
 Note that the installer also writes the same image to the standard fallback path
 `\EFI\Boot\bootx64.efi` (backing up the original as `bootx64.efi.40hx.bak`), so
 an unsigned image breaks that path under Secure Boot as well. The uninstaller
-restores the backup.
+restores the backup after checking the current fallback. If an upgrade or
+removal reports a conflicting bootloader or an invalid backup, follow the
+[recovery guide](release-files/EFI_RECOVERY.md) before retrying.
 
 ### Firmware quirks worth knowing
 
@@ -233,10 +235,14 @@ the configured GSP policy and performs these steps.
 - Sets `RMPcieLinkSpeed = 0x5` (DWORD) on the CMP 40HX display class key so
   `nvlddmkm` keeps its Gen3 link capability at driver load.
 - Registers the `40HX PCIe Gen3 Bring-up` SYSTEM logon task, which runs
-  `40HXInstaller.exe -gen3 -silent` 15 seconds after logon.
+  `40HXInstaller.exe -gen3 -silent` 15 seconds after logon. Keep the installer
+  in a permanent folder writable only by administrators. If the path changes,
+  select **PCIe Gen3 Windows setup** again or run `-gen3-enable` from the new
+  folder. The GUI flags a missing or disabled task, a different executable
+  path or unexpected arguments.
 - Removes the old Gen2 tasks (`40HXGen2`, `40HX PCIe Gen2 Bring-up`,
-  `40HXGen2Retry`), the obsolete `40HXGspEnsure` task, the old Run key and any
-  ThrottleStop or WinRing0 services and files left by an earlier release.
+  `40HXGen2Retry`), the obsolete `40HXGspEnsure` task, the old Run key and
+  the `40hx_bridge`, `40hx_early` and `40hx_early-d` driver services and files.
 - Disables Windows Fast Startup and PCIe ASPM.
 
 Earlier installer builds were tested with an explicit GSP-OFF upgrade. With
@@ -409,6 +415,12 @@ Removing the task does not force an active link to a lower speed.
 
 ## Command Line
 
+Use one action per invocation. Unknown switches, missing arguments and
+multiple actions return exit code 2 before elevation. `-lang ru` alone opens
+the GUI. With no other action, `-y` or `-efi <path>` starts a full install
+with ReBAR off. Run from an elevated shell when scripting so the exit code
+comes from the installer process that performs the work.
+
 ```text
 40HXInstaller.exe                 # open the management GUI
 40HXInstaller.exe -y              # unattended installation (EFI, Gen3 setting, logon task)
@@ -420,6 +432,8 @@ Removing the task does not force an active link to a lower speed.
 40HXInstaller.exe -display-enable-swap <v19.bin>  # use an existing 1F06 or 1F07 swap
 40HXInstaller.exe -display-status                 # check EFI, driver and V19 without a monitor
 40HXInstaller.exe -display-disable           # restore saved display settings
+40HXInstaller.exe -devid-swap     # enable automatic PCI Device ID swap
+40HXInstaller.exe -nodevid-swap   # disable the swap
 40HXInstaller.exe -task           # set RMPcieLinkSpeed and register the Gen3 logon task
 40HXInstaller.exe -rebar          # opt in to experimental ReBAR
 40HXInstaller.exe -norebar        # clear the ReBAR opt-in
@@ -459,7 +473,7 @@ shows:
   signed, and by which certificate. With Secure Boot on and an unsigned image,
   the verdict says so directly rather than reporting a generic "not unlocked".
 
-The checker loads no driver. It runs two small PTX 6.5 (`sm_75`) kernels
+The checker uses the installed NVIDIA driver. It runs two small PTX 6.5 (`sm_75`) kernels
 through the system `nvcuda.dll`. The INT8 `dp4a` test passes at `5.0 TOPS` or
 more (stock is about 1, unlocked cards measured about 25 to 34). The Tensor Core
 FP16 WMMA test passes at `10.0 TFLOPS` or more (stock is about 1.1, unlocked
@@ -507,6 +521,12 @@ If the link stays below Gen3, run `40HXInstaller.exe -gen3-status`.
   to request a speed change. The `-gen3-status` command only reads the
   current link and the saved result. Check the speed under load.
 
+If `SET_PCIE_SPEED(3)` returns `0x40` and the driver crashes, stop retrying.
+Boot via Windows Boot Manager and run `40HXInstaller.exe -gen3-disable` to
+stop the logon task. Save the Gen3 log and the corresponding `nvlddmkm`
+System events. [Issue #46](https://github.com/Cyridd/cmpunlocker/issues/46)
+describes this failure after a successful switch to Gen2.
+
 ### Gen3 request returns `0x56` while the 40HX drives a monitor
 
 If `cap=Gen3` and `speedChangesDisabled=false` but `SET_PCIE_SPEED` still
@@ -530,12 +550,11 @@ installed NVIDIA driver and does not depend on the EFI unlock.
 
 ## Recovery
 
-If the firmware entry hangs, boot a Windows installer or recovery USB, mount
-the EFI System Partition, and remove `EFI\40HX`. Rebuild the Windows boot
-entry with the normal Microsoft recovery tools.
-[`release-files/EFI应急修复指南.md`](release-files/) contains a step-by-step
-recovery procedure, and `release-files/make_usb_efi.bat` prepares a FAT32 USB
-for a one-time EFI launch.
+If the unlock hangs, choose the original **Windows Boot Manager** from the
+firmware boot menu. Follow the [EFI recovery guide](release-files/EFI_RECOVERY.md)
+before changing the EFI System Partition. Save the original fallback backup
+and the EFI logs first. A USB drive made with `make_usb_efi.bat` runs the
+unlock EFI. Use separate Windows recovery media for repairs.
 
 ## Returning to a boot manager (grub / Limine / rEFInd)
 
@@ -578,7 +597,7 @@ after the application returns, the unlock state is lost.
 
 ## Build the Go Tools
 
-Use Go 1.26 or newer. On Windows:
+Use Go 1.26.5 or newer. On Windows:
 
 ```bat
 cd tools\inst40hx
@@ -605,8 +624,9 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-H=windowsg
 must be present for the installer to build.
 
 Run `tools/build_release.bat` on Windows to create a package with a SHA-256
-manifest in `release-fork/`. The script checks the embedded Rust FULL image
-before building. From the extracted package, run `.\verify_source.ps1` in
+manifest in `release-fork/`. Move any previous package out of that directory
+first so old files cannot enter the new manifest. The script checks the
+embedded Rust FULL image before building. From the extracted package, run `.\verify_source.ps1` in
 PowerShell to check each file listed in `SHA256SUMS.txt`.
 
 ### Publishing a Windows release
@@ -616,11 +636,12 @@ is pushed. It runs the CI workflow on the tagged commit, including the Go check
 of the complete embedded image and the comparison with a fresh Rust FULL
 build. Packaging and draft creation require that workflow to pass.
 
-For v3.0.0, the Go tools report `v3.0.0`, Windows file properties show
-`3.0.0.0`, and the Rust EFI workspace version is `3.0.0`. The version sources
-are `tools/40hxcore/i18n.go`, `tools/winres_gen/main.go`, and
-`efi-rust/Cargo.toml`. The Windows CI checks the generated resource objects.
-Run the following loop from the repository root to regenerate them.
+For v3.2.0 the Go tools report `v3.2.0`, Windows file properties show
+`3.2.0.0` and the Rust EFI workspace uses `3.2.0`. Run
+`python3 windows/tools/check_versions.py --tag v3.2.0` from the repository
+root with Python 3.11 or newer. CI checks the workspace, lockfile, Go version,
+Windows resources and USB helper. Release packaging also checks the tag.
+Regenerate all four Windows resource objects from the repository root.
 
 ```sh
 for module in inst40hx check40x uninstall40x winres_gen; do
@@ -628,7 +649,7 @@ for module in inst40hx check40x uninstall40x winres_gen; do
 done
 ```
 
-After CI passes, the workflow attaches `CMP40HX-Windows-v3.0.0.zip` and its
+After CI passes, the workflow attaches `CMP40HX-Windows-v3.2.0.zip` and its
 archive checksum in `SHA256SUMS.txt` to the release draft. Review the notes
 and assets before publishing the release on GitHub.
 
@@ -681,8 +702,8 @@ above. It is disabled by default and is not required for Compute.
 - The override is volatile. After a driver reset, check throughput and
   link speed again. A power cycle requires a fresh EFI boot.
 - The installer and checker load no third-party kernel driver. Earlier releases
-  bundled WinRing0 and ThrottleStop for the Gen2 helper; upgrading or
-  uninstalling removes any leftovers of both. This project does not disable
+  bundled WinRing0 and ThrottleStop for the Gen2 helper. Upgrades and
+  uninstallation leave those shared services and files alone. This project does not disable
   Secure Boot, HVCI, Defender, anti-cheat, or the vulnerable-driver blocklist.
 - The Fuse stage updates volatile shadow registers before the NVIDIA
   driver loads. It is volatile: no fuse write is ever issued and no fuse is

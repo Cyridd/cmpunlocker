@@ -14,8 +14,14 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist "%OUT%" mkdir "%OUT%"
-if not exist "%OUT%\gen2\drivers" mkdir "%OUT%\gen2\drivers"
+if exist "%OUT%\" (
+    for /f "delims=" %%F in ('dir /b /a "%OUT%"') do (
+        echo [ERROR] Move the previous release-fork folder before building a new package.
+        exit /b 1
+    )
+) else (
+    mkdir "%OUT%" || goto :fail
+)
 if not exist "%OUT%\files" mkdir "%OUT%\files"
 
 echo [1/5] Verifying the embedded Rust FULL image...
@@ -38,7 +44,7 @@ copy /y "%ROOT%\display\patch_vbios.py" "%OUT%\display\patch_vbios.py" >nul || g
 copy /y "%ROOT%\display\verify_display_state.py" "%OUT%\display\verify_display_state.py" >nul || goto :fail
 copy /y "%ROOT%\FORK_CHANGES.md" "%OUT%\FORK_CHANGES.md" >nul || goto :fail
 copy /y "%ROOT%\release-files\README.md" "%OUT%\README.md" >nul || goto :fail
-copy /y "%ROOT%\release-files\EFI*.md" "%OUT%\" >nul || goto :fail
+copy /y "%ROOT%\release-files\EFI_RECOVERY.md" "%OUT%\EFI_RECOVERY.md" >nul || goto :fail
 copy /y "%ROOT%\release-files\make_usb_efi.bat" "%OUT%\make_usb_efi.bat" >nul || goto :fail
 copy /y "%ROOT%\release-files\copy_efi_verified.ps1" "%OUT%\copy_efi_verified.ps1" >nul || goto :fail
 copy /y "%ROOT%\tools\verify_source.ps1" "%OUT%\verify_source.ps1" >nul || goto :fail

@@ -8,9 +8,11 @@ and the Windows logon task requests Gen3 after the NVIDIA driver loads. It conta
 
 1. In BIOS, enable **Above 4G Decoding** and disable **Secure Boot**, **CSM**,
    and **Fast Boot** while testing. Use UEFI/GPT.
-2. Run `40HXInstaller.exe` as Administrator.
-   Select **Install EFI and boot entry (PCIe Gen3, RT cores, Compute)** when upgrading. Select **Disable GSP** only if you
-   want to switch the driver to GSP OFF.
+2. Extract the ZIP to a permanent folder writable only by administrators.
+   Run `40HXInstaller.exe` as Administrator. On upgrade, select **Install EFI
+   and boot entry** and **PCIe Gen3 Windows setup**. Keep **Experimental ReBAR
+   relocation** selected only if you want to keep using it. Leave **Disable
+   GSP** unchecked to preserve the current setting.
 3. Shut down fully, power on and choose **40HX Unlock**.
 4. After login, give the Gen3 task about 15 seconds to run, then run
    `40HXCheck.exe` as Administrator.
@@ -19,10 +21,12 @@ The installer GUI and logs support `-lang en`, `-lang ru`, and `-lang zh`.
 English is the default. The same choice can be made with
 `CMP40HX_LANG=en|ru|zh`.
 
-This package uses the Rust FULL EFI with a 960 KiB Booter heap. Installation preserves
-the CMP40HX registry setting by default and updates existing login
-entries to use this installer. The installer also removes old Gen2 tasks and
-any WinRing0 or ThrottleStop leftovers.
+The package includes the Rust FULL EFI with a 960 KiB Booter heap.
+The Gen3 logon task runs `40HXInstaller.exe -gen3 -silent` as SYSTEM. Keep
+that executable in place. If you move it, run `40HXInstaller.exe -gen3-enable`
+from its new folder as Administrator. The GUI flags outdated task paths.
+Upgrades remove old Gen2 tasks and project-specific drivers. Shared WinRing0
+and ThrottleStop services and files stay in place.
 
 ## Files
 
@@ -31,7 +35,8 @@ any WinRing0 or ThrottleStop leftovers.
 - `40HXCheck.exe` - verify compute throughput, GSP, ReBAR, and PCIe status.
 - `files/40HXUNLK.EFI` - UEFI unlock application.
 - `display/` - software VBIOS generator, Windows diagnostics and MIT license.
-- `make_usb_efi.bat` and `copy_efi_verified.ps1` - prepare a FAT32 USB fallback.
+- `make_usb_efi.bat` and `copy_efi_verified.ps1` - prepare a FAT32 unlock USB.
+- [EFI_RECOVERY.md](EFI_RECOVERY.md) - restore Windows boot after an EFI failure.
 
 No benchmark is bundled. For an independent compute check, use a third-party
 tool such as [clpeak](https://github.com/krrishnarraj/clpeak) (CUDA backend) or
@@ -117,10 +122,15 @@ literal `norebar` overrides both opt-in sources. Installer success confirms
 saved configuration. Confirm activation through the EFI resize result and
 actual Windows BAR1 size after a cold boot.
 
-The experimental allocator's memory-map, bridge and VRAM checks do not prove
-that every chosen address is routable or granted by ACPI `_CRS`. It remains
-platform-dependent and requires separate hardware testing. Verify Windows'
-actual BAR1 size using `40HXCheck.exe` or GPU-Z.
+For AMD systems affected by [issue #25](https://github.com/Cyridd/cmpunlocker/issues/25),
+install the new FULL EFI before enabling ReBAR. On supported AMD bridges,
+the EFI asks the firmware to reserve MMIO space. `RESULT Configured` with
+`VRAM_PROBE=skipped` confirms register readback only. Check that the driver
+starts and that `40HXCheck.exe` or GPU-Z shows an 8 GiB BAR1 after a cold boot.
+If the firmware refuses the reservation, compute can still work with stock BARs.
+Memory map and VRAM checks on other platforms cannot guarantee that the
+root complex routes the chosen address or that ACPI grants the range. Keep a separate Windows boot
+entry available because relocation can still fail or hang on some systems.
 
 ## Verification and Logs
 
@@ -140,6 +150,15 @@ If the link stays below Gen3, run `40HXInstaller.exe -gen3-status`. If RM
 reports only Gen1 or Gen2 support, shut down completely and power on through
 **40HX Unlock**. If the problem persists, check `RMPcieLinkSpeed=0x5` and
 include `gpu_tls` and `port_tls` from `CMPUNLOCKER-FUSE: RESULT` in the report.
+
+- If Gen3 is available but the request returns `0x56` while the 40HX drives
+  a monitor, move the display to another GPU, stop GPU workloads and try
+  `-gen3` at idle. One [report](https://github.com/Cyridd/cmpunlocker/issues/50)
+  describes success in P8. There is no established P8 requirement.
+- If `0x40` is followed by a driver crash as in
+  [issue #46](https://github.com/Cyridd/cmpunlocker/issues/46), stop retrying.
+  Use the original Windows boot entry, run `-gen3-disable` as Administrator
+  and save the Gen3 log and matching `nvlddmkm` events.
 
 The FULL EFI always runs Fuse. `40HXInstaller.exe -gen3-disable` removes
 only the Windows logon task and the installer-managed registry setting.

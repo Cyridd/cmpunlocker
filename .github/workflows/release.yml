@@ -44,6 +44,10 @@ jobs:
           go-version-file: windows/tools/inst40hx/go.mod
           cache-dependency-path: windows/tools/*/go.sum
 
+      - name: Check release tag against Windows and EFI versions
+        shell: bash
+        run: python windows/tools/check_versions.py --tag "$GITHUB_REF_NAME"
+
       - name: Build the executables
         shell: bash
         env:
@@ -72,7 +76,7 @@ jobs:
           cp windows/display/{LICENSE,patch_vbios.py,verify_display_state.py} "$OUT/display/"
           cp windows/FORK_CHANGES.md "$OUT/FORK_CHANGES.md"
           cp windows/release-files/README.md "$OUT/README.md"
-          cp windows/release-files/EFI应急修复指南.md "$OUT/"
+          cp windows/release-files/EFI_RECOVERY.md "$OUT/"
           cp windows/release-files/make_usb_efi.bat "$OUT/"
           cp windows/release-files/copy_efi_verified.ps1 "$OUT/"
           cp windows/tools/verify_source.ps1 "$OUT/"
