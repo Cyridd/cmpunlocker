@@ -201,6 +201,17 @@ func gen3Refused(gpus []hxcore.GPUUnlockState, status string) bool {
 	return false
 }
 
+func gen3DisplayHints(gpus []hxcore.GPUUnlockState, status string) []string {
+	var hints []string
+	for _, gpu := range gpus {
+		bdf := fmt.Sprintf("%04x:%s", gpu.Domain, hxcore.FormatBDF(gpu.BDF))
+		if hint := gpu.Link.Gen3DisplayHint(status, bdf); hint != "" {
+			hints = append(hints, hint)
+		}
+	}
+	return hints
+}
+
 func check() {
 	var sb strings.Builder
 	w := func(format string, a ...any) { sb.WriteString(fmt.Sprintf(format, a...)) }
@@ -378,6 +389,7 @@ func check() {
 	if missing && !st.Unlocked {
 		tips = append(tips, hxcore.Gen3PowerOffHint())
 	}
+	tips = append(tips, gen3DisplayHints(st.GPUs, gen3Status)...)
 	if st.Unlocked && !hxcore.Gen3Reached(st.Speed) {
 		if regVal, ok := hxcore.PcieLinkSpeedRegistrySetting(); !ok || regVal&0x5 != 0x5 {
 			tips = append(tips, tr("· RMPcieLinkSpeed=0x5 is missing: run 40HXInstaller.exe -gen3-enable and shut down fully before starting through 40HX Unlock", "· Отсутствует RMPcieLinkSpeed=0x5: запустите 40HXInstaller.exe -gen3-enable и полностью выключите ПК перед загрузкой через 40HX Unlock", "· 缺少 RMPcieLinkSpeed=0x5: 请运行 40HXInstaller.exe -gen3-enable 并完全关机，再通过 40HX Unlock 启动"))

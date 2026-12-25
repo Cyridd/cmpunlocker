@@ -281,6 +281,7 @@ func writeJSONReport(st hxcore.UnlockState, efi efiFacts, aspm string, aspmAC, a
 	if missingGen3(st.GPUs) {
 		rep.Notes = append(rep.Notes, hxcore.Gen3PowerOffHint())
 	}
+	rep.Notes = append(rep.Notes, gen3DisplayHints(st.GPUs, hxcore.ReadGen3Status())...)
 
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

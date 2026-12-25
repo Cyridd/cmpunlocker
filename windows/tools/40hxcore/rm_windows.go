@@ -471,6 +471,36 @@ func QueryRmGPUs() ([]RmGPUInfo, []string) {
 	return gpus, transportErrs
 }
 
+// Issue #50 describes one display configuration. RM link data alone cannot
+// tell whether this GPU drives a monitor or which P-state it is in.
+func (link RmLinkInfo) displayRetryHint(status uint32) string {
+	if status != nvErrNotSupported || link.SpeedChangesDisabled || !Gen3Reached(link.CapGen) ||
+		(link.CurSpeed != 1 && link.CurSpeed != 2) {
+		return ""
+	}
+	return T(
+		"If this 40HX drives a display, try moving the display to another GPU. Run 40HXInstaller.exe -gen3 while the 40HX is idle, then check the link under load.",
+		"Если монитор подключён к этой 40HX, попробуйте переключить его на другую видеокарту. Запустите 40HXInstaller.exe -gen3 в простое 40HX, затем проверьте скорость под нагрузкой.",
+		"如果此 40HX 正在驱动显示器，请尝试将显示器接到其他显卡。待 40HX 空闲时运行 40HXInstaller.exe -gen3，然后在负载下检查链路速率。",
+	)
+}
+
+// Gen3DisplayHint pairs a saved refusal with the current link on the same GPU.
+func (link RmLinkInfo) Gen3DisplayHint(status, bdf string) string {
+	if !LastGen3Unsupported(status, bdf) {
+		return ""
+	}
+	hint := link.displayRetryHint(nvErrNotSupported)
+	if hint == "" {
+		return ""
+	}
+	return fmt.Sprintf(T(
+		"GPU %s returned 0x56 on the last Gen3 attempt. %s",
+		"GPU %s вернул 0x56 при последней попытке включить Gen3. %s",
+		"GPU %s 在上次尝试切换到 Gen3 时返回了 0x56。%s",
+	), bdf, hint)
+}
+
 // TrainPcieGen3 switches every detected CMP 40HX GPU to PCIe Gen3 (8.0 GT/s) via
 // NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED (2 -> 3) with retries for transient RM init states.
 func TrainPcieGen3(logf func(format string, args ...any)) (found int, trained int, transportErrs []string, err error) {
@@ -522,6 +552,9 @@ func TrainPcieGen3(logf func(format string, args ...any)) (found int, trained in
 			}
 			logf("[Gen3] %s gpu_id=0x%x SET_PCIE_SPEED(%d) -> status=0x%x\n", bdfStr, info.GpuID, targetSpeed, setSt)
 			if setSt != 0 {
+				if hint := info.Link.displayRetryHint(setSt); hint != "" {
+					logf("[Gen3] %s %s\n", bdfStr, hint)
+				}
 				return pcieSpeedError(bdfStr, targetSpeed, setSt, info.Link)
 			}
 			if targetSpeed == 2 {

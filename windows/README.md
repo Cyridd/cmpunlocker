@@ -476,7 +476,9 @@ FECS selector values alone cannot establish Windows throughput.
 values are `not_unlocked`, `driver_not_ready`, `legacy_boot_no_efi`,
 `secure_boot_blocks_unsigned_efi` and `inconclusive`. The per-GPU field
 `pcie.rm_cap_gen` gives the RM capability when available. The `notes` array
-includes shutdown advice if a card reports a limit below Gen3.
+includes shutdown advice if a card reports a limit below Gen3. Like
+`-gen3-status`, it can also suggest a display check when the last Gen3
+attempt returned `0x56` at the same PCI address.
 
 The checker saves its report and EFI log in
 `%LOCALAPPDATA%\40HXUnlock\logs\`. When the unlock EFI is present, the checker copies the
@@ -501,8 +503,24 @@ If the link stays below Gen3, run `40HXInstaller.exe -gen3-status`.
   After a DEVID swap, check that the new ID matches the driver. Earlier EFI
   builds could miss the upstream port after a swap
   ([issue #47](https://github.com/Cyridd/cmpunlocker/issues/47#issuecomment-8064417144)).
-- If RM advertises Gen3 and allows changes, run `40HXInstaller.exe -gen3`
-  to request a speed change. Check the result under load.
+- If RM advertises Gen3, run `40HXInstaller.exe -gen3` as Administrator
+  to request a speed change. The `-gen3-status` command only reads the
+  current link and the saved result. Check the speed under load.
+
+### Gen3 request returns `0x56` while the 40HX drives a monitor
+
+If `cap=Gen3` and `speedChangesDisabled=false` but `SET_PCIE_SPEED` still
+returns `0x56`, try moving the monitor to an iGPU or another graphics card.
+Stop GPU workloads and run `40HXInstaller.exe -gen3` while the 40HX is idle.
+Reconnect the monitor and check the link under load. An idle reading of
+Gen1 alone does not mean the switch failed.
+
+In [issue #50](https://github.com/Cyridd/cmpunlocker/issues/50), an ASUS
+40HX with a community display patch, driver 621.01 and GSP enabled stayed
+in P3 or P0 while driving DisplayPort. The request succeeded in P8 after
+moving the monitor to the iGPU or briefly putting the display to sleep
+with DPMS. This single report does not establish a general P8 requirement.
+The installer and the logon task leave the display on.
 
 ## Optional: power and voltage tuning
 

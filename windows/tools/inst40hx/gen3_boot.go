@@ -339,12 +339,16 @@ func gen3Main(statusOnly bool) bool {
 			}
 			return false
 		}
+		last := hxcore.ReadGen3Status()
 		for _, g := range gpus {
-			fmt.Printf("[Gen3] %04x:%02x:%02x.0 (gpu_id=0x%x via %s): cur=Gen%d x%d max=Gen%d x%d BAR1=%d MiB (%s)\n",
-				g.Domain, g.Bus, g.Slot, g.GpuID, g.Transport,
+			bdf := fmt.Sprintf("%04x:%02x:%02x.0", g.Domain, g.Bus, g.Slot)
+			fmt.Printf("[Gen3] %s (gpu_id=0x%x via %s): cur=Gen%d x%d max=Gen%d x%d BAR1=%d MiB (%s)\n",
+				bdf, g.GpuID, g.Transport,
 				g.Link.CurSpeed, g.Link.CurWidth, g.Link.MaxSpeed, g.Link.MaxWidth, g.RebarSizeMB, g.Link.GenInfoString())
 			if g.Link.MissingGen3() {
 				fmt.Println("[Gen3]", hxcore.Gen3PowerOffHint())
+			} else if hint := g.Link.Gen3DisplayHint(last, bdf); hint != "" {
+				fmt.Println("[Gen3]", hint)
 			}
 		}
 		return true
