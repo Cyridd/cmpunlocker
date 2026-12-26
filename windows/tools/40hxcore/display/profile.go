@@ -14,14 +14,15 @@ import (
 )
 
 const (
-	Backup    = "CMP40HXDisplayBackupV1"
-	Policy    = "DISPLAY.CFG"
-	Enabled   = "CMP40HX_DISPLAY_V1=1\n"
-	Disabled  = "CMP40HX_DISPLAY_V1=0\n"
-	V19Size   = 327168
-	v19SHA256 = "dfe7ed94af32ba160c79ca43cbbfd66d9cb77dbb5741d1772b27299b0f838e84"
-	stockID   = "PCI\\VEN_10DE&DEV_1F0B"
-	boardID   = stockID + "&SUBSYS_88041043"
+	Backup           = "CMP40HXDisplayBackupV1"
+	Policy           = "DISPLAY.CFG"
+	Enabled          = "CMP40HX_DISPLAY_V1=1\n"
+	Disabled         = "CMP40HX_DISPLAY_V1=0\n"
+	V19Size          = 327168
+	v19SHA256        = "dfe7ed94af32ba160c79ca43cbbfd66d9cb77dbb5741d1772b27299b0f838e84"
+	v19Issue51SHA256 = "b295b4acd7bfca82d3da5f86e55f896d4733e609009b1d0aa371d856c5355aec"
+	stockID          = "PCI\\VEN_10DE&DEV_1F0B"
+	boardID          = stockID + "&SUBSYS_88041043"
 )
 
 func IsStock(id string) bool {
@@ -39,8 +40,19 @@ func isASUSDevice(id string, device Device) bool {
 	return id == board || strings.HasPrefix(id, board+"&") || strings.HasPrefix(id, board+"\\")
 }
 
+func imageDigest(image []byte) string {
+	if len(image) != V19Size {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(image))
+}
+
+func knownV19(digest string) bool {
+	return digest == v19SHA256 || digest == v19Issue51SHA256
+}
+
 func ValidImage(image []byte) bool {
-	return len(image) == V19Size && fmt.Sprintf("%x", sha256.Sum256(image)) == v19SHA256
+	return knownV19(imageDigest(image))
 }
 
 // The adapter binds each name to its expected registry type. Nil means absent.
@@ -123,7 +135,11 @@ func (d Device) apply(store Store, image []byte, setPolicy func(bool) error) err
 		}
 		previous[name] = old
 	}
-	// Keep the original stock record readable. This metadata is never a DWORD.
+	// Older backups always refer to the reference V19. Keep their format
+	// for that image and bind other installations to their exact digest.
+	if digest := imageDigest(image); digest != v19SHA256 && knownV19(digest) {
+		previous["$vbios"] = []byte(digest)
+	}
 	if d != Stock {
 		previous["$device"] = []byte(d)
 	}
@@ -148,38 +164,54 @@ func (d Device) apply(store Store, image []byte, setPolicy func(bool) error) err
 	return nil
 }
 
-func readBackup(store Store) (map[string][]byte, Device, error) {
+type displayBackup struct {
+	previous map[string][]byte
+	device   Device
+	digest   string
+}
+
+func readBackup(store Store) (*displayBackup, error) {
 	backup, err := store.Read(Backup)
 	if err != nil || backup == nil {
-		return nil, "", err
+		return nil, err
 	}
 	var previous map[string][]byte
 	if err := json.Unmarshal(backup, &previous); err != nil {
-		return nil, "", fmt.Errorf("invalid display backup: %w", err)
+		return nil, fmt.Errorf("invalid display backup: %w", err)
 	}
-	d := Stock
+	record := &displayBackup{previous: previous, device: Stock, digest: v19SHA256}
+	if value, ok := previous["$vbios"]; ok {
+		record.digest = string(value)
+		if !knownV19(record.digest) {
+			return nil, errors.New("invalid display backup image digest")
+		}
+		delete(previous, "$vbios")
+	}
 	if value, ok := previous["$device"]; ok {
-		d = Device(value)
-		if d != RTX2060S && d != RTX2070 {
-			return nil, "", errors.New("invalid display backup device")
+		record.device = Device(value)
+		if record.device != RTX2060S && record.device != RTX2070 {
+			return nil, errors.New("invalid display backup device")
 		}
 		delete(previous, "$device")
 	}
 	if len(previous) != len(profile) {
-		return nil, "", errors.New("invalid display backup fields")
+		return nil, errors.New("invalid display backup fields")
 	}
 	for name := range profile {
 		value, ok := previous[name]
 		if !ok || (value != nil && len(value) != 4) {
-			return nil, "", fmt.Errorf("invalid display backup for %s", name)
+			return nil, fmt.Errorf("invalid display backup for %s", name)
 		}
 	}
-	return previous, d, nil
+	return record, nil
 }
 
 func BackupDevice(store Store) (Device, error) {
-	_, d, err := readBackup(store)
-	return d, err
+	record, err := readBackup(store)
+	if err != nil || record == nil {
+		return "", err
+	}
+	return record.device, nil
 }
 
 func Restore(store Store) error {
@@ -187,21 +219,21 @@ func Restore(store Store) error {
 }
 
 func (d Device) Restore(store Store) error {
-	previous, saved, err := readBackup(store)
-	if err != nil || previous == nil {
+	record, err := readBackup(store)
+	if err != nil || record == nil {
 		return err
 	}
-	if saved != d {
+	if record.device != d {
 		return errors.New("display backup belongs to a different device ID")
 	}
 	image, err := store.Read("vbios")
 	if err != nil {
 		return err
 	}
-	if image != nil && !ValidImage(image) {
+	if image != nil && imageDigest(image) != record.digest {
 		return errors.New("vbios changed since installation, preserving the image and backup")
 	}
-	return restore(store, previous, image)
+	return restore(store, record.previous, image)
 }
 
 func restore(store Store, previous map[string][]byte, image []byte) error {

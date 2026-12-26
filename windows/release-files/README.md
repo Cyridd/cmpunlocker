@@ -56,7 +56,9 @@ before enabling it.
 
 After installing the current EFI, use 64-bit Python 3.9+ and an elevated
 PowerShell window. Set `$stock` to your original VBIOS dump and `$v19` to a
-new file outside this folder. **Never flash the output.**
+new file outside this folder. The generator checks the SHA-256 of the
+extracted Option ROM. If it rejects the hash, keep the original dump and
+report the hash with the board revision. **Never flash the output.**
 
 ```powershell
 python .\display\patch_vbios.py --input $stock --output $v19

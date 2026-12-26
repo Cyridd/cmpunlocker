@@ -144,22 +144,32 @@ inference from those headers and the observed readbacks.
 
 [`patch_vbios.py`](../../windows/display/patch_vbios.py) checks the stock
 image, applies the reference edits, checks all five segment sums and pins
-the output digest. A full dump must contain identical 327,168-byte copies
+the output digest for each stock ROM. A full dump must contain identical 327,168-byte copies
 at `0x28600` and `0xa1600`. Only the extracted image is patched. No ROM is
 included. Keep the original dump and never flash the output.
 
 | Image | SHA-256 |
 | --- | --- |
-| Stock | `980b52f4220b63acab1f8d34ef018157c16a293402711a6a98cebf215ea9a7b4` |
-| V19 | `dfe7ed94af32ba160c79ca43cbbfd66d9cb77dbb5741d1772b27299b0f838e84` |
+| Reference stock | `980b52f4220b63acab1f8d34ef018157c16a293402711a6a98cebf215ea9a7b4` |
+| Reference V19 | `dfe7ed94af32ba160c79ca43cbbfd66d9cb77dbb5741d1772b27299b0f838e84` |
+| #51 stock | `da1bf8b337ccf3a45228dd22b2e6576adf3940f598bf2c9acf191c53acfb5981` |
+| #51 V19 | `b295b4acd7bfca82d3da5f86e55f896d4733e609009b1d0aa371d856c5355aec` |
+
+The second pair comes from [issue #51](https://github.com/Cyridd/cmpunlocker/issues/51).
+The report lists VBIOS `90.06.67.00.04`. That version alone cannot identify
+the ROM. The original dump was unavailable for independent verification,
+and physical output on this variant remains unconfirmed.
 
 V19 restores connector and HPD tables, display clock curves, TMDS drive
 settings and the J1 DisplayPort calibration tables. The generator also
-retains V16 and V17 for offline comparisons. The installer accepts V19 only.
+retains V16 and V17 for offline comparisons on the reference ROM only.
+The installer accepts V19 only.
 
 The [Windows profile](../../windows/tools/40hxcore/display/profile.go) stores
 previous DWORDs and absent values in `CMP40HXDisplayBackupV1` in the adapter's
-class key. For swapped IDs the backup also records the active device ID.
+class key. Status checks and rollback expect the installed V19 digest.
+Backups without a digest refer to the reference V19. For swapped IDs the
+backup also records the active device ID.
 Rollback checks that ID against the saved slot and its PCI device, even if
 the driver failed to start. The installer refuses a pre-existing `vbios`, backup, `RmDisableGsp`,
 `RmDisableDisplay` or `EdidLock`. It sets `RmDisableGspLoad=1` and

@@ -10,11 +10,11 @@ import (
 )
 
 func (d Device) CheckRegistry(store Store) error {
-	saved, err := BackupDevice(store)
+	record, err := readBackup(store)
 	if err != nil {
 		return err
 	}
-	if saved == "" || saved != d {
+	if record == nil || record.device != d {
 		return errors.New("no matching display backup for this driver")
 	}
 	for name, want := range profile {
@@ -39,7 +39,7 @@ func (d Device) CheckRegistry(store Store) error {
 	if err != nil {
 		return err
 	}
-	if !ValidImage(image) {
+	if imageDigest(image) != record.digest {
 		return errors.New("missing or modified V19 software image")
 	}
 	return nil

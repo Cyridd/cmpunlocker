@@ -294,8 +294,12 @@ access and a working recovery boot entry available.
    swapped ID.
 2. Export the card's original VBIOS. Keep the original and the generated file
    outside the release directory. Use 64-bit Python 3.9 or newer. The helper
-   accepts the reference 327,168-byte image or a 1,047,040-byte dump with
-   two identical copies. It refuses unknown hashes and existing output files.
+   accepts a 327,168-byte Option ROM or a 1,047,040-byte dump with two
+   identical copies. It identifies the ROM by [SHA-256](../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#software-image-and-windows-settings)
+   and refuses unknown hashes and existing output files. For the variant
+   reported in [#51](https://github.com/Cyridd/cmpunlocker/issues/51), use
+   the updated generator, installer and uninstaller together. The original
+   v3.2.0 package only recognizes the reference image.
    **Never flash the generated image.**
 3. From the extracted ZIP, run the following in an elevated PowerShell window.
    Set `$stock` and `$v19` to the source and new output filenames first.

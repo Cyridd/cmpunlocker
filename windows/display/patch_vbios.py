@@ -21,6 +21,15 @@ OUTPUT_DIGESTS = {
     "v16": "15c774977fb433c501ce1b4a8f67ad6fba7c8b03d62c25fcf1b2afdc123968c3",
 }
 
+# Each stock Option ROM has its own set of known outputs. The second pair
+# was reported in #51. The VBIOS version alone cannot identify the image.
+OUTPUTS_BY_STOCK = {
+    EXPECTED_STOCK_SHA256: OUTPUT_DIGESTS,
+    "da1bf8b337ccf3a45228dd22b2e6576adf3940f598bf2c9acf191c53acfb5981": {
+        "v19": "b295b4acd7bfca82d3da5f86e55f896d4733e609009b1d0aa371d856c5355aec",
+    },
+}
+
 ROM_SEGMENTS = [
     ("ROM[0]", 0x00000, 0x0F400),
     ("ROM[1]", 0x0F400, 0x20400),
@@ -79,23 +88,33 @@ def patch_block(raw: bytearray, off: int, old_hex: str, new_hex: str, label: str
     raw[off : off + len(new_b)] = new_b
 
 
-def stock_image(data: bytes) -> bytes:
+def _stock_and_outputs(data: bytes) -> tuple[bytes, dict[str, str]]:
     # The full dump layout contains two identical, sector-aligned Option ROMs.
     if len(data) == FULL_DUMP_LEN:
         primary = data[0x28600 : 0x28600 + EXPECTED_LEN]
         if primary != data[0xA1600 : 0xA1600 + EXPECTED_LEN]:
             raise ValueError("The two Option ROM copies differ")
         data = primary
-    if len(data) != EXPECTED_LEN or hashlib.sha256(data).hexdigest() != EXPECTED_STOCK_SHA256:
-        raise ValueError("Expected the reference stock ASUS CMP 40HX VBIOS (327168 bytes) or its full dump")
-    return data
+    if len(data) != EXPECTED_LEN:
+        raise ValueError("Expected a 327168-byte ASUS CMP 40HX Option ROM or a 1047040-byte full dump")
+    digest = hashlib.sha256(data).hexdigest()
+    if digest not in OUTPUTS_BY_STOCK:
+        raise ValueError(f"Unsupported stock ASUS CMP 40HX Option ROM (SHA256={digest})")
+    return data, OUTPUTS_BY_STOCK[digest]
+
+
+def stock_image(data: bytes) -> bytes:
+    return _stock_and_outputs(data)[0]
 
 
 def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
     if profile not in ("v16", "v17", "v19"):
         raise ValueError(f"Unsupported profile: {profile}")
 
-    raw = bytearray(stock_image(stock_bytes))
+    stock, outputs = _stock_and_outputs(stock_bytes)
+    if profile not in outputs:
+        raise ValueError(f"Unsupported profile for this stock Option ROM: {profile}")
+    raw = bytearray(stock)
     if raw[0:2] != b"\x55\xaa":
         raise ValueError("Missing 0x55AA Option ROM signature")
     pcir = struct.unpack_from("<H", raw, 0x18)[0]
@@ -289,7 +308,7 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
         if c != 0:
             raise RuntimeError(f"{name} checksum verification failed (sum8=0x{c:02x})")
 
-    if hashlib.sha256(raw).hexdigest() != OUTPUT_DIGESTS[profile]:
+    if hashlib.sha256(raw).hexdigest() != outputs[profile]:
         raise ValueError(f"Unexpected {profile} digest, refusing to write output")
     return raw
 
@@ -322,7 +341,7 @@ def main() -> int:
             file.write(patched)
     except (OSError, ValueError, RuntimeError) as exc:
         ap.error(str(exc))
-    print(f"{profile.upper()} software override, {len(patched)} bytes, SHA256={OUTPUT_DIGESTS[profile]}")
+    print(f"{profile.upper()} software override, {len(patched)} bytes, SHA256={hashlib.sha256(patched).hexdigest()}")
     print("Never flash this image to SPI.")
     return 0
 
