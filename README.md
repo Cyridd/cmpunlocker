@@ -11,7 +11,7 @@ Hardware-research project for the NVIDIA CMP 40HX (TU106, PCI device ID `10de:1f
 | --- | --- | --- |
 | Linux gaming, Vulkan, 8 GiB ReBAR, or CUPTI profiling | Open kernel modules ([`docs/linux-install.md`](docs/linux-install.md)) | Compute, PCIe Gen2, 8 GiB ReBAR, optional `--pipeline-unlock` and `--profiling` (GSP ON) |
 | Proprietary Linux driver, CUDA/AI, or Proxmox/GRID hosts | Pre-driver module ([`linux/preboot/README.md`](linux/preboot/README.md)) | Compute unlock before NVIDIA loads (GSP ON or OFF), DKMS, initramfs hooks, runtime Gen2 helper/`systemd` unit, plus optional [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) |
-| Windows 10 / 11 (UEFI/GPT) | Windows installer and Rust EFI ([`windows/README.md`](windows/README.md)) | Boot-time compute unlock (GSP preserved by default, optional GSP OFF), RT cores and PCIe Gen3 support in FULL, opt-in experimental 8 GiB ReBAR, no third-party drivers |
+| Windows 10 / 11 (UEFI/GPT) | Windows installer and Rust EFI ([`windows/README.md`](windows/README.md)) | Boot-time compute unlock (GSP preserved by default, optional GSP OFF), RT cores and PCIe Gen3 support in FULL, optional Gen2-only logon task, opt-in experimental 8 GiB ReBAR, no third-party drivers |
 | Power limit, clock offsets, voltage readout, V/F curve | Separate tool: [cmp-voltage](https://github.com/Cyridd/cmp-voltage) | Independent GUI/CLI tuner for Linux and Windows x64 |
 
 The Linux pre-driver module and Windows Rust EFI share the published CMP40HX selector payload and small-WPR strategy.
@@ -139,11 +139,15 @@ validation notes: [driver support and hardware validation](https://github.com/Cy
 The [Windows display profile](windows/README.md#experimental-asus-display-output)
 combines an optional Rust EFI stage with a software VBIOS override and NVIDIA
 driver settings. It requires one ASUS CG161P REV. 2.00 with populated connectors,
-the current FULL EFI and a matching stock VBIOS dump. The installer leaves video outputs off
-by default. It can use the stock ID or a previously configured DEVID swap.
-The installer's [headless checks](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#headless-boot-with-devid-swap)
-passed with `1F07` and 36 SMs. Physical output with a swapped ID remains
-unverified. Keep a second GPU and a recovery boot entry available.
+the current FULL EFI and a matching stock VBIOS dump. In **40HXInstaller**,
+select **Experimental ASUS video outputs (V19)** and open the original dump.
+The installer prepares V19 in memory without Python. Keep a second GPU and a
+recovery boot entry available.
+
+Display output is off by default. V19 normally disables GSP. A card already
+using `1F06` or `1F07` can opt in to GSP. [Community tests](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
+report a picture on `1F07` with GSP enabled. Physical output on `1F06`
+still needs testing.
 
 [cat3399's research](https://github.com/cat3399/cmp40hx-display-unlock/tree/4312b98896bf1a982a5256d29884c97b0601764b)
 reports HDMI through J5 with a passive DVI-D adapter and native DisplayPort

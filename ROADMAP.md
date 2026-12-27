@@ -27,3 +27,20 @@ Linux pre-driver module). See [`docs/rt-cores.md`](docs/rt-cores.md).
 
 **Remaining.** Recorded game benchmarks with settings and driver versions, Linux
 game testing, and sleep/resume testing.
+
+## 5. Hardware validation and recovery
+
+- **PCIe.** Compare Gen2 stability and Gen3 failures on the systems in
+  [#46](https://github.com/Cyridd/cmpunlocker/issues/46). For OcuLink, track
+  driver startup, external power and negotiated width separately from RM
+  speed requests ([#52](https://github.com/Cyridd/cmpunlocker/issues/52)).
+- **ASUS video outputs.** The [Windows guide](windows/README.md#experimental-asus-display-output)
+  covers J1 DisplayPort and J5 DVI-D to HDMI. Test `1F06` and the second
+  ROM from #51 with a monitor. Compare GSP settings with the same cable,
+  input and boot sequence. Check DSC, sleep, resume and rollback.
+- **Linux.** The pre-driver module has no display stage. A Linux display
+  path still needs separate validation. GRID guest tests remain open.
+
+See the [hardware reports](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
+and [PCIe recovery guide](windows/README.md#driver-reset-missing-gpu-or-interrupted-request).
+Issue reports reviewed on 2026-12-27.

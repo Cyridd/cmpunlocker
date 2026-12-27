@@ -66,6 +66,7 @@ type jsonCompute struct {
 }
 
 type jsonPCIe struct {
+	LogonTarget  uint32 `json:"logon_target_gen,omitempty"`
 	Measured     bool   `json:"measured"`
 	LinkSpeed    uint32 `json:"link_speed_gen,omitempty"`
 	MaxLinkSpeed uint32 `json:"max_link_speed_gen,omitempty"`
@@ -278,10 +279,8 @@ func writeJSONReport(st hxcore.UnlockState, efi efiFacts, aspm string, aspmAC, a
 		PCIe:    hxcore.PcieLinkStatusString(st.Speed, st.MaxSpeed),
 	}
 
-	if missingGen3(st.GPUs) {
-		rep.Notes = append(rep.Notes, hxcore.Gen3PowerOffHint())
-	}
-	rep.Notes = append(rep.Notes, gen3DisplayHints(st.GPUs, hxcore.ReadGen3Status())...)
+	rep.PCIe.LogonTarget = hxcore.ScheduledPCIeTarget("")
+	rep.Notes = pcieNotes(st.GPUs, hxcore.ReadGen3Status(), rep.PCIe.LogonTarget, hxcore.PCIePauses())
 
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

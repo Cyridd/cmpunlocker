@@ -194,7 +194,7 @@ func (target DisplayTarget) open(access uint32) (registry.Key, error) {
 	return key, nil
 }
 
-func (target DisplayTarget) Enable(image []byte, setPolicy func(bool) error) error {
+func (target DisplayTarget) Enable(image []byte, gsp bool, setPolicy func(bool) error) error {
 	current, err := CurrentDisplayTarget()
 	if err != nil {
 		return err
@@ -207,16 +207,27 @@ func (target DisplayTarget) Enable(image []byte, setPolicy func(bool) error) err
 		return err
 	}
 	defer key.Close()
-	return target.Device.Enable(displayStore{key}, image, setPolicy)
+	return target.Device.EnableProfile(displayStore{key}, image, gsp, setPolicy)
 }
 
-func (target DisplayTarget) CheckRegistry() error {
+func (target DisplayTarget) CheckRegistry() (gsp bool, err error) {
 	key, err := target.open(0)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer key.Close()
-	return target.Device.CheckRegistry(displayStore{key})
+	store := displayStore{key}
+	if err := target.Device.CheckRegistry(store); err != nil {
+		return false, err
+	}
+	policy, err := store.Read("EnableGpuFirmware")
+	if err != nil {
+		return false, err
+	}
+	if len(policy) != 4 || binary.LittleEndian.Uint32(policy) > 1 {
+		return false, errors.New("invalid EnableGpuFirmware")
+	}
+	return binary.LittleEndian.Uint32(policy) == 1, nil
 }
 
 func utcHardwareClock() (bool, error) {

@@ -259,7 +259,9 @@ third-party kernel driver:
   (disabled by default, controlled via `\EFI\40HX\REBAR.CFG` and boot options);
 - a mandatory [Fuse stage](../windows/efi-rust/README.md#fuse-stage) that
   clears the seven `OPT_SM_SPEED_SELECT_*` shadows and enables RT cores and
-  PCIe Gen3 support. The Windows task requests Gen3 after the driver loads.
+  PCIe Gen3 support. The Windows task requests Gen3 by default after the
+  driver loads. It checks the negotiated speed after the Gen2 step. The
+  optional Gen2-only task stops there.
 - GUI, command-line, status-check, and uninstall tools in English, Russian, and
   Chinese. Installation preserves the adapter's GSP setting by default and
   offers an explicit **Disable GSP** option.

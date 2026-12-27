@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -415,8 +416,8 @@ func visitRmCMP40GPUs(fn func(s *rmSession, hSub uint32, info *RmGPUInfo) error)
 					}
 				}
 				if fn != nil {
-					if err := fn(s, hSub, &info); err != nil && firstErr == nil {
-						firstErr = err
+					if err := fn(s, hSub, &info); err != nil {
+						firstErr = errors.Join(firstErr, err)
 					}
 				}
 				gpus = append(gpus, info)
@@ -479,9 +480,9 @@ func (link RmLinkInfo) displayRetryHint(status uint32) string {
 		return ""
 	}
 	return T(
-		"If this 40HX drives a display, try moving the display to another GPU. Run 40HXInstaller.exe -gen3 while the 40HX is idle, then check the link under load.",
-		"Если монитор подключён к этой 40HX, попробуйте переключить его на другую видеокарту. Запустите 40HXInstaller.exe -gen3 в простое 40HX, затем проверьте скорость под нагрузкой.",
-		"如果此 40HX 正在驱动显示器，请尝试将显示器接到其他显卡。待 40HX 空闲时运行 40HXInstaller.exe -gen3，然后在负载下检查链路速率。",
+		"Check the link under load first. If still below Gen3 and using a display on this GPU, move it to another GPU before trying 40HXInstaller.exe -gen3 at idle.",
+		"Сначала проверьте скорость под нагрузкой. Если она ниже Gen3 и монитор подключён к 40HX, перенесите его на другую карту и попробуйте 40HXInstaller.exe -gen3 в простое.",
+		"请先在负载下检查链路速率。如未达到 Gen3 且 40HX 驱动显示器，请先切换至其他显卡，待 40HX 空闲时尝试 40HXInstaller.exe -gen3。",
 	)
 }
 
@@ -501,81 +502,52 @@ func (link RmLinkInfo) Gen3DisplayHint(status, bdf string) string {
 	), bdf, hint)
 }
 
-// TrainPcieGen3 switches every detected CMP 40HX GPU to PCIe Gen3 (8.0 GT/s) via
-// NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED (2 -> 3) with retries for transient RM init states.
-func TrainPcieGen3(logf func(format string, args ...any)) (found int, trained int, transportErrs []string, err error) {
+// TrainPCIe uses the negotiated speed, not the GPU policy field, to decide
+// whether another request is needed. Gen2 mode never requests Gen3.
+func TrainPCIe(target uint32, delay time.Duration, logf func(string, ...any)) (found int, trained int, transportErrs []string, err error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	key, _, err := registry.CreateKey(registry.LOCAL_MACHINE, pciePausePath, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("cannot open PCIe recovery state: %w", err)
+	}
+	defer key.Close()
 	gpus, trErrs, cbErr := visitRmCMP40GPUs(func(s *rmSession, hSub uint32, info *RmGPUInfo) error {
-		bdfStr := fmt.Sprintf("%04x:%02x:%02x.0", info.Domain, info.Bus, info.Slot)
-		logf("[Gen3] %s (gpu_id=0x%x via %s): before cur=Gen%d x%d max=Gen%d x%d (%s)\n",
-			bdfStr, info.GpuID, info.Transport,
-			info.Link.CurSpeed, info.Link.CurWidth, info.Link.MaxSpeed, info.Link.MaxWidth,
-			info.Link.GenInfoString())
-
-		if Gen3Reached(info.Link.CurSpeed) {
-			logf("[Gen3] %s already running at Gen%d x%d.\n", bdfStr, info.Link.CurSpeed, info.Link.CurWidth)
-			trained++
-			return nil
+		bdf := fmt.Sprintf("%04x:%02x:%02x.0", info.Domain, info.Bus, info.Slot)
+		if !ValidPCIeSlot(bdf) || info.BDF == 0 {
+			return errors.New("cannot identify PCI slot for PCIe recovery")
 		}
-		if info.Link.MissingGen3() {
-			return fmt.Errorf("GPU %s (max=Gen%d, cap=Gen%d). %s",
-				bdfStr, info.Link.MaxSpeed, info.Link.CapGen, Gen3PowerOffHint())
-		}
-		if info.Link.MaxSpeed == 0 && info.Link.CapGen == 0 {
-			return fmt.Errorf(T(
-				"GPU %s. RM could not report the supported PCIe speed.",
-				"GPU %s. Не удалось получить от RM поддерживаемую скорость PCIe.",
-				"GPU %s。无法从 RM 获取支持的 PCIe 速率。",
-			), bdfStr)
-		}
-
-		for _, targetSpeed := range []uint32{2, 3} {
-			if targetSpeed == 2 && info.Link.CurSpeed == 2 {
-				continue
-			}
-			var setSt uint32
-			for attempt := 0; ; attempt++ {
-				sp := buildSetPcieSpeedParams(targetSpeed)
-				var callErr error
-				setSt, callErr = s.control(hSub, nv2080CtrlBusSetPcieSpeed, sp)
-				if callErr != nil {
-					return fmt.Errorf("GPU %s SET_PCIE_SPEED(%d) transport error: %w", bdfStr, targetSpeed, callErr)
+		link := info.Link
+		logf("[PCIe] %s (gpu_id=0x%x via %s): before cur=Gen%d x%d max=Gen%d x%d (%s)\n", bdf, info.GpuID, info.Transport, link.CurSpeed, link.CurWidth, link.MaxSpeed, link.MaxWidth, link.GenInfoString())
+		guard := slotGuard{key, bdf}
+		trainer := linkTrainer{
+			bdf: bdf, marker: guard.read, save: guard.save, sleep: time.Sleep, logf: logf,
+			set: func(speed uint32) (uint32, error) {
+				return s.control(hSub, nv2080CtrlBusSetPcieSpeed, buildSetPcieSpeedParams(speed))
+			},
+			read: func() (RmLinkInfo, error) {
+				buf := buildBusGetInfoV2Params()
+				st, err := s.control(hSub, nv2080CtrlBusGetInfoV2, buf)
+				if err != nil || st != 0 {
+					return RmLinkInfo{}, fmt.Errorf("BUS_GET_INFO_V2 status=0x%x err=%v", st, err)
 				}
-				if setSt == 0 || attempt >= gen3DefaultRetries || !retryPcieSpeed(setSt, info.Link) {
-					break
+				after, err := parseBusGetInfoV2Params(buf)
+				if err == nil {
+					info.Link = after
 				}
-				logf("[Gen3] %s SET_PCIE_SPEED(%d) status=0x%x; retry %d/%d in %d ms\n",
-					bdfStr, targetSpeed, setSt, attempt+1, gen3DefaultRetries, gen3DefaultRetryDelayMs)
-				time.Sleep(time.Duration(gen3DefaultRetryDelayMs) * time.Millisecond)
-			}
-			logf("[Gen3] %s gpu_id=0x%x SET_PCIE_SPEED(%d) -> status=0x%x\n", bdfStr, info.GpuID, targetSpeed, setSt)
-			if setSt != 0 {
-				if hint := info.Link.displayRetryHint(setSt); hint != "" {
-					logf("[Gen3] %s %s\n", bdfStr, hint)
+				return after, err
+			},
+		}
+		if err := trainer.train(link, target, delay); err != nil {
+			if paused, readErr := guard.read(); target == 3 && readErr == nil && paused == "" {
+				if hint := info.Link.Gen3DisplayHint("FAILED: "+err.Error(), bdf); hint != "" {
+					logf("[PCIe] %s\n", hint)
+				} else if link.MissingGen3() {
+					logf("[PCIe] %s\n", Gen3PowerOffHint())
 				}
-				return pcieSpeedError(bdfStr, targetSpeed, setSt, info.Link)
 			}
-			if targetSpeed == 2 {
-				time.Sleep(200 * time.Millisecond)
-			}
-		}
-
-		afterBuf := buildBusGetInfoV2Params()
-		st, callErr := s.control(hSub, nv2080CtrlBusGetInfoV2, afterBuf)
-		if callErr != nil || st != 0 {
-			return fmt.Errorf("GPU %s post-switch BUS_GET_INFO_V2 failed (st=0x%x err=%v)", bdfStr, st, callErr)
-		}
-		after, pErr := parseBusGetInfoV2Params(afterBuf)
-		if pErr != nil {
-			return pErr
-		}
-		info.Link = after
-		logf("[Gen3] %s after: cur=Gen%d x%d max=Gen%d x%d\n",
-			bdfStr, after.CurSpeed, after.CurWidth, after.MaxSpeed, after.MaxWidth)
-		if !Gen3Reached(after.CurSpeed) {
-			return fmt.Errorf("GPU %s link stayed at Gen%d x%d after SET_PCIE_SPEED(3)", bdfStr, after.CurSpeed, after.CurWidth)
+			return err
 		}
 		trained++
 		return nil

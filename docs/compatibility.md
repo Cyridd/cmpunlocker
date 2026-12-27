@@ -112,17 +112,21 @@ sudo ./install.sh --no-download
 - The installer and checker load no third-party kernel driver, so HVCI and the
   vulnerable-driver blocklist no longer affect them.
 - Fuse also enables [RT cores](rt-cores.md). Removing the Windows Gen3
-  logon task leaves the EFI configuration unchanged.
+  logon task leaves the EFI configuration unchanged. The Windows installer
+  can [limit requests to Gen2](../windows/README.md#windows-pcie-gen3-settings).
+  It pauses requests for a slot after an interrupted speed change, a GPU
+  reset or a lost link. [Recovery steps](../windows/README.md#driver-reset-missing-gpu-or-interrupted-request)
+  cover external power and OcuLink.
 
 ## Both platforms
 
 - The [experimental Windows display profile](../windows/README.md#experimental-asus-display-output)
   requires a single ASUS CG161P REV. 2.00 (`10de:1f0b`, `SUBSYS_88041043`),
   a matching stock VBIOS and populated J5 or J1. It requires the current FULL EFI
-  and turns GSP off. The reference tests used the stock ID. The installer also accepts
-  an active `1F06` or `1F07` swap with `CC_0302` and a working NVIDIA driver.
-  The [headless checks](research/CMP40_DISPLAY_OUTPUT_PROBE.md#headless-boot-with-devid-swap)
-  passed on hardware with `1F07` (36 SMs). The `1F06` profile (34 SMs) still
-  needs a hardware test. A picture remains unverified with either swapped ID.
+  and disables GSP by default. For an active `1F06` or `1F07` swap with
+  `CC_0302` and a working NVIDIA driver, V19 can request GSP on.
+  The [hardware reports](research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
+  describe output on `1F07` (36 SMs). The `1F06` profile (34 SMs) and
+  physical output on the second ROM from #51 still need confirmation.
   Keep a second GPU or remote access available. The Linux pre-driver module
   has no display stage.

@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ const (
 	displayStock  = "-display-enable"
 	displaySwap   = "-display-enable-swap"
 	displayAuto   = "display-gui"
+	displayGSP    = "-display-enable-swap-gsp"
 	displayOff    = "-display-disable"
 	displayStatus = "-display-status"
 )
@@ -68,21 +70,23 @@ func checkTargetPolicies(dir string, device display.Device, active bool) error {
 
 func readDisplayImage(path string) ([]byte, error) {
 	if path == "" {
-		return nil, errors.New(tr("Select the generated V19 .bin file.", "Выберите созданный файл V19 с расширением .bin.", "请选择生成的 V19 .bin 文件。"))
+		return nil, errors.New(tr("Select an original ASUS dump or V19 image.", "Выберите исходный дамп ASUS или образ V19.", "请选择原始 ASUS 转储或 V19 映像。"))
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	image, err := io.ReadAll(io.LimitReader(f, display.V19Size+1))
+	image, err := io.ReadAll(io.LimitReader(f, display.FullDumpSize+1))
 	if err != nil {
 		return nil, err
 	}
-	if !display.ValidImage(image) {
-		return nil, errors.New(tr("Invalid ASUS V19 image. Run display/patch_vbios.py on the original dump.", "Неверный образ ASUS V19. Обработайте исходный дамп с помощью display/patch_vbios.py.", "ASUS V19 映像无效。请用 display/patch_vbios.py 处理原始转储。"))
+	v19, err := display.PrepareV19(image)
+	if err != nil {
+		return nil, fmt.Errorf("%s %w", tr("Invalid ASUS dump or V19 image.", "Неверный дамп ASUS или образ V19.", "ASUS 转储或 V19 映像无效。"), err)
 	}
-	return image, nil
+	fmt.Printf("[Display] Verified V19 in memory, SHA-256=%x\n", sha256.Sum256(v19))
+	return v19, nil
 }
 
 func displayOption(action string, image []byte) (string, error) {
@@ -125,12 +129,21 @@ func displayOption(action string, image []byte) (string, error) {
 	}
 	fmt.Printf("[Display] ASUS DEV_%s, nvlddmkm / PnP OK\n", target.Device)
 	if action == displayStatus {
+		gsp, regErr := target.CheckRegistry()
+		regName := tr("V19 / RM settings", "Настройки V19 / RM", "V19 / RM 设置")
+		if regErr == nil {
+			if gsp {
+				regName += tr(" (GSP on)", " (GSP вкл.)", " (GSP 开启)")
+			} else {
+				regName += tr(" (GSP off)", " (GSP выкл.)", " (GSP 关闭)")
+			}
+		}
 		checks := []struct {
 			name string
 			err  error
 		}{
 			{"ESP", checkTargetPolicies(dir, target.Device, true)},
-			{tr("V19 / RM settings", "Настройки V19 / RM", "V19 / RM 设置"), target.CheckRegistry()},
+			{regName, regErr},
 			{"EFI / PDISP", target.CheckLog(esp + ":\\")},
 		}
 		passed := "PCI / PnP OK"
@@ -146,10 +159,10 @@ func displayOption(action string, image []byte) (string, error) {
 		if result != nil {
 			return fmt.Sprintf("DEV_%s\n%s", target.Device, passed), result
 		}
-		return fmt.Sprintf(tr("DEV_%s passed the EFI, driver and V19 checks. A monitor is required to test the signal.", "DEV_%s прошёл проверки EFI, драйвера и V19. Для проверки сигнала нужен монитор.", "DEV_%s 已通过 EFI、驱动和 V19 检查。请连接显示器验证信号。"), target.Device), nil
+		return fmt.Sprintf(tr("DEV_%s passed the EFI, driver and V19 checks. A monitor is required to test the signal.", "DEV_%s прошёл проверки EFI, драйвера и V19. Для проверки сигнала нужен монитор.", "DEV_%s 已通过 EFI、驱动和 V19 检查。请连接显示器验证信号。"), target.Device) + "\n" + regName, nil
 	}
 	swap := target.Device != display.Stock
-	if action != displayAuto && !(action == displayStock && !swap || action == displaySwap && swap) {
+	if action != displayAuto && !(action == displayStock && !swap || action == displaySwap && swap || action == displayGSP && swap) {
 		return "", fmt.Errorf(tr("DEV_%s does not match this command. Use -display-enable for 1F0B or -display-enable-swap after completing the swap and driver setup.", "DEV_%s не подходит для этой команды. Используйте -display-enable для 1F0B или -display-enable-swap после смены ID и установки драйвера.", "DEV_%s 与命令不匹配。1F0B 请用 -display-enable，完成 ID 切换和驱动安装后请用 -display-enable-swap。"), target.Device)
 	}
 	selected, _, err := resolveEFIPayload()
@@ -170,7 +183,7 @@ func displayOption(action string, image []byte) (string, error) {
 	if err := checkTargetPolicies(dir, target.Device, false); err != nil {
 		return "", err
 	}
-	err = target.Enable(image, func(enabled bool) error {
+	err = target.Enable(image, action == displayGSP, func(enabled bool) error {
 		value := display.Disabled
 		if enabled {
 			value = target.Device.Policy()
@@ -179,6 +192,9 @@ func displayOption(action string, image []byte) (string, error) {
 	})
 	if err != nil {
 		return "", err
+	}
+	if action == displayGSP {
+		return fmt.Sprintf(tr("V19 for DEV_%s requests GSP on. Cold-boot through 40HX Unlock and check the display and running GSP firmware.", "V19 для DEV_%s настроен с GSP. Выключите компьютер, загрузитесь через 40HX Unlock и проверьте изображение и запуск GSP.", "已为 DEV_%s 设置 V19 并请求启用 GSP。请关机后通过 40HX Unlock 启动，检查显示输出和 GSP 固件。"), target.Device), nil
 	}
 	return fmt.Sprintf(tr("Experimental V19 enabled for DEV_%s with GSP off. Cold-boot through 40HX Unlock, then run the display check.", "Экспериментальный V19 включён для DEV_%s, GSP отключён. Выключите компьютер, загрузитесь через 40HX Unlock и запустите проверку видеовыходов.", "已为 DEV_%s 启用实验性 V19 并关闭 GSP。请关机后通过 40HX Unlock 启动，然后检查显示输出。"), target.Device), nil
 }

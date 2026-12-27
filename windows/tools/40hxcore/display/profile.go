@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -83,6 +84,16 @@ var profile = map[string][]byte{
 	"DevicesConnected":                     nil,
 }
 
+func settings(gsp bool) map[string][]byte {
+	if !gsp {
+		return profile
+	}
+	values := maps.Clone(profile)
+	values["EnableGpuFirmware"] = dword(1)
+	values["RmDisableGspLoad"] = nil
+	return values
+}
+
 func writeVerified(store Store, name string, data []byte) error {
 	if err := store.Write(name, data); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
@@ -104,13 +115,17 @@ func Enable(store Store, image []byte, setPolicy func(bool) error) error {
 }
 
 func (d Device) Enable(store Store, image []byte, setPolicy func(bool) error) error {
+	return d.EnableProfile(store, image, false, setPolicy)
+}
+
+func (d Device) EnableProfile(store Store, image []byte, gsp bool, setPolicy func(bool) error) error {
 	if d.Policy() == "" {
 		return errors.New("unsupported display device")
 	}
 	if !ValidImage(image) {
 		return errors.New("expected the 327168-byte ASUS V19 software image")
 	}
-	return d.apply(store, image, setPolicy)
+	return d.applyProfile(store, image, gsp, setPolicy)
 }
 
 func apply(store Store, image []byte, setPolicy func(bool) error) error {
@@ -118,6 +133,14 @@ func apply(store Store, image []byte, setPolicy func(bool) error) error {
 }
 
 func (d Device) apply(store Store, image []byte, setPolicy func(bool) error) error {
+	return d.applyProfile(store, image, false, setPolicy)
+}
+
+func (d Device) applyProfile(store Store, image []byte, gsp bool, setPolicy func(bool) error) error {
+	if gsp && d != RTX2060S && d != RTX2070 {
+		return errors.New("GSP on requires an active 1F06 or 1F07 display profile")
+	}
+	installed := settings(gsp)
 	for _, name := range []string{Backup, "vbios", "RmDisableGsp", "RmDisableDisplay", "EdidLock"} {
 		value, err := store.Read(name)
 		if err != nil {
@@ -140,6 +163,9 @@ func (d Device) apply(store Store, image []byte, setPolicy func(bool) error) err
 	if digest := imageDigest(image); digest != v19SHA256 && knownV19(digest) {
 		previous["$vbios"] = []byte(digest)
 	}
+	if gsp {
+		previous["$gsp"] = dword(1)
+	}
 	if d != Stock {
 		previous["$device"] = []byte(d)
 	}
@@ -150,16 +176,16 @@ func (d Device) apply(store Store, image []byte, setPolicy func(bool) error) err
 	if err := writeVerified(store, Backup, backup); err != nil {
 		return err
 	}
-	for name, value := range profile {
+	for name, value := range installed {
 		if err := writeVerified(store, name, value); err != nil {
-			return errors.Join(err, restore(store, previous, image))
+			return errors.Join(err, restore(store, previous, image, installed))
 		}
 	}
 	if err := writeVerified(store, "vbios", image); err != nil {
-		return errors.Join(err, restore(store, previous, image))
+		return errors.Join(err, restore(store, previous, image, installed))
 	}
 	if err := setPolicy(true); err != nil {
-		return errors.Join(err, setPolicy(false), restore(store, previous, image))
+		return errors.Join(err, setPolicy(false), restore(store, previous, image, installed))
 	}
 	return nil
 }
@@ -168,6 +194,7 @@ type displayBackup struct {
 	previous map[string][]byte
 	device   Device
 	digest   string
+	gsp      bool
 }
 
 func readBackup(store Store) (*displayBackup, error) {
@@ -193,6 +220,13 @@ func readBackup(store Store) (*displayBackup, error) {
 			return nil, errors.New("invalid display backup device")
 		}
 		delete(previous, "$device")
+	}
+	if value, ok := previous["$gsp"]; ok {
+		if record.device == Stock || !bytes.Equal(value, dword(1)) {
+			return nil, errors.New("invalid display backup GSP policy")
+		}
+		record.gsp = true
+		delete(previous, "$gsp")
 	}
 	if len(previous) != len(profile) {
 		return nil, errors.New("invalid display backup fields")
@@ -233,10 +267,10 @@ func (d Device) Restore(store Store) error {
 	if image != nil && imageDigest(image) != record.digest {
 		return errors.New("vbios changed since installation, preserving the image and backup")
 	}
-	return restore(store, record.previous, image)
+	return restore(store, record.previous, image, settings(record.gsp))
 }
 
-func restore(store Store, previous map[string][]byte, image []byte) error {
+func restore(store Store, previous map[string][]byte, image []byte, applied map[string][]byte) error {
 	current, err := store.Read("vbios")
 	if err != nil {
 		return err
@@ -250,7 +284,7 @@ func restore(store Store, previous map[string][]byte, image []byte) error {
 		}
 	}
 	var result error
-	for name, installed := range profile {
+	for name, installed := range applied {
 		current, err := store.Read(name)
 		switch {
 		case err != nil:

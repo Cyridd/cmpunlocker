@@ -2,7 +2,7 @@
 
 This package is for NVIDIA CMP 40HX (TU106, PCI ID `10de:1f0b`). It restores
 compute, Tensor and RT cores. The FULL EFI enables PCIe Gen3 support,
-and the Windows logon task requests Gen3 after the NVIDIA driver loads. It contains no third-party kernel driver.
+and the Windows logon task requests Gen3 by default. It contains no third-party kernel driver.
 
 ## Quick Start
 
@@ -10,11 +10,12 @@ and the Windows logon task requests Gen3 after the NVIDIA driver loads. It conta
    and **Fast Boot** while testing. Use UEFI/GPT.
 2. Extract the ZIP to a permanent folder writable only by administrators.
    Run `40HXInstaller.exe` as Administrator. On upgrade, select **Install EFI
-   and boot entry** and **PCIe Gen3 Windows setup**. Keep **Experimental ReBAR
+   and boot entry** and **Configure PCIe logon task**. Keep **Experimental ReBAR
    relocation** selected only if you want to keep using it. Leave **Disable
-   GSP** unchecked to preserve the current setting.
+   GSP** unchecked to preserve the current setting. For a Gen2 target, select
+   **Gen2 only**. Click **Install selected**.
 3. Shut down fully, power on and choose **40HX Unlock**.
-4. After login, give the Gen3 task about 15 seconds to run, then run
+4. After login, give the PCIe task about 15 seconds to run, then run
    `40HXCheck.exe` as Administrator.
 
 The installer GUI and logs support `-lang en`, `-lang ru`, and `-lang zh`.
@@ -22,9 +23,9 @@ English is the default. The same choice can be made with
 `CMP40HX_LANG=en|ru|zh`.
 
 The package includes the Rust FULL EFI with a 960 KiB Booter heap.
-The Gen3 logon task runs `40HXInstaller.exe -gen3 -silent` as SYSTEM. Keep
-that executable in place. If you move it, run `40HXInstaller.exe -gen3-enable`
-from its new folder as Administrator. The GUI flags outdated task paths.
+The PCIe logon task runs `40HXInstaller.exe` as SYSTEM with `-gen3 -silent`
+or `-gen2-only -silent`. Keep the executable in place. After moving it, run
+`-gen3-enable` or `-gen2-enable` from the new folder as Administrator. The GUI flags outdated task paths.
 Upgrades remove old Gen2 tasks and project-specific drivers. Shared WinRing0
 and ThrottleStop services and files stay in place.
 
@@ -49,42 +50,43 @@ it. No VBIOS flash is required or recommended.
 
 Display output is off by default. The V19 profile requires one ASUS CG161P
 REV. 2.00 (original `10de:1f0b`, `SUBSYS_88041043`) with J5 or J1 populated
-and the current FULL EFI. It disables GSP and changes HDCP settings. Keep a second GPU and
-a recovery boot entry available. Read the
-[setup and recovery guide](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md#experimental-asus-display-output)
-before enabling it.
+and the current FULL EFI. Keep a backup GPU and a working recovery boot
+entry. V19 changes HDCP settings and can cause a black screen.
 
-After installing the current EFI, use 64-bit Python 3.9+ and an elevated
-PowerShell window. Set `$stock` to your original VBIOS dump and `$v19` to a
-new file outside this folder. The generator checks the SHA-256 of the
-extracted Option ROM. If it rejects the hash, keep the original dump and
-report the hash with the board revision. **Never flash the output.**
+1. Install the current FULL EFI, disable Fast Startup and boot through
+   **40HX Unlock**. Confirm the NVIDIA driver starts. If using DEVID swap,
+   [finish the swap](#after-enabling-devid-swap) first.
+2. In GPU-Z, select the ASUS card and save its original BIOS outside the
+   package folder. **Never flash the generated image.**
+3. Run **40HXInstaller** as Administrator. Select **Experimental ASUS video
+   outputs (V19)**, leave DEVID clear, click **Install selected** and choose
+   the original `.rom` or `.bin`. The installer checks the ROM hash and
+   builds V19 in memory. No Python installation is needed. An existing
+   supported V19 also works.
+4. Wait for **Status rescan complete** and check the log for errors.
+   Shut down fully. Connect one monitor to J1 (DisplayPort) or J5 (passive
+   DVI-D to HDMI adapter), select that input and boot through **40HX Unlock**.
+   Start at 1080p60.
+5. Click **Check display setup** or run `.\40HXInstaller.exe -display-status`
+   to check EFI, the NVIDIA driver and the V19 settings. Confirm the picture
+   on the monitor separately.
 
-```powershell
-python .\display\patch_vbios.py --input $stock --output $v19
-```
+V19 switches GSP off by default. For an active `1F06` or `1F07`, **V19 with
+GSP on** is optional. A [community report](https://github.com/Cyridd/cmpunlocker/issues/55)
+describes output on `1F07` with GSP enabled. The monitor connection sequence
+also changed. Physical output on `1F06` remains unverified.
 
-After successful generation, select **Experimental ASUS video outputs** in
-40HXInstaller, click **Install selected** and choose the V19 file. Leave the
-DEVID checkbox clear. For stock `1F0B` the equivalent command is
-`.\40HXInstaller.exe -display-enable $v19`. For `1F06` or `1F07`, finish the
-swap and driver setup first, then use `-display-enable-swap $v19`. The
-installer's headless checks passed with `1F07` (36 SMs). Physical output
-with a swapped ID remains unverified.
+For command-line setup, pass the original dump to `-display-enable` on
+`1F0B`. Use `-display-enable-swap` or `-display-enable-swap-gsp` on an
+already swapped card. To change profiles, IDs or drivers, click **Restore
+display settings** or run `.\40HXInstaller.exe -display-disable` as
+Administrator and cold-boot. For an EFI-only update, leave DEVID and
+display clear and keep ReBAR checked if already in use.
 
-Cold-boot through **40HX Unlock**. Click **Check display setup** or run
-`.\40HXInstaller.exe -display-status` to check EFI, the driver and V19 without
-a monitor. Run `python .\display\verify_display_state.py --headless` to count
-the display IDs that the driver exposes for each GPU.
-If the installer confirms PDISP but cannot verify J5, inspect the
-`FUSE_DISPLAY_J5_IO` line in the newest EFI log. When updating only the
-EFI, keep ReBAR selected if in use and leave the display and DEVID boxes
-clear. The existing V19 profile and backup stay in place.
-To check a real signal, connect a monitor, confirm the picture
-and run `python .\display\verify_display_state.py`. Before changing the ID
-or driver, click **Restore display settings** or run
-`.\40HXInstaller.exe -display-disable` as Administrator and cold-boot.
-If necessary, boot the original Windows entry from another GPU for recovery.
+If the screen stays black, use the backup GPU and original Windows entry
+to restore the profile. The [setup and recovery guide](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md#experimental-asus-display-output)
+covers EFI logs and optional Python diagnostics.
+
 The display tools and EFI sequence adapt [cat3399's work](https://github.com/cat3399/cmp40hx-display-unlock/tree/4312b98896bf1a982a5256d29884c97b0601764b)
 under the MIT license included in `display/LICENSE`.
 
@@ -97,7 +99,8 @@ The optional swap changes the PCI Device ID (36 SM: `1f07`, RTX 2070; 34 SM: `1f
 3. Install the official, unmodified NVIDIA driver. With the DEVID swap enabled, the card identifies itself as an RTX 2070 (`1f07`) or RTX 2060 SUPER (`1f06`), so the standard NVIDIA driver can recognize it. RainCandy/dartraiden-modified drivers, previously used for CMP 40HX (`1f0b`), are no longer required.
 4. Run `40HXInstaller.exe -gen3-enable` as Administrator to set
    `RMPcieLinkSpeed=0x5` for the new device and register the logon task.
-   In the GUI, select **PCIe Gen3 Windows setup** and click **Install selected**.
+   To keep Gen2 at logon, use `-gen2-enable` instead. In the GUI, select
+   **Configure PCIe logon task**, choose the target and click **Install selected**.
 5. Shut down completely. Power on, choose **40HX Unlock**, and run
    `40HXCheck.exe` about 15 seconds after signing in.
 
@@ -148,23 +151,34 @@ record, even if that run was interrupted. It looks for the old C EFI log
 include `diagnose.txt` and the EFI log it names from
 `%LOCALAPPDATA%\40HXUnlock\logs\`.
 
-If the link stays below Gen3, run `40HXInstaller.exe -gen3-status`. If RM
-reports only Gen1 or Gen2 support, shut down completely and power on through
-**40HX Unlock**. If the problem persists, check `RMPcieLinkSpeed=0x5` and
-include `gpu_tls` and `port_tls` from `CMPUNLOCKER-FUSE: RESULT` in the report.
+### PCIe troubleshooting
 
-- If Gen3 is available but the request returns `0x56` while the 40HX drives
-  a monitor, move the display to another GPU, stop GPU workloads and try
-  `-gen3` at idle. One [report](https://github.com/Cyridd/cmpunlocker/issues/50)
-  describes success in P8. There is no established P8 requirement.
-- If `0x40` is followed by a driver crash as in
-  [issue #46](https://github.com/Cyridd/cmpunlocker/issues/46), stop retrying.
-  Use the original Windows boot entry, run `-gen3-disable` as Administrator
-  and save the Gen3 log and matching `nvlddmkm` events.
+Run `40HXInstaller.exe -gen3-status` to read the link, task target and saved
+pauses. Read `%TEMP%\40HX_installer.log` before the next command or add
+`-log .\pcie-status.txt` for a separate file. The task name includes Gen3
+in both modes.
 
-The FULL EFI always runs Fuse. `40HXInstaller.exe -gen3-disable` removes
-only the Windows logon task and the installer-managed registry setting.
-`-gen3-enable` restores both. Older `GEN3.CFG` files have no effect.
+- For a driver crash, a missing GPU or a paused slot (`0x0f`, `0x10`,
+  `0x40` or an interrupted request), stop retries. Boot the original Windows
+  entry, run `-gen3-disable` as Administrator and save the task log and
+  `nvlddmkm` events. Power off the GPU, including the external PSU on an
+  OcuLink setup. Resolve Code 43 or boot crashes first.
+- Once the card is stable, use the exact `-pcie-resume` command printed
+  by `-gen3-status` to clear that slot's pause. It sends no speed request.
+  `-gen2-only` requests up to Gen2 once. `-gen2-enable` replaces the logon
+  task and removes the installer value `RMPcieLinkSpeed=0x5`. Neither
+  forces a faster link down.
+- On a stable Gen3 setup, check the speed under load first. A `0x56` refusal
+  can occur even when the link reaches Gen3. See the
+  [correction to #50](https://github.com/Cyridd/cmpunlocker/issues/50#issuecomment-8084055720).
+  If RM reports only Gen1 or Gen2 capability, check the newest EFI log,
+  `gpu_tls`, `port_tls` and `RMPcieLinkSpeed=0x5` after a full shutdown and
+  power-on through **40HX Unlock**.
+
+The FULL EFI always runs Fuse. `-gen3-disable` removes either PCIe task and
+the installer-managed `0x5` setting. It preserves display settings and
+saved pauses. `-gen3-enable` restores the Gen3 task and `0x5` setting.
+Older `GEN3.CFG` files have no effect. Issue reports reviewed on 2026-12-27.
 
 For full BIOS, recovery, boot-manager handoff, build, and limitation
 documentation, see the

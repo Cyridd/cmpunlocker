@@ -17,7 +17,7 @@ func (d Device) CheckRegistry(store Store) error {
 	if record == nil || record.device != d {
 		return errors.New("no matching display backup for this driver")
 	}
-	for name, want := range profile {
+	for name, want := range settings(record.gsp) {
 		got, err := store.Read(name)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", name, err)

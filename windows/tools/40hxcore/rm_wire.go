@@ -335,8 +335,12 @@ func (link RmLinkInfo) GenInfoString() string {
 }
 
 func pcieSpeedError(bdf string, target, status uint32, link RmLinkInfo) error {
-	if status == nvErrNotSupported {
-		return fmt.Errorf("GPU %s SET_PCIE_SPEED(%d) failed: status=0x%x (NV_ERR_NOT_SUPPORTED, %s). Check -gen3-status and compare with the stock driver on the same slot",
+	switch status {
+	case nvErrGPULost, nvErrGPUReset, nvErrInvalidState:
+		name := map[uint32]string{nvErrGPULost: "NV_ERR_GPU_IS_LOST", nvErrGPUReset: "NV_ERR_GPU_IN_FULLCHIP_RESET", nvErrInvalidState: "NV_ERR_INVALID_STATE"}[status]
+		return fmt.Errorf("GPU %s SET_PCIE_SPEED(%d) failed: status=0x%x (%s, %s)", bdf, target, status, name, link.GenInfoString())
+	case nvErrNotSupported:
+		return fmt.Errorf("GPU %s SET_PCIE_SPEED(%d) failed: status=0x%x (NV_ERR_NOT_SUPPORTED, %s). Check the negotiated speed under load and save -gen3-status. RM refusal alone does not establish link speed",
 			bdf, target, status, link.GenInfoString())
 	}
 	return fmt.Errorf("GPU %s SET_PCIE_SPEED(%d) failed: status=0x%x", bdf, target, status)

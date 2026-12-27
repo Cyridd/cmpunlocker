@@ -67,15 +67,6 @@ def fix_sum8(raw: bytearray, start: int, end: int) -> None:
     raw[end - 1] = (256 - s) & 0xFF
 
 
-def patch_bytes(raw: bytearray, edits: list[tuple[int, int, int]], label: str) -> None:
-    for off, old_b, new_b in edits:
-        if raw[off] != old_b:
-            raise ValueError(
-                f"[{label}] Mismatch at 0x{off:05x}: expected 0x{old_b:02x}, got 0x{raw[off]:02x}"
-            )
-        raw[off] = new_b
-
-
 def patch_block(raw: bytearray, off: int, old_hex: str, new_hex: str, label: str) -> None:
     old_b = bytes.fromhex(old_hex)
     new_b = bytes.fromhex(new_hex)
@@ -124,18 +115,45 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
     if (vid, did) != (0x10DE, 0x1F0B):
         raise ValueError(f"Refusing to patch PCI {vid:04X}:{did:04X} (expected 10DE:1F0B CMP 40HX)")
 
+    for offset, expected, replacement, label in profile_edits(profile):
+        if expected and replacement:
+            patch_block(raw, offset, expected.hex(), replacement.hex(), label)
+        elif expected:
+            if raw[offset : offset + len(expected)] != expected:
+                raise ValueError(f"[{label}] Signature mismatch at 0x{offset:05x}")
+        else:
+            raw[offset : offset + len(replacement)] = replacement
+
+    # Recompute checksums for modified segments
+    fix_sum8(raw, 0x00000, 0x0F400)
+    fix_sum8(raw, 0x20400, 0x2BA00)
+    fix_sum8(raw, 0x2BA00, 0x4E200)
+
+    for name, s, e in ROM_SEGMENTS:
+        c = sum(raw[s:e]) & 0xFF
+        if c != 0:
+            raise RuntimeError(f"{name} checksum verification failed (sum8=0x{c:02x})")
+
+    if hashlib.sha256(raw).hexdigest() != outputs[profile]:
+        raise ValueError(f"Unexpected {profile} digest, refusing to write output")
+    return raw
+
+
+def profile_edits(profile: str):
+    """Yield (offset, expected bytes, replacement bytes, label) for both clients.
+
+    An empty expected block denotes an unconditional write within a pinned ROM.
+    An empty replacement denotes a signature check without a write.
+    """
     # -------------------------------------------------------------------------
     # 1. BIT Display Script Root Pointers (ROM[0])
     # -------------------------------------------------------------------------
-    if raw[0x5231:0x5234] != b"\x20\x0d\x04":
-        raise ValueError("BIT 'd' DP Info signature mismatch")
-    if raw[0x4F35:0x4F38] != b"\x22\x05\x02":
-        raise ValueError("BIT 'U' IED signature mismatch")
-    if raw[0x6819:0x681C] != b"\x42\x0d\x02":
-        raise ValueError("Display scripting signature mismatch")
-    struct.pack_into("<H", raw, 0x03CC, 0x5231)
-    raw[0x03CE:0x03D3] = bytes([0x35, 0x4F, 0x00, 0x00, 0x00])
-    struct.pack_into("<H", raw, 0x03E1, 0x6819)
+    yield 0x5231, bytes.fromhex("200d04"), b"", "BIT d"
+    yield 0x4F35, bytes.fromhex("220502"), b"", "BIT U"
+    yield 0x6819, bytes.fromhex("420d02"), b"", "Display scripting"
+    yield 0x03CC, b"", struct.pack("<H", 0x5231), "BIT d"
+    yield 0x03CE, b"", bytes.fromhex("354f000000"), "BIT U"
+    yield 0x03E1, b"", struct.pack("<H", 0x6819), "Display scripting"
 
     # -------------------------------------------------------------------------
     # 2. GPIO v4.1 HPD Entries (ROM[0] @ 0x4BAA)
@@ -147,7 +165,7 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
         (0x4C52, "1bff0043ef00", "1b510043bf01"),  # GPIO[27] HOTPLUG_C -> IFP_C
     ]
     for off, old_hex, new_hex in gpio_checks:
-        patch_block(raw, off, old_hex, new_hex, "GPIO")
+        yield off, bytes.fromhex(old_hex), bytes.fromhex(new_hex), "GPIO"
 
     # -------------------------------------------------------------------------
     # 3. DCB 4.1 (@ 0x53AC) & Connector Table (@ 0x55C5)
@@ -160,7 +178,7 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
     j5_w1 = 0x00000010 if pure_dvid else 0x00020010
     j5_conn = 0x00001331 if pure_dvid else 0x00001361
 
-    raw[0x53AE] = 0x10
+    yield 0x53AE, b"", b"\x10", "DCB count"
     dcb_entries = [
         (0x02800F66, 0x04600020),  # DCB[0]: Native DP on IFP_D (J1, or=2, i2c=6/AUX3, conn=0)
         (0x02011F52, 0x00020010),  # DCB[1]: HDMI TMDS on IFP_C (or=2, i2c=5/AUX2, conn=1)
@@ -169,9 +187,9 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
     ]
     for i in range(16):
         w0, w1 = dcb_entries[i] if i < len(dcb_entries) else (0x0000000F, 0x00000000)
-        struct.pack_into("<II", raw, 0x53CF + i * 8, w0, w1)
+        yield 0x53CF + i * 8, b"", struct.pack("<II", w0, w1), "DCB"
 
-    raw[0x55C7] = 0x10
+    yield 0x55C7, b"", b"\x10", "Connector count"
     connectors = [
         0x00020046,  # Conn[0]: DP_EXT, loc=0, HPD_D (GPIO[17])
         0x00010161,  # Conn[1]: HDMI_A, loc=1, HPD_C (GPIO[27])
@@ -179,7 +197,7 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
         j5_conn,     # Conn[3]: J5 (HDMI-A or DVI-D), loc=3, HPD_A (GPIO[14])
     ]
     for i, cw in enumerate(connectors):
-        struct.pack_into("<I", raw, 0x55CA + i * 4, cw)
+        yield 0x55CA + i * 4, b"", struct.pack("<I", cw), "Connector"
 
     # -------------------------------------------------------------------------
     # 4. BIT 'U' TMDS SOR_PLL0/2/4, subA (0x61c138), IED[0] Drive/PADCTL,
@@ -206,7 +224,8 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
         (0x5396, 0xFC, 0x0C), (0x5397, 0xFF, 0xF0),
         (0x539A, 0x01, 0x42), (0x539B, 0x00, 0x04),
     ]
-    patch_bytes(raw, tmds_pll_patches, "TMDS_PLL")
+    for off, old, new in tmds_pll_patches:
+        yield off, bytes([old]), bytes([new]), "TMDS_PLL"
 
     ied0_drive_patches = [
         # 0..65 MHz & 65..165 MHz: TXC drive current 0x3a -> 0x33
@@ -222,7 +241,8 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
         # sub_56fe PADCTL 0x61c130 / 0x61c1b0 TX_PU 0x4000 -> 0x2000
         (0x5708, 0x40, 0x20), (0x5715, 0x40, 0x20),
     ]
-    patch_bytes(raw, ied0_drive_patches, "IED0_DRIVE")
+    for off, old, new in ied0_drive_patches:
+        yield off, bytes([old]), bytes([new]), "IED0_DRIVE"
 
     sor_seq_patches = [
         (0x5CD7, 0x1F, 0x03),
@@ -230,7 +250,8 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
         (0x5CFB, 0x1F, 0x03), (0x5CFF, 0x1F, 0x03), (0x5D03, 0x1F, 0x03),
         (0x5D07, 0x1F, 0x03), (0x5D0B, 0x1F, 0x03), (0x5D0F, 0x1F, 0x03), (0x5D13, 0x1F, 0x03),
     ]
-    patch_bytes(raw, sor_seq_patches, "SOR_SEQ_INST")
+    for off, old, new in sor_seq_patches:
+        yield off, bytes([old]), bytes([new]), "SOR_SEQ_INST"
 
     # -------------------------------------------------------------------------
     # 5. (V19) DisplayPort BIT 'd' before_lt SOR_PLL0/4, ENT[3] PADCTL TX_PU,
@@ -238,36 +259,30 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
     # -------------------------------------------------------------------------
     if profile == "v19":
         # 5a. DP before_lt SOR_PLL script @ 0x5d15
-        patch_block(raw, 0x5D3C, "6e38c16140fcffffff01000000", "6e38c161400cf0ffff42040000", "DP_PLL_CTL")
-        patch_block(raw, 0x5D49, "7a0cc0614010030001", "7a0cc0614010030505", "DP_SOR_PLL0")
-        patch_block(raw, 0x5D5B, "7ab8c1614000050000", "7ab8c1614000050038", "DP_SOR_PLL4")
+        yield 0x5D3C, bytes.fromhex("6e38c16140fcffffff01000000"), bytes.fromhex("6e38c161400cf0ffff42040000"), "DP_PLL_CTL"
+        yield 0x5D49, bytes.fromhex("7a0cc0614010030001"), bytes.fromhex("7a0cc0614010030505"), "DP_SOR_PLL0"
+        yield 0x5D5B, bytes.fromhex("7ab8c1614000050000"), bytes.fromhex("7ab8c1614000050038"), "DP_SOR_PLL4"
 
         # 5b. ENT[3] (IFP_D / J1 DP) before_spd PADCTL TX_PU @ 0x623b..0x626e
         for off, old_hi in [(0x623B, 0x50), (0x624C, 0x50), (0x625D, 0x40), (0x626E, 0x30)]:
-            patch_block(
-                raw,
+            yield (
                 off,
-                f"6e30c16160ff0fffff00{old_hi:02x}0000",
-                "6e30c16160ff0fffff00200000",
+                bytes.fromhex(f"6e30c16160ff0fffff00{old_hi:02x}0000"),
+                bytes.fromhex("6e30c16160ff0fffff00200000"),
                 "DP_ENT3_TX_PU",
             )
 
         # 5c. DP_INFO header[11] (@ 0x6824: 0x19 -> 0x28) & 120-byte LEVELS table (@ 0x6834..0x68AC)
-        patch_block(raw, 0x6819, "420d02071304030a0428231923", "420d02071304030a0428232823", "DP_INFO_HDR")
-        if bytes(raw[0x68AC:0x68B4]) != bytes.fromhex("0171c3f9c3f8c30b"):
-            raise ValueError("DP_INFO LEVELS trailing sentinel mismatch at 0x68ac")
-        patch_block(raw, 0x6834, STOCK_DP_LEVELS_HEX, TU106_DP_LEVELS_HEX, "DP_INFO_LEVELS")
+        yield 0x6819, bytes.fromhex("420d02071304030a0428231923"), bytes.fromhex("420d02071304030a0428232823"), "DP_INFO_HDR"
+        yield 0x68AC, bytes.fromhex("0171c3f9c3f8c30b"), b"", "DP_INFO sentinel"
+        yield 0x6834, bytes.fromhex(STOCK_DP_LEVELS_HEX), bytes.fromhex(TU106_DP_LEVELS_HEX), "DP_INFO_LEVELS"
 
     # -------------------------------------------------------------------------
     # 6. PMU-Safe HUBCLK & DISPCLK Curves (ROM[0], ROM[2], ROM[3])
     #    Eliminates 27 MHz stock lock (Code 43) & duplicate-slot PMU Xid 62
     # -------------------------------------------------------------------------
-    if bytes(raw[0x75B5:0x75C0]) != bytes.fromhex("000b0f1b0000007100ffff"):
-        raise ValueError("Clock Domain HUBCLK mismatch")
-    if bytes(raw[0x75D6:0x75E1]) != bytes.fromhex("0000041b0000008000ffff"):
-        raise ValueError("Clock Domain DISPCLK mismatch")
-    raw[0x75B5:0x75C0] = bytes.fromhex("020c0f170200007100ffff")
-    raw[0x75D6:0x75E1] = bytes.fromhex("010104000000008000ffff")
+    yield 0x75B5, bytes.fromhex("000b0f1b0000007100ffff"), bytes.fromhex("020c0f170200007100ffff"), "HUBCLK"
+    yield 0x75D6, bytes.fromhex("0000041b0000008000ffff"), bytes.fromhex("010104000000008000ffff"), "DISPCLK"
 
     prog_patches = [
         (0x20982, 0x1F, 0x11),  # PROG[1]
@@ -279,7 +294,8 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
         (0x20AEE, 0x1F, 0x12),  # PROG[14]
         (0x20B0A, 0x1F, 0x12),  # PROG[15]
     ]
-    patch_bytes(raw, prog_patches, "CLK_PROG")
+    for off, old, new in prog_patches:
+        yield off, bytes([old]), bytes([new]), "CLK_PROG"
 
     stock_27 = encode_ps6(27, 27, 27)
     ps_patches = [
@@ -289,28 +305,11 @@ def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
     ]
     for ps_idx, raw0, hub_t, disp_t in ps_patches:
         ps_off = 0x2BB55 + 10 + ps_idx * 65
-        if raw[ps_off] != raw0:
-            raise ValueError(f"P-State[{ps_idx}] header mismatch at 0x{ps_off:05x}")
+        yield ps_off, bytes([raw0]), b"", f"P-State[{ps_idx}]"
         hub_off = ps_off + 5 + 4 * 6
         disp_off = ps_off + 5 + 7 * 6
-        if bytes(raw[hub_off : hub_off + 6]) != stock_27 or bytes(raw[disp_off : disp_off + 6]) != stock_27:
-            raise ValueError(f"P-State[{ps_idx}] HUB/DISP stock 27MHz check failed")
-        raw[hub_off : hub_off + 6] = encode_ps6(*hub_t)
-        raw[disp_off : disp_off + 6] = encode_ps6(*disp_t)
-
-    # Recompute checksums for modified segments
-    fix_sum8(raw, 0x00000, 0x0F400)
-    fix_sum8(raw, 0x20400, 0x2BA00)
-    fix_sum8(raw, 0x2BA00, 0x4E200)
-
-    for name, s, e in ROM_SEGMENTS:
-        c = sum(raw[s:e]) & 0xFF
-        if c != 0:
-            raise RuntimeError(f"{name} checksum verification failed (sum8=0x{c:02x})")
-
-    if hashlib.sha256(raw).hexdigest() != outputs[profile]:
-        raise ValueError(f"Unexpected {profile} digest, refusing to write output")
-    return raw
+        yield hub_off, stock_27, encode_ps6(*hub_t), "HUBCLK P-State"
+        yield disp_off, stock_27, encode_ps6(*disp_t), "DISPCLK P-State"
 
 
 def main() -> int:

@@ -22,6 +22,24 @@ traces the earlier failure to oxidation on pin 15 (AUX+). The original
 C42 circuit diagnosis was withdrawn. Check the connector before drawing
 conclusions from a failed AUX transfer.
 
+## Community reports with 1F07
+
+The following reports were reviewed on 2026-12-27. Both used a 36-SM ASUS
+card, V19, `1F07`, GSP enabled and NVIDIA 621.01.
+
+- [Issue #55](https://github.com/Cyridd/cmpunlocker/issues/55) reports
+  2560×1440 at 75 Hz over DVI-D to HDMI, a 256-byte EDID and Gen3 using
+  the official v3.2.0 package. The monitor was connected before the successful
+  cold boot. The earlier test with GSP disabled used a different connection
+  sequence, so the effect of GSP alone remains unknown.
+- [Issue #50](https://github.com/Cyridd/cmpunlocker/issues/50#issuecomment-8084055720)
+  reports native DisplayPort at 2560×1440 and 165 Hz with a modified v3.1.5
+  EFI. Under load, GPU-Z showed Gen3 x16 while NVML reported Gen1. A manual
+  speed request returned `0x56` in P3/P0 and succeeded in P8.
+
+These reports cover specific systems. They do not establish physical output
+on `1F06` or a general requirement to disable the monitor while changing speed.
+
 ## Headless boot with DEVID swap
 
 On 2026-12-25, all display setup checks in 40HXInstaller passed on a repeat
@@ -155,15 +173,24 @@ included. Keep the original dump and never flash the output.
 | #51 stock | `da1bf8b337ccf3a45228dd22b2e6576adf3940f598bf2c9acf191c53acfb5981` |
 | #51 V19 | `b295b4acd7bfca82d3da5f86e55f896d4733e609009b1d0aa371d856c5355aec` |
 
-The second pair comes from [issue #51](https://github.com/Cyridd/cmpunlocker/issues/51).
-The report lists VBIOS `90.06.67.00.04`. That version alone cannot identify
-the ROM. The original dump was unavailable for independent verification,
-and physical output on this variant remains unconfirmed.
+The two public dumps in issue #51 were checked offline on Linux on
+2026-12-27. For both [90.06.67.00.06](https://github.com/Cyridd/cmpunlocker/issues/51#issuecomment-8086295545)
+and [90.06.67.00.04](https://github.com/Cyridd/cmpunlocker/issues/51#issuecomment-8087719708),
+the installer’s [Go implementation](../../windows/tools/40hxcore/display/v19.go)
+and Python produced byte-identical V19 images from the full dump and the
+extracted Option ROM. The installer selects the pair by the Option ROM
+digest. A version string alone cannot identify the image.
+
+The [failed monitor test](https://github.com/Cyridd/cmpunlocker/issues/51#issuecomment-8084451937)
+also illustrates the limits of J5 register readback. Physical output on the
+second variant remains unconfirmed.
 
 V19 restores connector and HPD tables, display clock curves, TMDS drive
 settings and the J1 DisplayPort calibration tables. The generator also
 retains V16 and V17 for offline comparisons on the reference ROM only.
-The installer accepts V19 only.
+The installer accepts the original dump or V19 and installs only V19.
+Its [edit table](../../windows/tools/40hxcore/display/v19_generated.go)
+comes from the Python generator. Python is optional at installation time.
 
 The [Windows profile](../../windows/tools/40hxcore/display/profile.go) stores
 previous DWORDs and absent values in `CMP40HXDisplayBackupV1` in the adapter's
@@ -172,9 +199,13 @@ Backups without a digest refer to the reference V19. For swapped IDs the
 backup also records the active device ID.
 Rollback checks that ID against the saved slot and its PCI device, even if
 the driver failed to start. The installer refuses a pre-existing `vbios`, backup, `RmDisableGsp`,
-`RmDisableDisplay` or `EdidLock`. It sets `RmDisableGspLoad=1` and
-`EnableGpuFirmware=0`. It also adjusts HDCP offload, display power management
-and I2C validation, and clears a forced `DevicesConnected` value while active.
+`RmDisableDisplay` or `EdidLock`. By default it sets `RmDisableGspLoad=1` and
+`EnableGpuFirmware=0`. For a swapped ID the GSP-on option removes
+`RmDisableGspLoad` and sets `EnableGpuFirmware=1`. The backup records this
+choice so that rollback can detect independent changes. An older backup
+without the GSP flag refers to the default profile.
+Both profiles adjust HDCP offload, display power management
+and I2C validation, and clear a forced `DevicesConnected` value while active.
 The reference project reports a crash with `RmDisableGsp=1` on driver 616.56.
 The installer never writes that key. The registry override persists until
 rollback, even after a cold boot.

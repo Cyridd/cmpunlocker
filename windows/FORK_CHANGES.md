@@ -90,6 +90,14 @@ The notice asking for manual boot-order setup uses an information icon.
     task. Its GUI no longer offers driver-loading strategies or Defender
     handling. The checker uses the installed NVIDIA driver for compute,
     PCIe and ReBAR diagnostics and writes JSON schema `40hxcheck/v2`.
+13. The Windows task can limit requests to Gen2. The installer verifies
+    Gen2 before requesting Gen3 and pauses requests for a slot after a
+    reset, lost GPU or interrupted change. The checker reports the target
+    and recovery steps.
+14. For supported ASUS boards, the installer prepares V19 in memory from
+    the original dump. It accepts two stock ROM digests and the corresponding
+    V19 images. The default profile disables GSP. An active `1F06` or `1F07`
+    swap can request GSP on. The rollback record covers both policies.
 
 ## Returning to a boot manager (grub / Limine / rEFInd)
 

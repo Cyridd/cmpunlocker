@@ -87,9 +87,9 @@ func applyDevidSwapOption(enable bool) bool {
 	fmt.Printf("  [DEVID] EFI policy %s\\%s: write/readback verified\n", efiDir, devidPolicyFile)
 	if enable {
 		fmt.Println(tr(
-			"  [DEVID] Swap enabled (36 SM → RTX 2070, 34 SM → RTX 2060 SUPER). Shut down fully. Power on through 40HX Unlock, install the NVIDIA driver for the new ID and run -gen3-enable. Shut down fully again, then boot through 40HX Unlock and check -gen3-status.",
-			"  [DEVID] Смена ID включена (36 SM → RTX 2070, 34 SM → RTX 2060 SUPER). Полностью выключите ПК. Загрузитесь через 40HX Unlock, установите драйвер NVIDIA для нового ID и выполните -gen3-enable. Снова полностью выключите ПК, загрузитесь через 40HX Unlock и проверьте -gen3-status.",
-			"  [DEVID] 已启用 ID 切换（36 SM → RTX 2070，34 SM → RTX 2060 SUPER）。请完全关机，通过 40HX Unlock 启动，安装新 ID 对应的 NVIDIA 驱动并运行 -gen3-enable。再次完全关机，通过 40HX Unlock 启动，再运行 -gen3-status 检查。",
+			"  [DEVID] Swap enabled (36 SM → RTX 2070, 34 SM → RTX 2060 SUPER). Shut down fully. Power on through 40HX Unlock, install the NVIDIA driver for the new ID and run -gen3-enable or -gen2-enable for Gen2 only. Shut down fully again, then boot through 40HX Unlock and check -gen3-status.",
+			"  [DEVID] Смена ID включена (36 SM → RTX 2070, 34 SM → RTX 2060 SUPER). Полностью выключите ПК. Загрузитесь через 40HX Unlock, установите драйвер NVIDIA для нового ID и выполните -gen3-enable или -gen2-enable для режима Gen2. Снова полностью выключите ПК, загрузитесь через 40HX Unlock и проверьте -gen3-status.",
+			"  [DEVID] 已启用 ID 切换（36 SM → RTX 2070，34 SM → RTX 2060 SUPER）。请完全关机，通过 40HX Unlock 启动，安装新 ID 对应的 NVIDIA 驱动并运行 -gen3-enable 或 -gen2-enable（仅 Gen2）。再次完全关机，通过 40HX Unlock 启动，再运行 -gen3-status 检查。",
 		))
 	} else {
 		fmt.Println(tr(
@@ -141,7 +141,11 @@ func verifyFuseImages(selected []byte, primary, fallback string) error {
 	return nil
 }
 
-func setupGen3Task() error {
+func setupPCIeTask(target uint32) error {
+	action := "-gen3"
+	if target == 2 {
+		action = "-gen2-only"
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("failed to resolve executable path: %w", err)
@@ -150,14 +154,17 @@ func setupGen3Task() error {
 	var lastErr string
 	for attempt := 1; attempt <= 3; attempt++ {
 		out, cerr := hxcore.RunOut("schtasks.exe", "/create", "/tn", hxcore.Gen3TaskName,
-			"/tr", fmt.Sprintf("\"%s\" -gen3 -silent", abs),
+			"/tr", fmt.Sprintf("\"%s\" %s -silent", abs, action),
 			"/sc", "onlogon", "/ru", "SYSTEM", "/delay", "0000:15", "/f")
 		if cerr == nil {
+			if currentPCIeTask() != target {
+				return fmt.Errorf("cannot verify Gen%d logon task", target)
+			}
 			fmt.Println(tr(
-				"  [Gen3] SYSTEM task registered (15s logon delay, silent): ",
-				"  [Gen3] Задача SYSTEM зарегистрирована (задержка 15с при входе, тихо): ",
-				"  [Gen3] SYSTEM 任务已注册(登录延迟15s，静默): ",
-			) + abs)
+				"  [PCIe] SYSTEM task registered (15s logon delay, silent): ",
+				"  [PCIe] Задача SYSTEM зарегистрирована (задержка 15с при входе, тихо): ",
+				"  [PCIe] SYSTEM 任务已注册(登录延迟15s，静默): ",
+			) + abs + " " + action)
 			return nil
 		}
 		lastErr = strings.TrimSpace(out)
@@ -165,7 +172,7 @@ func setupGen3Task() error {
 			time.Sleep(800 * time.Millisecond)
 		}
 	}
-	return fmt.Errorf("Gen3 scheduled task creation failed: %s", lastErr)
+	return fmt.Errorf("PCIe scheduled task creation failed: %s", lastErr)
 }
 
 // removeLegacyGen2Artifacts cleans up obsolete BYOVD Gen2 tasks, Run key,
@@ -180,34 +187,58 @@ func removeLegacyGen2Artifacts() {
 }
 
 // Windows can request a link speed independently of the mandatory FULL Fuse stage.
-func configureWindowsGen3(enable bool) bool {
+func configureWindowsPCIe(target uint32) bool {
+	owned, release := gen3AcquireSingleInstance()
+	if !owned {
+		fmt.Println("[PCIe] Another PCIe operation is running")
+		return false
+	}
+	defer release()
 	unlock, err := hxcore.LockDisplayPolicy()
 	if err != nil {
-		fmt.Println("  [Gen3]", err)
+		fmt.Println("  [PCIe]", err)
 		return false
 	}
 	defer unlock()
-	if enable {
+	if target != 0 {
 		esp := hxcore.MountESP()
 		if esp == "" {
 			fmt.Println(tr(
-				"  [Gen3] Cannot mount the ESP to verify the installed EFI.",
-				"  [Gen3] Не удалось подключить ESP для проверки установленного EFI.",
-				"  [Gen3] 无法挂载 ESP 以验证已安装的 EFI。",
+				"  [PCIe] Cannot mount the ESP to verify the installed EFI.",
+				"  [PCIe] Не удалось подключить ESP для проверки установленного EFI.",
+				"  [PCIe] 无法挂载 ESP 以验证已安装的 EFI。",
 			))
 			return false
 		}
 		defer hxcore.UnmountESP(esp)
 		if err := verifyInstalledFuse(esp); err != nil {
-			fmt.Println("  [Gen3]", err)
+			fmt.Println("  [PCIe]", err)
 			return false
+		}
+		if target == 2 {
+			// Remove a stale Gen3 action first so a failed replacement cannot
+			// leave it armed at the next sign-in.
+			if err := removeGen3Task(hxcore.RunOut); err != nil {
+				fmt.Println("[Gen2]", err)
+				return false
+			}
+			if err := hxcore.DisablePcieGen3Registry(); err != nil {
+				fmt.Println("[Gen2]", err)
+				return false
+			}
+			if err := setupPCIeTask(2); err != nil {
+				fmt.Println("[Gen2]", err)
+				return false
+			}
+			fmt.Println(tr("[Gen2] Logon task set to Gen2 only. Power off before the next boot.", "[Gen2] Задача входа запросит только Gen2. Полностью выключите компьютер.", "[Gen2] 登录任务仅请求 Gen2，请完全关机。"))
+			return true
 		}
 		if err := hxcore.EnablePcieGen3Registry(); err != nil {
 			fmt.Printf("  [Gen3] RMPcieLinkSpeed=0x5 registry update failed: %v\n", err)
 			return false
 		}
 		fmt.Println("  [Gen3] NVIDIA registry RMPcieLinkSpeed=0x5: write/readback verified")
-		if err := setupGen3Task(); err != nil {
+		if err := setupPCIeTask(3); err != nil {
 			fmt.Printf("  [Gen3] warning: %v\n", err)
 			fmt.Println("  [Gen3] You can still run `40HXInstaller.exe -gen3` manually after a full shutdown and boot through 40HX Unlock.")
 			return false
@@ -227,7 +258,7 @@ func configureWindowsGen3(enable bool) bool {
 		fmt.Println("  [Gen3] NVIDIA registry RMPcieLinkSpeed cleared (if installer-managed 0x5)")
 	}
 	if err := removeGen3Task(hxcore.RunOut); err != nil {
-		fmt.Println("  [Gen3]", err)
+		fmt.Println("  [PCIe]", err)
 		return false
 	}
 	if regErr != nil {
@@ -249,7 +280,7 @@ func gen3AcquireSingleInstance() (bool, func()) {
 		return false, nil
 	}
 	if err != nil {
-		fmt.Println("[Gen3] Cannot establish exclusive access; skipping:", err)
+		fmt.Println("[PCIe] Cannot establish exclusive access; skipping:", err)
 		return false, nil
 	}
 	return true, func() {
@@ -261,14 +292,14 @@ func gen3AcquireSingleInstance() (bool, func()) {
 func waitForNvDriver(timeout time.Duration) bool {
 	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
-		fmt.Println("[Gen3] OpenSCManager:", err)
+		fmt.Println("[PCIe] OpenSCManager:", err)
 		return false
 	}
 	defer windows.CloseServiceHandle(scm)
 	name, _ := windows.UTF16PtrFromString("nvlddmkm")
 	service, err := windows.OpenService(scm, name, windows.SERVICE_QUERY_STATUS)
 	if err != nil {
-		fmt.Println("[Gen3] OpenService nvlddmkm:", err)
+		fmt.Println("[PCIe] OpenService nvlddmkm:", err)
 		return false
 	}
 	defer windows.CloseServiceHandle(service)
@@ -276,33 +307,52 @@ func waitForNvDriver(timeout time.Duration) bool {
 	for {
 		var state windows.SERVICE_STATUS
 		if err := windows.QueryServiceStatus(service, &state); err != nil {
-			fmt.Println("[Gen3] QueryServiceStatus nvlddmkm:", err)
+			fmt.Println("[PCIe] QueryServiceStatus nvlddmkm:", err)
 			return false
 		}
 		if state.CurrentState == windows.SERVICE_RUNNING {
 			return true
 		}
 		if state.CurrentState == windows.SERVICE_STOPPED {
-			fmt.Printf("[Gen3] nvlddmkm stopped (Win32=%d service=%d); skipping\n", state.Win32ExitCode, state.ServiceSpecificExitCode)
+			fmt.Printf("[PCIe] nvlddmkm stopped (Win32=%d service=%d); skipping\n", state.Win32ExitCode, state.ServiceSpecificExitCode)
 			return false
 		}
 		if time.Now().After(deadline) {
-			fmt.Printf("[Gen3] nvlddmkm did not reach RUNNING within %s; skipping\n", timeout)
+			fmt.Printf("[PCIe] nvlddmkm did not reach RUNNING within %s; skipping\n", timeout)
 			return false
 		}
-		fmt.Println("[Gen3] Waiting for nvlddmkm to become ready...")
+		fmt.Println("[PCIe] Waiting for nvlddmkm to become ready...")
 		time.Sleep(2 * time.Second)
 	}
 }
 
-// gen3Main queries or activates PCIe Gen3 through nvlddmkm RM controls
-// (NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED, 0x20801805) without loading any third-party driver.
-func gen3Main(statusOnly bool) bool {
+func resumePCIe(bdf string) bool {
+	owned, release := gen3AcquireSingleInstance()
+	if !owned {
+		fmt.Println("[PCIe] Another PCIe operation is running")
+		return false
+	}
+	defer release()
+	if err := hxcore.ResumePCIe(bdf); err != nil {
+		fmt.Println("[PCIe]", err)
+		return false
+	}
+	fmt.Println("[PCIe] Cleared pause for", bdf, "without requesting a speed change")
+	return true
+}
+
+// A zero target only reads the negotiated link and existing recovery state.
+func pcieMain(target uint32, delay time.Duration) bool {
+	statusOnly := target == 0
+	pauses := hxcore.PCIePauses()
+	for _, reason := range pauses {
+		fmt.Println("[PCIe]", reason)
+	}
 	if !statusOnly {
 		owned, release := gen3AcquireSingleInstance()
 		if !owned {
-			fmt.Println("[Gen3] Another Gen3 instance is already running; skipping")
-			return true
+			fmt.Println("[PCIe] Another PCIe operation is running")
+			return false
 		}
 		defer release()
 		if !waitForNvDriver(60 * time.Second) {
@@ -312,31 +362,33 @@ func gen3Main(statusOnly bool) bool {
 	}
 
 	rebootNeeded := false
-	if !statusOnly {
+	if target == 3 && len(pauses) == 0 && hxcore.ScheduledPCIeTarget("") != 2 {
 		added, err := hxcore.AddMissingPcieGen3Registry()
 		if err != nil {
-			fmt.Println("[Gen3] RMPcieLinkSpeed:", err)
+			fmt.Println("[PCIe] RMPcieLinkSpeed:", err)
 		}
 		if added {
 			rebootNeeded = true
 			fmt.Println(tr(
-				"[Gen3] RMPcieLinkSpeed=0x5 was missing and has been added. Shut down fully and boot through 40HX Unlock to apply it.",
-				"[Gen3] Параметр RMPcieLinkSpeed=0x5 отсутствовал и добавлен. Полностью выключите ПК и загрузитесь через 40HX Unlock, чтобы драйвер его применил.",
-				"[Gen3] 缺少 RMPcieLinkSpeed=0x5，现已添加。请完全关机，再通过 40HX Unlock 启动使设置生效。",
+				"[PCIe] RMPcieLinkSpeed=0x5 was missing and has been added. Shut down fully and boot through 40HX Unlock to apply it.",
+				"[PCIe] Параметр RMPcieLinkSpeed=0x5 отсутствовал и добавлен. Полностью выключите ПК и загрузитесь через 40HX Unlock, чтобы драйвер его применил.",
+				"[PCIe] 缺少 RMPcieLinkSpeed=0x5，现已添加。请完全关机，再通过 40HX Unlock 启动使设置生效。",
 			))
 		}
 	}
 
 	if regVal, ok := hxcore.PcieLinkSpeedRegistrySetting(); ok {
-		fmt.Printf("[Gen3] registry RMPcieLinkSpeed=0x%x\n", regVal)
+		fmt.Printf("[PCIe] registry RMPcieLinkSpeed=0x%x\n", regVal)
 	} else {
-		fmt.Println("[Gen3] registry RMPcieLinkSpeed is absent (run `40HXInstaller.exe -gen3-enable` before reboot)")
+		fmt.Println("[PCIe] registry RMPcieLinkSpeed is absent")
 	}
 
 	if statusOnly {
+		scheduled := hxcore.ScheduledPCIeTarget("")
+		fmt.Println("[PCIe] Logon task target (0 = unavailable):", scheduled)
 		gpus, trErrs := hxcore.QueryRmGPUs()
 		if len(gpus) == 0 {
-			fmt.Println("[Gen3] No NVIDIA CMP 40HX found via nvlddmkm RM escapes.")
+			fmt.Println("[PCIe] No NVIDIA CMP 40HX found via nvlddmkm RM escapes.")
 			for _, e := range trErrs {
 				fmt.Println("  transport:", e)
 			}
@@ -345,24 +397,27 @@ func gen3Main(statusOnly bool) bool {
 		last := hxcore.ReadGen3Status()
 		for _, g := range gpus {
 			bdf := fmt.Sprintf("%04x:%02x:%02x.0", g.Domain, g.Bus, g.Slot)
-			fmt.Printf("[Gen3] %s (gpu_id=0x%x via %s): cur=Gen%d x%d max=Gen%d x%d BAR1=%d MiB (%s)\n",
+			fmt.Printf("[PCIe] %s (gpu_id=0x%x via %s): cur=Gen%d x%d max=Gen%d x%d BAR1=%d MiB (%s)\n",
 				bdf, g.GpuID, g.Transport,
 				g.Link.CurSpeed, g.Link.CurWidth, g.Link.MaxSpeed, g.Link.MaxWidth, g.RebarSizeMB, g.Link.GenInfoString())
+			if scheduled == 2 || len(pauses) != 0 {
+				continue
+			}
 			if g.Link.MissingGen3() {
-				fmt.Println("[Gen3]", hxcore.Gen3PowerOffHint())
+				fmt.Println("[PCIe]", hxcore.Gen3PowerOffHint())
 			} else if hint := g.Link.Gen3DisplayHint(last, bdf); hint != "" {
-				fmt.Println("[Gen3]", hint)
+				fmt.Println("[PCIe]", hint)
 			}
 		}
 		return true
 	}
 
-	found, trained, trErrs, err := hxcore.TrainPcieGen3(func(format string, args ...any) {
+	found, trained, trErrs, err := hxcore.TrainPCIe(target, delay, func(format string, args ...any) {
 		fmt.Printf(format, args...)
 	})
-	if found == 0 {
+	if found == 0 && err == nil {
 		msg := "No NVIDIA CMP 40HX found via nvlddmkm RM escapes"
-		fmt.Println("[Gen3]", msg)
+		fmt.Println("[PCIe]", msg)
 		for _, e := range trErrs {
 			fmt.Println("  transport:", e)
 		}
@@ -370,16 +425,19 @@ func gen3Main(statusOnly bool) bool {
 		return false
 	}
 	if err != nil {
-		fmt.Printf("[Gen3] FAILED: %v\n", err)
-		status := "FAILED: " + err.Error()
+		fmt.Printf("[PCIe] FAILED: %v\n", err)
+		for _, reason := range hxcore.PCIePauses() {
+			fmt.Println("[PCIe]", reason)
+		}
+		status := "FAILED: " + strings.ReplaceAll(err.Error(), "\nGPU ", "\nFAILED: GPU ")
 		if rebootNeeded {
 			status += " (RMPcieLinkSpeed=0x5 was just added, shut down fully and boot through 40HX Unlock)"
 		}
 		_ = hxcore.WriteGen3Status(status)
 		return false
 	}
-	summary := fmt.Sprintf("SUCCESS: %d/%d CMP 40HX GPU(s) trained to PCIe Gen3 (8.0 GT/s)", trained, found)
-	fmt.Println("[Gen3]", summary)
+	summary := fmt.Sprintf("SUCCESS: %d/%d CMP 40HX GPU(s) reached PCIe Gen%d or higher", trained, found, target)
+	fmt.Println("[PCIe]", summary)
 	_ = hxcore.WriteGen3Status(summary)
 	return true
 }
