@@ -96,8 +96,10 @@ The notice asking for manual boot-order setup uses an information icon.
     and recovery steps.
 14. For supported ASUS boards, the installer prepares V19 in memory from
     the original dump. It accepts two stock ROM digests and the corresponding
-    V19 images. The default profile disables GSP. An active `1F06` or `1F07`
-    swap can request GSP on. The rollback record covers both policies.
+    V19 images. The optional J1 DP++ profile supports passive DP to HDMI
+    adapters. Both profiles disable GSP by default and can request GSP on
+    after a swap to `1F06` or `1F07`. Switching between V19 and DP++ keeps
+    the GSP setting and the original rollback record.
 
 ## Returning to a boot manager (grub / Limine / rEFInd)
 

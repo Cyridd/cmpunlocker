@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Adapted from cat3399/cmp40hx-display-unlock 4312b98. See LICENSE.
+# J1 DP++ data from caot60002/cmp40hx-dpplus v1.2.1 (7a82b69). See LICENSE.
 """Prepare a software VBIOS override for ASUS CG161P REV. 2.00. Never flash this image."""
 
 import argparse
@@ -29,6 +30,24 @@ OUTPUTS_BY_STOCK = {
         "v19": "b295b4acd7bfca82d3da5f86e55f896d4733e609009b1d0aa371d856c5355aec",
     },
 }
+
+# Key each DP++ variant by the verified V19 from which it is derived.
+DPPLUS_BY_V19 = {
+    EXPECTED_V19_SHA256: "8664544fdca8c0f7212a1a8a8cbef1bbb3e93b5a46b99ae410ea3ca595e6e4d9",
+    "b295b4acd7bfca82d3da5f86e55f896d4733e609009b1d0aa371d856c5355aec":
+        "468425115652b02dbedd3ffeee053b74351da4e2fd4f9ec3e709f058946e2ad7",
+}
+
+DPPLUS_EDITS = (
+    (0x53EF, "0f00000000000000", "620f000220006204"),
+    (0x5929, "3a", "33"),
+    (0x594A, "3a", "33"),
+    (0x5968, "3d3e3f3a", "3f3f3f33"),
+    (0x5975, "05050505", "0a0a0a00"),
+    (0x5989, "3d3e3f3a", "3f3f3f33"),
+    (0x5996, "05050505", "0a0a0a00"),
+    (0x59B7, "40", "20"),
+)
 
 ROM_SEGMENTS = [
     ("ROM[0]", 0x00000, 0x0F400),
@@ -98,7 +117,26 @@ def stock_image(data: bytes) -> bytes:
     return _stock_and_outputs(data)[0]
 
 
+def dpplus_image(v19: bytes) -> bytearray:
+    expected = DPPLUS_BY_V19.get(hashlib.sha256(v19).hexdigest())
+    if len(v19) != EXPECTED_LEN or expected is None:
+        raise ValueError("J1 DP++ requires a known ASUS V19 image")
+    raw = bytearray(v19)
+    for offset, before, after in DPPLUS_EDITS:
+        patch_block(raw, offset, before, after, "J1 DP++")
+    _, start, end = ROM_SEGMENTS[0]
+    fix_sum8(raw, start, end)
+    for name, start, end in ROM_SEGMENTS:
+        if sum(raw[start:end]) & 0xff:
+            raise ValueError(f"Invalid {name} checksum after J1 DP++ edits")
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("Unexpected J1 DP++ digest")
+    return raw
+
+
 def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
+    if profile == "dpplus":
+        return dpplus_image(patch_vbios(stock_bytes))
     if profile not in ("v16", "v17", "v19"):
         raise ValueError(f"Unsupported profile: {profile}")
 
@@ -314,15 +352,15 @@ def profile_edits(profile: str):
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Patch stock ASUS CMP 40HX VBIOS to V19 (J5 HDMI 2.0b + J1 Native DP 1.4a), V17, or V16"
+        description="Prepare an ASUS CMP 40HX software VBIOS override from a stock dump"
     )
     ap.add_argument("-i", "--input", required=True, type=Path, help="Path to user-dumped stock CMP 40HX VBIOS (.bin/.rom)")
     ap.add_argument("-o", "--output", required=True, type=Path, help="Path to write patched software-override VBIOS")
     ap.add_argument(
         "--profile",
-        choices=("v19", "v17", "v16"),
+        choices=("v19", "dpplus", "v17", "v16"),
         default="v19",
-        help="Target patch profile (default: v19 = J5 HDMI 2.0b + J1 Native DP 1.4a)",
+        help="Use v19 for native J1 DP or J5 HDMI (default), dpplus for passive J1 DP to HDMI",
     )
     ap.add_argument(
         "--pure-dvid",
@@ -331,6 +369,8 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    if args.pure_dvid and args.profile == "dpplus":
+        ap.error("--pure-dvid conflicts with --profile dpplus")
     profile = "v16" if args.pure_dvid else args.profile
     try:
         with args.input.open("rb") as file:

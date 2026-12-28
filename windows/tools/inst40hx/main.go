@@ -131,10 +131,10 @@ func main() {
 			os.Exit(1)
 		}
 		return
-	case displayStock, displaySwap, displayGSP, displayOff, displayStatus:
+	case displayStock, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP, displayOff, displayStatus:
 		var image []byte
 		if imageIndex >= 0 {
-			image, err = readDisplayImage(os.Args[imageIndex+1])
+			image, err = readDisplayProfile(os.Args[imageIndex+1], cmd)
 			if err != nil {
 				reportDisplay("", err)
 				os.Exit(1)
@@ -335,6 +335,8 @@ func printHelp() {
 	fmt.Println("         40HXInstaller.exe -display-enable <rom|v19>       #", tr("experimental ASUS display, GSP off", "экспериментальные видеовыходы ASUS, GSP выкл.", "实验性 ASUS 显示输出，关闭 GSP"))
 	fmt.Println("         40HXInstaller.exe -display-enable-swap <rom|v19>  #", tr("active 1F06/1F07 driver only", "только с работающим драйвером 1F06/1F07", "仅适用于已启动的 1F06/1F07 驱动"))
 	fmt.Println("         40HXInstaller.exe -display-enable-swap-gsp <rom|v19> #", tr("V19 with GSP on for active 1F06/1F07", "V19 с GSP для активного 1F06/1F07", "仅为已启用的 1F06/1F07 设置 V19 并开启 GSP"))
+	fmt.Println("         40HXInstaller.exe -display-enable-dpplus <rom|v19> #", tr("J1 passive DP to HDMI, 1F0B/1F06/1F07, GSP off", "J1, пассивный DP → HDMI, 1F0B/1F06/1F07, GSP выкл.", "J1 被动式 DP 转 HDMI，1F0B/1F06/1F07，关闭 GSP"))
+	fmt.Println("         40HXInstaller.exe -display-enable-dpplus-gsp <rom|v19> #", tr("J1 passive DP to HDMI, 1F06/1F07, GSP on", "J1, пассивный DP → HDMI, 1F06/1F07, GSP вкл.", "J1 被动式 DP 转 HDMI，1F06/1F07，开启 GSP"))
 	fmt.Println("         40HXInstaller.exe -display-status                 #", tr("check EFI, driver and V19 without a monitor", "проверить EFI, драйвер и V19 без монитора", "无需显示器即可检查 EFI、驱动和 V19"))
 	fmt.Println("         40HXInstaller.exe -display-disable                #", tr("restore display settings", "вернуть настройки видеовыходов", "还原显示设置"))
 	fmt.Println(tr("         40HXInstaller.exe -devid-swap  # enable auto DEVID swap (36 SM->RTX 2070, 34 SM->RTX 2060S)", "         40HXInstaller.exe -devid-swap  # включить авто-свап DEVID (36 SM->RTX 2070, 34 SM->RTX 2060S)", "        40HXInstaller.exe -devid-swap  # 启用自动 DEVID 切换 (36 SM->RTX 2070, 34 SM->RTX 2060S)"))

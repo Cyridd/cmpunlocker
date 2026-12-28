@@ -125,6 +125,8 @@ sudo ./install.sh --no-download
   a matching stock VBIOS and populated J5 or J1. It requires the current FULL EFI
   and disables GSP by default. For an active `1F06` or `1F07` swap with
   `CC_0302` and a working NVIDIA driver, V19 can request GSP on.
+  [J1 DP++ for passive DP to HDMI adapters](../windows/README.md#passive-displayport-to-hdmi-on-j1)
+  follows the same GSP policy on all three IDs.
   The [hardware reports](research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
   describe output on `1F07` (36 SMs). The `1F06` profile (34 SMs) and
   physical output on the second ROM from #51 still need confirmation.

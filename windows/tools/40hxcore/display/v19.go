@@ -67,7 +67,32 @@ func editV19(image []byte) error {
 	if string(image[pcir:pcir+8]) != "PCIR\xde\x10\x0b\x1f" {
 		return errors.New("expected PCI 10de:1f0b")
 	}
-	for _, edit := range v19Edits {
+	return applyEdits(image, v19Edits[:], false)
+}
+
+// PrepareDPPlus only accepts a known DP++ image or input accepted by PrepareV19.
+// A normal V19 installation never opts in based on the file contents.
+func PrepareDPPlus(data []byte) ([]byte, error) {
+	if _, plus := baseV19(imageDigest(data)); plus {
+		return data, nil
+	}
+	v19, err := PrepareV19(data)
+	if err != nil {
+		return nil, err
+	}
+	want := dpPlusByV19[imageDigest(v19)]
+	image := bytes.Clone(v19)
+	if err := applyEdits(image, dpPlusEdits[:], true); err != nil {
+		return nil, err
+	}
+	if want == "" || imageDigest(image) != want {
+		return nil, errors.New("unexpected J1 DP++ SHA-256 for this V19 image")
+	}
+	return image, nil
+}
+
+func applyEdits(image []byte, edits []romEdit, firstOnly bool) error {
+	for _, edit := range edits {
 		at := image[edit.offset:]
 		if !bytes.HasPrefix(at, []byte(edit.before)) {
 			return fmt.Errorf("unexpected %s at %#x", edit.label, edit.offset)
@@ -80,8 +105,7 @@ func editV19(image []byte) error {
 		for _, b := range data[:len(data)-1] {
 			sum += b
 		}
-		switch i {
-		case 0, 2, 3:
+		if i == 0 || !firstOnly && (i == 2 || i == 3) {
 			data[len(data)-1] = -sum
 		}
 		if sum+data[len(data)-1] != 0 {

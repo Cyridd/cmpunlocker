@@ -170,8 +170,10 @@ included. Keep the original dump and never flash the output.
 | --- | --- |
 | Reference stock | `980b52f4220b63acab1f8d34ef018157c16a293402711a6a98cebf215ea9a7b4` |
 | Reference V19 | `dfe7ed94af32ba160c79ca43cbbfd66d9cb77dbb5741d1772b27299b0f838e84` |
+| Reference V19 DP++ | `8664544fdca8c0f7212a1a8a8cbef1bbb3e93b5a46b99ae410ea3ca595e6e4d9` |
 | #51 stock | `da1bf8b337ccf3a45228dd22b2e6576adf3940f598bf2c9acf191c53acfb5981` |
 | #51 V19 | `b295b4acd7bfca82d3da5f86e55f896d4733e609009b1d0aa371d856c5355aec` |
+| #51 V19 DP++ | `468425115652b02dbedd3ffeee053b74351da4e2fd4f9ec3e709f058946e2ad7` |
 
 The two public dumps in issue #51 were checked offline on Linux on
 2026-12-27. For both [90.06.67.00.06](https://github.com/Cyridd/cmpunlocker/issues/51#issuecomment-8086295545)
@@ -188,27 +190,54 @@ second variant remains unconfirmed.
 V19 restores connector and HPD tables, display clock curves, TMDS drive
 settings and the J1 DisplayPort calibration tables. The generator also
 retains V16 and V17 for offline comparisons on the reference ROM only.
-The installer accepts the original dump or V19 and installs only V19.
+The installer accepts the original dump or V19. The DP++ option also
+accepts a matching prebuilt DP++ image.
 Its [edit table](../../windows/tools/40hxcore/display/v19_generated.go)
 comes from the Python generator. Python is optional at installation time.
 
 The [Windows profile](../../windows/tools/40hxcore/display/profile.go) stores
 previous DWORDs and absent values in `CMP40HXDisplayBackupV1` in the adapter's
-class key. Status checks and rollback expect the installed V19 digest.
+class key. Status checks and rollback accept either the recorded V19 or
+its exact DP++ counterpart under the recorded GSP policy.
 Backups without a digest refer to the reference V19. For swapped IDs the
 backup also records the active device ID.
 Rollback checks that ID against the saved slot and its PCI device, even if
-the driver failed to start. The installer refuses a pre-existing `vbios`, backup, `RmDisableGsp`,
+the driver failed to start. A fresh installation refuses a pre-existing `vbios`, backup, `RmDisableGsp`,
 `RmDisableDisplay` or `EdidLock`. By default it sets `RmDisableGspLoad=1` and
 `EnableGpuFirmware=0`. For a swapped ID the GSP-on option removes
 `RmDisableGspLoad` and sets `EnableGpuFirmware=1`. The backup records this
 choice so that rollback can detect independent changes. An older backup
 without the GSP flag refers to the default profile.
-Both profiles adjust HDCP offload, display power management
+All profiles adjust HDCP offload, display power management
 and I2C validation, and clear a forced `DevicesConnected` value while active.
 The reference project reports a crash with `RmDisableGsp=1` on driver 616.56.
 The installer never writes that key. The registry override persists until
 rollback, even after a cold boot.
+
+### J1 with a passive DisplayPort to HDMI adapter
+
+The [DP++ edits from caot60002](https://github.com/caot60002/cmp40hx-dpplus/blob/7a82b6917e5a48879bca77121524109fd5830eae/dpplus.patch)
+add a TMDS entry at DCB slot 4 and change seven blocks between `0x5929`
+and `0x59B7`. The generator recomputes the first segment checksum and
+checks all five segments. Offline testing on Linux on 2026-12-28 produced
+the same SHA-256 in Go and Python for each ROM variant. Each DP++ image
+differs from its base V19 at 24 byte positions, including the checksum.
+
+The [standalone utility](https://github.com/caot60002/cmp40hx-dpplus/blob/7a82b6917e5a48879bca77121524109fd5830eae/DPPlus.cs#L50-L64)
+changes only the software `vbios` value when switching profiles. The
+installer preserves that layout so an existing backup remains usable.
+The upstream [hardware results](https://github.com/caot60002/cmp40hx-dpplus/releases/tag/v1.1.0)
+cover `1F0B` and `1F07`. Sources consulted on 2026-12-28.
+
+A separate Windows test with the standalone utility on `1F07` and the
+reference `.06` ROM produced stable output through J1 for about 12 hours.
+That test predates the installer integration. A later report also confirmed
+output with GSP enabled on `1F07`. The installer uses the same DP++ image
+for both GSP settings. Switching between V19 and DP++ preserves the GSP
+setting recorded in the backup. Physical DP++ output on `1F06` and on
+the `.04` ROM variant still needs confirmation.
+
+### Native DisplayPort on Linux
 
 The reference [Linux experiment](https://github.com/cat3399/cmp40hx-display-unlock/blob/4312b98896bf1a982a5256d29884c97b0601764b/docs/05-linux-control-experiment.md)
 used `nouveau` with `NvGspRm=0` and `NvBios=` after EFI initialization.

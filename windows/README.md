@@ -79,7 +79,7 @@ assembles a package into `release-fork/` from the following inputs:
 - `tools/uninstall40x/` - component-level cleanup and restore (`40HXUninstaller.exe`).
 - `tools/check40x/` - read-mostly status and diagnostic tool (`40HXCheck.exe`).
 - `tools/inst40hx/embed/40HXUNLK.EFI` - the UEFI unlock application.
-- [`display/`](display/) - VBIOS preparation, Windows display diagnostics and the MIT notice from cat3399's project.
+- [`display/`](display/) - VBIOS preparation, Windows display diagnostics and the MIT notices for V19 and DP++.
 - [`release-files/`](release-files/) - documents and helpers that ship alongside
   the binaries, including `make_usb_efi.bat` for a FAT32 unlock USB,
   [EFI_RECOVERY.md](release-files/EFI_RECOVERY.md) and the package README.
@@ -295,11 +295,12 @@ access and a working recovery boot entry available.
    the package folder. **Never flash a generated V19 image.**
 3. Run **40HXInstaller** as Administrator. Select **Experimental ASUS video
    outputs (V19)**. Leave the DEVID box clear, even after a swap. Leave
-   **V19 with GSP on** clear for the default profile. Click **Install
-   selected** and open your original `.rom` or `.bin` file.
+   **V19 with GSP on** clear for the default profile. For a passive DP to
+   HDMI adapter on J1, also select [**J1 DP++**](#passive-displayport-to-hdmi-on-j1).
+   Click **Install selected** and open your original `.rom` or `.bin` file.
 4. Wait for the result and **Status rescan complete**. Resolve any errors
-   before restarting. Shut down fully. Connect one monitor directly to J1
-   with a DisplayPort cable or to J5 with a passive DVI-D to HDMI adapter.
+   before restarting. Shut down fully. Connect one monitor to J1 with the
+   selected cable or adapter, or to J5 with a passive DVI-D to HDMI adapter.
    Select that input on the monitor, then power on through **40HX Unlock**.
 5. Start at 1080p60. Check for a stable picture in Windows. If the screen
    stays black, use the backup GPU to [check the setup](#check-the-setup-without-a-monitor)
@@ -307,16 +308,41 @@ access and a working recovery boot entry available.
 
 The installer builds V19 in memory without Python. It accepts a 327,168-byte
 stock Option ROM, a 1,047,040-byte dump with two identical ROM copies, or a
-previously generated V19. It checks [both supported SHA-256 pairs](../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#software-image-and-windows-settings)
+previously generated V19. It checks the [supported SHA-256 hashes](../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#software-image-and-windows-settings)
 and rejects unknown images. Keep the original dump if the hash is unknown.
 Use the installer and uninstaller from the same package, especially for the
 second ROM in [#51](https://github.com/Cyridd/cmpunlocker/issues/51).
+
+### Passive DisplayPort to HDMI on J1
+
+Use **J1 DP++ (passive DP to HDMI)** for an adapter or cable that relies
+on the GPU to send HDMI signaling over J1. Leave DP++ clear for a native
+DisplayPort monitor, an active DP to HDMI converter or J5.
+
+GSP is off by default on `1F0B`, `1F06` and `1F07`. On an active `1F06` or
+`1F07` swap, select both **J1 DP++** and **V19 with GSP on** to request GSP.
+Physical output on `1F06` still needs testing.
+
+To switch between DP++ and standard V19, select video outputs and keep
+the current GSP setting. Check **J1 DP++** for the passive adapter or
+clear it to return to standard V19.
+Leave unrelated components clear. Click **Install selected** and choose
+the same original dump or its standard V19 each time. The installer changes
+only the software `vbios` value for this switch and keeps the original backup.
+Shut down fully and connect the monitor before powering on.
+To remove the entire display profile, use **Restore display settings**.
+
+If [CMP40HX-DPPlus](https://github.com/caot60002/cmp40hx-dpplus/tree/v1.2.1)
+already enabled the adapter, start with **Check display setup**. A matching
+`J1 DP++` result needs no reinstall. The installer recognizes the verified
+DP++ image for the V19 recorded in the backup. With older installers such
+as v3.2.1, restore standard V19 in the standalone utility before rollback.
 
 ### Choose the GSP setting
 
 The default V19 profile disables GSP. On an already swapped `1F06` or
 `1F07`, **V19 with GSP on** requests `EnableGpuFirmware=1` and removes
-`RmDisableGspLoad`. To change an existing profile, restore it first, then
+`RmDisableGspLoad`. To change the GSP setting, restore the profile first, then
 apply V19 again with the desired setting. Check the running firmware with
 `nvidia-smi -q` after a cold boot.
 
@@ -337,6 +363,8 @@ From the extracted folder, use one command in elevated PowerShell. Replace
 | Stock `1F0B`, GSP off | `.\40HXInstaller.exe -display-enable .\original.rom` |
 | Swapped `1F06` or `1F07`, GSP off | `.\40HXInstaller.exe -display-enable-swap .\original.rom` |
 | Swapped `1F06` or `1F07`, GSP on | `.\40HXInstaller.exe -display-enable-swap-gsp .\original.rom` |
+| Passive J1 DP to HDMI on `1F0B`, `1F06` or `1F07`, GSP off | `.\40HXInstaller.exe -display-enable-dpplus .\original.rom` |
+| Passive J1 DP to HDMI on `1F06` or `1F07`, GSP on | `.\40HXInstaller.exe -display-enable-dpplus-gsp .\original.rom` |
 
 A swapped card needs an enabled `DEVID.CFG` and 3D controller class
 `CC_0302`. Windows assigns the new ID a different driver instance. Both EFI
@@ -351,7 +379,10 @@ works with Python 3.9+ and a new output filename outside the package.
 
 ```powershell
 python .\display\patch_vbios.py --input ..\original.rom --output ..\v19.bin
+python .\display\patch_vbios.py --profile dpplus --input ..\original.rom --output ..\dpplus.bin
 ```
+
+Only the DP++ option accepts a prebuilt DP++ image.
 
 ### Check the setup without a monitor
 
@@ -398,7 +429,7 @@ and check link stability. See the [board results and limits](../docs/research/CM
 ### Roll back the display profile
 
 Click **Restore display settings** or run `.\40HXInstaller.exe -display-disable`
-as Administrator before changing the V19 policy, switching device IDs or
+as Administrator before changing GSP, switching device IDs or
 replacing the driver. Cold-boot again. The command clears the ESP opt-in and restores the saved values, including an
 absent GSP setting. Removing the EFI component also attempts this cleanup.
 If a setting changed independently, the installer keeps the backup and
@@ -477,6 +508,8 @@ run `.\40HXInstaller.exe -gen3-status -log .\pcie-status.txt` and open
 40HXInstaller.exe -display-enable <rom|v19>          # stock 1F0B, GSP off
 40HXInstaller.exe -display-enable-swap <rom|v19>     # swapped ID, GSP off
 40HXInstaller.exe -display-enable-swap-gsp <rom|v19> # swapped ID, GSP on
+40HXInstaller.exe -display-enable-dpplus <rom|v19>   # passive J1 DP to HDMI, 1F0B/1F06/1F07, GSP off
+40HXInstaller.exe -display-enable-dpplus-gsp <rom|v19> # passive J1 DP to HDMI, 1F06/1F07, GSP on
 40HXInstaller.exe -display-status                 # check EFI, driver and V19 without a monitor
 40HXInstaller.exe -display-disable           # restore saved display settings
 40HXInstaller.exe -devid-swap     # enable automatic PCI Device ID swap

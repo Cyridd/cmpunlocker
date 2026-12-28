@@ -10,14 +10,46 @@ import (
 )
 
 func (d Device) CheckRegistry(store Store) error {
+	_, err := d.RegistryMode(store)
+	return err
+}
+
+func (d Device) RegistryMode(store Store) (Mode, error) {
+	mode, _, err := d.inspectRegistry(store)
+	return mode, err
+}
+
+func (d Device) inspectRegistry(store Store) (Mode, string, error) {
 	record, err := readBackup(store)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	if record == nil || record.device != d {
-		return errors.New("no matching display backup for this driver")
+		return 0, "", errors.New("no matching display backup for this driver")
 	}
-	for name, want := range settings(record.gsp) {
+	if err := checkSettings(store, record.gsp); err != nil {
+		return 0, "", err
+	}
+	image, err := store.Read("vbios")
+	if err != nil {
+		return 0, "", err
+	}
+	digest := imageDigest(image)
+	if !record.matchesImage(digest) {
+		return 0, "", errors.New("missing or modified V19 software image")
+	}
+	mode := V19
+	if digest != record.digest {
+		mode = DPPlus
+	}
+	if record.gsp {
+		mode |= V19GSP
+	}
+	return mode, record.digest, nil
+}
+
+func checkSettings(store Store, gsp bool) error {
+	for name, want := range settings(gsp) {
 		got, err := store.Read(name)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", name, err)
@@ -34,13 +66,6 @@ func (d Device) CheckRegistry(store Store) error {
 		if value != nil {
 			return fmt.Errorf("conflicting display setting %s", name)
 		}
-	}
-	image, err := store.Read("vbios")
-	if err != nil {
-		return err
-	}
-	if imageDigest(image) != record.digest {
-		return errors.New("missing or modified V19 software image")
 	}
 	return nil
 }

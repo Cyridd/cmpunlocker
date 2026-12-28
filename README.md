@@ -140,12 +140,16 @@ The [Windows display profile](windows/README.md#experimental-asus-display-output
 combines an optional Rust EFI stage with a software VBIOS override and NVIDIA
 driver settings. It requires one ASUS CG161P REV. 2.00 with populated connectors,
 the current FULL EFI and a matching stock VBIOS dump. In **40HXInstaller**,
-select **Experimental ASUS video outputs (V19)** and open the original dump.
-The installer prepares V19 in memory without Python. Keep a second GPU and a
+select **Experimental ASUS video outputs (V19)**.
+For a passive DisplayPort to HDMI adapter on J1, also select
+[**J1 DP++**](windows/README.md#passive-displayport-to-hdmi-on-j1).
+Click **Install selected** and open the original dump. The installer
+prepares the image in memory without Python. Keep a second GPU and a
 recovery boot entry available.
 
 Display output is off by default. V19 normally disables GSP. A card already
-using `1F06` or `1F07` can opt in to GSP. [Community tests](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
+using `1F06` or `1F07` can opt in to GSP with or without DP++.
+[Community tests](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
 report a picture on `1F07` with GSP enabled. Physical output on `1F06`
 still needs testing.
 

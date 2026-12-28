@@ -56,6 +56,55 @@ func ValidImage(image []byte) bool {
 	return knownV19(imageDigest(image))
 }
 
+// The backup identifies the base V19, including when the standalone DP++
+// utility has switched only the vbios value. The two ROM families never mix.
+func baseV19(digest string) (base string, plus bool) {
+	if knownV19(digest) {
+		return digest, false
+	}
+	for v19, dpPlus := range dpPlusByV19 {
+		if digest == dpPlus {
+			return v19, true
+		}
+	}
+	return "", false
+}
+
+type Mode uint8
+
+var (
+	ErrRestoreRequired = errors.New("restore the previous display profile first")
+	ErrROMMismatch     = errors.New("the selected ROM does not match the installed V19")
+)
+
+// The software image and the driver's GSP policy are independent.
+const (
+	V19       Mode = 0
+	V19GSP    Mode = 1
+	DPPlus    Mode = 2
+	DPPlusGSP      = DPPlus | V19GSP
+)
+
+func (m Mode) IsDPPlus() bool   { return m&DPPlus != 0 }
+func (m Mode) GSPEnabled() bool { return m&V19GSP != 0 }
+
+func (d Device) validateImage(image []byte, mode Mode) (string, error) {
+	if d.Policy() == "" {
+		return "", errors.New("unsupported display device")
+	}
+	if mode > DPPlusGSP {
+		return "", errors.New("unsupported display profile")
+	}
+	base, plus := baseV19(imageDigest(image))
+	if mode.IsDPPlus() && !plus {
+		return "", errors.New("J1 DP++ requires a verified DP++ image")
+	}
+	if !mode.IsDPPlus() && (plus || base == "") {
+		return "", errors.New("expected the 327168-byte ASUS V19 software image")
+	}
+	return base, nil
+}
+
 // The adapter binds each name to its expected registry type. Nil means absent.
 type Store interface {
 	Read(name string) ([]byte, error)
@@ -119,13 +168,41 @@ func (d Device) Enable(store Store, image []byte, setPolicy func(bool) error) er
 }
 
 func (d Device) EnableProfile(store Store, image []byte, gsp bool, setPolicy func(bool) error) error {
-	if d.Policy() == "" {
-		return errors.New("unsupported display device")
+	mode := V19
+	if gsp {
+		mode = V19GSP
 	}
-	if !ValidImage(image) {
-		return errors.New("expected the 327168-byte ASUS V19 software image")
+	return d.Install(store, image, mode, setPolicy)
+}
+
+func (d Device) Install(store Store, image []byte, mode Mode, setPolicy func(bool) error) error {
+	if _, err := d.validateImage(image, mode); err != nil {
+		return err
 	}
-	return d.applyProfile(store, image, gsp, setPolicy)
+	return d.applyProfile(store, image, mode.GSPEnabled(), setPolicy)
+}
+
+// SwitchDPPlus changes one registry value under the display lock. Retain the
+// initial backup so either recognized image can be removed after interruption.
+func (d Device) SwitchDPPlus(store Store, image []byte, mode Mode) error {
+	base, err := d.validateImage(image, mode)
+	if err != nil {
+		return err
+	}
+	current, saved, err := d.inspectRegistry(store)
+	if err != nil {
+		return err
+	}
+	if mode.GSPEnabled() != current.GSPEnabled() || (!current.IsDPPlus() && !mode.IsDPPlus()) {
+		return ErrRestoreRequired
+	}
+	if base != saved {
+		return ErrROMMismatch
+	}
+	if current == mode {
+		return nil
+	}
+	return writeVerified(store, "vbios", image)
 }
 
 func apply(store Store, image []byte, setPolicy func(bool) error) error {
@@ -158,9 +235,8 @@ func (d Device) applyProfile(store Store, image []byte, gsp bool, setPolicy func
 		}
 		previous[name] = old
 	}
-	// Older backups always refer to the reference V19. Keep their format
-	// for that image and bind other installations to their exact digest.
-	if digest := imageDigest(image); digest != v19SHA256 && knownV19(digest) {
+	// Legacy backups omit the digest for the reference V19.
+	if digest, _ := baseV19(imageDigest(image)); digest != "" && digest != v19SHA256 {
 		previous["$vbios"] = []byte(digest)
 	}
 	if gsp {
@@ -195,6 +271,11 @@ type displayBackup struct {
 	device   Device
 	digest   string
 	gsp      bool
+}
+
+func (record *displayBackup) matchesImage(digest string) bool {
+	base, _ := baseV19(digest)
+	return base != "" && base == record.digest
 }
 
 func readBackup(store Store) (*displayBackup, error) {
@@ -264,7 +345,7 @@ func (d Device) Restore(store Store) error {
 	if err != nil {
 		return err
 	}
-	if image != nil && imageDigest(image) != record.digest {
+	if image != nil && !record.matchesImage(imageDigest(image)) {
 		return errors.New("vbios changed since installation, preserving the image and backup")
 	}
 	return restore(store, record.previous, image, settings(record.gsp))

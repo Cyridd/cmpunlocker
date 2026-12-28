@@ -90,6 +90,7 @@ type guiState struct {
 	lastScan                                 []statusItem
 	ckEfi, ckGen3, ckRebar                   *walk.CheckBox
 	ckDevid, ckDisplay, ckDisplayGSP, ckGen2 *walk.CheckBox
+	ckDPPlus                                 *walk.CheckBox
 	pbDisplayCheck, pbDisplayOff             *walk.PushButton
 	ckGsp, ckFast, ckAspm                    *walk.CheckBox
 	ckPerf                                   *walk.CheckBox
@@ -138,6 +139,7 @@ func (st *guiState) refreshTexts() {
 		st.ckGsp.SetText(tr("Disable GSP (optional)", "Отключить GSP (необязательно)", "关闭 GSP（可选）"))
 		st.ckDisplay.SetText(tr("Experimental ASUS video outputs (V19)", "Видеовыходы ASUS (V19)", "实验性 ASUS 显示输出 (V19)"))
 		st.ckDisplayGSP.SetText(tr("V19 with GSP on (1F06/1F07 only)", "V19 с GSP (только 1F06/1F07)", "V19 启用 GSP (仅 1F06/1F07)"))
+		st.ckDPPlus.SetText(tr("J1 DP++ (passive DP to HDMI)", "J1 DP++ (пассивный DP → HDMI)", "J1 DP++（被动式 DP 转 HDMI）"))
 		st.pbDisplayCheck.SetText(tr("Check display setup", "Проверить видеовыходы", "检查显示配置"))
 		st.pbDisplayOff.SetText(tr("Restore display settings", "Вернуть настройки видеовыходов", "还原显示设置"))
 		st.ckFast.SetText(tr("Power: disable Fast Startup", "Питание: отключить быстрый запуск", "电源: 关闭快速启动"))
@@ -167,14 +169,29 @@ func (st *guiState) refreshPCIeTarget() {
 
 func (st *guiState) displaySelection() {
 	enabled := st.ckDisplay.Checked()
-	st.ckDisplayGSP.SetEnabled(enabled)
 	if !enabled {
 		st.ckDisplayGSP.SetChecked(false)
+		st.ckDPPlus.SetChecked(false)
 	}
+	st.ckDisplayGSP.SetEnabled(enabled)
+	st.ckDPPlus.SetEnabled(enabled)
 	if enabled {
 		st.ckGsp.SetChecked(false)
 	}
 	st.ckGsp.SetEnabled(!enabled)
+}
+
+func displayChoice(gsp, dpPlus bool) string {
+	switch {
+	case gsp && dpPlus:
+		return displayDPPlusGSP
+	case gsp:
+		return displayGSP
+	case dpPlus:
+		return displayDPPlus
+	default:
+		return displayAuto
+	}
 }
 
 // devidNotice explains the manual steps when the user ticks the DEVID swap box.
@@ -189,7 +206,7 @@ func (st *guiState) devidNotice() {
 }
 
 // Keep modal dialogs on the GUI thread and validate V19 before any installation.
-func (st *guiState) selectDisplayImage(changeID bool) []byte {
+func (st *guiState) selectDisplayImage(changeID bool, action string) []byte {
 	title := tr("40HX Display", "Видеовыходы 40HX", "40HX 显示输出")
 	if changeID {
 		msgbox(title, tr(
@@ -199,10 +216,17 @@ func (st *guiState) selectDisplayImage(changeID bool) []byte {
 		return nil
 	}
 	gsp := tr("GSP will be disabled.", "GSP будет отключён.", "将关闭 GSP。")
-	if st.ckDisplayGSP.Checked() {
+	if action == displayGSP || action == displayDPPlusGSP {
 		gsp = tr("GSP will be enabled. Requires active 1F06 or 1F07. Physical output on 1F06 is unverified.",
 			"GSP будет включён. Нужен активный 1F06 или 1F07. Изображение на 1F06 пока не проверено.",
 			"将开启 GSP，需要已启用的 1F06 或 1F07。尚未验证 1F06 的实际显示输出。")
+	} else if action == displayDPPlus {
+		gsp = tr("GSP will be disabled. Physical output on 1F06 is unverified.",
+			"GSP будет отключён. Изображение на 1F06 пока не проверено.",
+			"将关闭 GSP。尚未验证 1F06 的实际显示输出。")
+	}
+	if action == displayDPPlus || action == displayDPPlusGSP {
+		gsp = tr("J1 DP++ requires a passive DP to HDMI adapter. ", "Для J1 DP++ нужен пассивный переходник DP → HDMI. ", "J1 DP++ 需要被动式 DP 转 HDMI 适配器。") + gsp
 	}
 	if !msgboxYesNo(title, fmt.Sprintf(tr(
 		"Only for ASUS CG161P REV. 2.00 with populated ports. Select your original dump or a V19 image. The installer prepares V19 in memory and changes HDCP settings. %s\n\nKeep another GPU and a recovery boot entry available. Continue?",
@@ -219,7 +243,7 @@ func (st *guiState) selectDisplayImage(changeID bool) []byte {
 	if !accepted {
 		return nil
 	}
-	image, err := readDisplayImage(dialog.FilePath)
+	image, err := readDisplayProfile(dialog.FilePath, action)
 	if err != nil {
 		reportDisplay("", err)
 		return nil
@@ -413,7 +437,9 @@ func runGUI() {
 						Layout: Grid{Columns: 2},
 						Children: []Widget{
 							CheckBox{AssignTo: &st.ckDisplay, OnClicked: st.displaySelection},
-							CheckBox{AssignTo: &st.ckDisplayGSP, Enabled: false},
+							CheckBox{AssignTo: &st.ckDisplayGSP, Enabled: false, OnClicked: st.displaySelection},
+							CheckBox{AssignTo: &st.ckDPPlus, Enabled: false, OnClicked: st.displaySelection},
+							HSpacer{},
 							PushButton{AssignTo: &st.pbDisplayCheck, OnClicked: func() { st.displayAction(displayStatus) }},
 							PushButton{AssignTo: &st.pbDisplayOff, OnClicked: func() { st.displayAction(displayOff) }},
 						},
@@ -426,26 +452,27 @@ func runGUI() {
 									return
 								}
 								sel := map[string]bool{
-									"efi":        st.ckEfi.Checked(),
-									"gen3":       st.ckGen3.Checked(),
-									"gen2":       st.ckGen2.Checked(),
-									"displayGSP": st.ckDisplayGSP.Checked(),
-									"devid":      st.ckDevid.Checked(),
-									"rebar":      st.ckRebar.Checked(),
-									"gsp":        st.ckGsp.Checked(),
-									"fast":       st.ckFast.Checked(),
-									"aspm":       st.ckAspm.Checked(),
-									"perf":       st.ckPerf.Checked(),
+									"efi":   st.ckEfi.Checked(),
+									"gen3":  st.ckGen3.Checked(),
+									"gen2":  st.ckGen2.Checked(),
+									"devid": st.ckDevid.Checked(),
+									"rebar": st.ckRebar.Checked(),
+									"gsp":   st.ckGsp.Checked(),
+									"fast":  st.ckFast.Checked(),
+									"aspm":  st.ckAspm.Checked(),
+									"perf":  st.ckPerf.Checked(),
 								}
 								var image []byte
+								var action string
 								if st.ckDisplay.Checked() {
-									image = st.selectDisplayImage(sel["devid"])
+									action = displayChoice(st.ckDisplayGSP.Checked(), st.ckDPPlus.Checked())
+									image = st.selectDisplayImage(sel["devid"], action)
 									if image == nil {
 										st.end()
 										return
 									}
 								}
-								go st.installSelected(sel, image)
+								go st.installSelected(sel, action, image)
 							}},
 							PushButton{AssignTo: &st.pbFull, OnClicked: func() {
 								target := pcieTarget(st.ckGen2.Checked())
@@ -547,7 +574,7 @@ func runGUI() {
 	st.mw.Run()
 }
 
-func (st *guiState) installSelected(sel map[string]bool, displayImage []byte) {
+func (st *guiState) installSelected(sel map[string]bool, action string, displayImage []byte) {
 	defer st.end()
 	st.setActionsEnabled(false)
 	defer st.setActionsEnabled(true)
@@ -573,10 +600,6 @@ func (st *guiState) installSelected(sel map[string]bool, displayImage []byte) {
 	}
 	if displayImage != nil {
 		if efiOK && !sel["devid"] {
-			action := displayAuto
-			if sel["displayGSP"] {
-				action = displayGSP
-			}
 			message, err := displayOption(action, displayImage)
 			if err != nil {
 				if onlyDisplay {

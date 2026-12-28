@@ -194,40 +194,42 @@ func (target DisplayTarget) open(access uint32) (registry.Key, error) {
 	return key, nil
 }
 
-func (target DisplayTarget) Enable(image []byte, gsp bool, setPolicy func(bool) error) error {
+func (target DisplayTarget) openForUpdate() (registry.Key, error) {
 	current, err := CurrentDisplayTarget()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if current != target {
-		return errors.New(T("display device changed during setup", "видеокарта сменилась во время установки", "安装过程中显示设备发生了变化"))
+		return 0, errors.New(T("display device changed during setup", "видеокарта сменилась во время установки", "安装过程中显示设备发生了变化"))
 	}
-	key, err := target.open(registry.SET_VALUE)
+	return target.open(registry.SET_VALUE)
+}
+
+func (target DisplayTarget) Enable(image []byte, mode display.Mode, setPolicy func(bool) error) error {
+	key, err := target.openForUpdate()
 	if err != nil {
 		return err
 	}
 	defer key.Close()
-	return target.Device.EnableProfile(displayStore{key}, image, gsp, setPolicy)
+	return target.Device.Install(displayStore{key}, image, mode, setPolicy)
 }
 
-func (target DisplayTarget) CheckRegistry() (gsp bool, err error) {
-	key, err := target.open(0)
+func (target DisplayTarget) SwitchDPPlus(image []byte, mode display.Mode) error {
+	key, err := target.openForUpdate()
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer key.Close()
-	store := displayStore{key}
-	if err := target.Device.CheckRegistry(store); err != nil {
-		return false, err
-	}
-	policy, err := store.Read("EnableGpuFirmware")
+	return target.Device.SwitchDPPlus(displayStore{key}, image, mode)
+}
+
+func (target DisplayTarget) CheckRegistry() (display.Mode, error) {
+	key, err := target.open(0)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	if len(policy) != 4 || binary.LittleEndian.Uint32(policy) > 1 {
-		return false, errors.New("invalid EnableGpuFirmware")
-	}
-	return binary.LittleEndian.Uint32(policy) == 1, nil
+	defer key.Close()
+	return target.Device.RegistryMode(displayStore{key})
 }
 
 func utcHardwareClock() (bool, error) {

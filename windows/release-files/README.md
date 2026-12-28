@@ -59,7 +59,9 @@ entry. V19 changes HDCP settings and can cause a black screen.
 2. In GPU-Z, select the ASUS card and save its original BIOS outside the
    package folder. **Never flash the generated image.**
 3. Run **40HXInstaller** as Administrator. Select **Experimental ASUS video
-   outputs (V19)**, leave DEVID clear, click **Install selected** and choose
+   outputs (V19)** and leave DEVID clear. For a passive DP to HDMI adapter
+   on J1, also select **J1 DP++ (passive DP to HDMI)**. Leave DP++ clear for
+   native DisplayPort, active converters and J5. Click **Install selected** and choose
    the original `.rom` or `.bin`. The installer checks the ROM hash and
    builds V19 in memory. No Python installation is needed. An existing
    supported V19 also works.
@@ -76,9 +78,18 @@ GSP on** is optional. A [community report](https://github.com/Cyridd/cmpunlocker
 describes output on `1F07` with GSP enabled. The monitor connection sequence
 also changed. Physical output on `1F06` remains unverified.
 
+For J1 DP++ with GSP off on `1F0B`, `1F06` or `1F07`, run
+`.\40HXInstaller.exe -display-enable-dpplus .\original.rom`. On `1F06` or
+`1F07`, select both **J1 DP++** and **V19 with GSP on** or run
+`.\40HXInstaller.exe -display-enable-dpplus-gsp .\original.rom` to request GSP.
+To switch back to standard V19, clear DP++, keep video outputs selected
+and use the same GSP setting and original dump. Both modes share the backup.
+If the standalone DP++ utility already enabled the adapter and **Check
+display setup** reports J1 DP++, no reinstall is needed.
+
 For command-line setup, pass the original dump to `-display-enable` on
 `1F0B`. Use `-display-enable-swap` or `-display-enable-swap-gsp` on an
-already swapped card. To change profiles, IDs or drivers, click **Restore
+already swapped card. Before changing GSP, IDs or drivers, click **Restore
 display settings** or run `.\40HXInstaller.exe -display-disable` as
 Administrator and cold-boot. For an EFI-only update, leave DEVID and
 display clear and keep ReBAR checked if already in use.
@@ -88,7 +99,8 @@ to restore the profile. The [setup and recovery guide](https://github.com/Cyridd
 covers EFI logs and optional Python diagnostics.
 
 The display tools and EFI sequence adapt [cat3399's work](https://github.com/cat3399/cmp40hx-display-unlock/tree/4312b98896bf1a982a5256d29884c97b0601764b)
-under the MIT license included in `display/LICENSE`.
+and the J1 DP++ edits come from [caot60002's DP++ profile](https://github.com/caot60002/cmp40hx-dpplus/blob/v1.2.1/dpplus.patch).
+Both MIT notices are in `display/LICENSE`.
 
 ## After enabling DEVID swap
 
