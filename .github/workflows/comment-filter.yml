@@ -1,0 +1,45 @@
+name: Comment filter
+
+on:
+  issue_comment:
+    types: [created, edited]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/comment-filter.yml', '.github/scripts/**']
+  pull_request:
+    paths: ['.github/workflows/comment-filter.yml', '.github/scripts/**']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name != 'issue_comment'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/scripts -p 'test_comment_filter.py' -v
+
+  moderate:
+    if: github.event_name == 'issue_comment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: comment-filter-${{ github.event.comment.id }}
+    steps:
+      # issue_comment uses the default branch SHA, including on fork PRs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Minimize PowerShell download-and-run spam
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -B .github/scripts/comment_filter.py
