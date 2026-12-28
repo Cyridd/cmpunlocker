@@ -134,6 +134,32 @@ It does not require anything from this repository and does not apply or
 change the unlock. It has its own license (GPL-3.0-or-later) and its own
 validation notes: [driver support and hardware validation](https://github.com/Cyridd/cmp-voltage/blob/main/docs/hardware.md).
 
+## Downstream research on Turing GPUs
+
+My [CMP 40HX tests](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md#extended-volatile-fuse-shadow-unlocks-december-24-2026)
+showed that a card with 34 active SMs could be unlocked to run CUDA workloads on all 36.
+physicsdolphin's [nv-uefi-unlocker](https://github.com/physicsdolphin/nv-uefi-unlocker)
+[credits my cmpunlocker](https://github.com/physicsdolphin/nv-uefi-unlocker/blob/8b528958149ffa090df59bb74e07084ff2cfde00/docs/cmp-fuse-shadow.md?plain=1#L1018-L1022)
+for the method of distinguishing disabled units from those marked as defective.
+Its independent Rust implementation extends this work to other Turing GPUs.
+
+In a [community test on one RTX 2070 SUPER](https://github.com/physicsdolphin/nv-uefi-unlocker/blob/8b528958149ffa090df59bb74e07084ff2cfde00/docs/evidence/d358-1e84-2070s-tpc/Phase-2-46SM.md),
+CUDA used 46 SMs, up from 40. With the compute unlock enabled in both runs,
+the six extra SMs raised median PyTorch throughput for 4096 × 4096 matrix
+multiplication by 5.8% in FP16 and 11.2% in FP32.
+
+In [another community test, on one RTX 2060 Mobile](https://github.com/physicsdolphin/nv-uefi-unlocker/issues/342),
+CUDA used 36 SMs, up from 30, matching the SM count of an RTX 2070. An INT/FP32
+kernel gave identical results on all 36 SMs, and 3.6 million FP16 256 × 256
+matrix products were bit-identical.
+
+At the same power limit of about 88 W, with the tensor unlock enabled in both
+configurations, FP16 transformer block training was 7–8% faster and 4096 × 4096
+FP32 matrix multiplication about 12% faster. FP16 matrix multiplication gained
+13–17% with FP16 accumulation but lost 3–5% with FP32 accumulation, where the
+clock dropped from about 920 to 750 MHz. These results include only one 36 SM
+run so far.
+
 ## Experimental ASUS display output
 
 The [Windows display profile](windows/README.md#experimental-asus-display-output)
