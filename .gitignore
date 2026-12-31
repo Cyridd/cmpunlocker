@@ -22,6 +22,8 @@ linux/preboot/kernel/*.mod.c
 linux/preboot/kernel/.*.cmd
 linux/preboot/kernel/Module.symvers
 linux/preboot/kernel/modules.order
+linux/preboot/kernel/*.mk
+linux/preboot/kernel/*.mod.S
 
 # Python helper bytecode.
 __pycache__/
