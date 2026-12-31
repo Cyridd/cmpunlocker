@@ -78,24 +78,24 @@ func (g *guiLog) Write(p []byte) (int, error) {
 }
 
 type guiState struct {
-	mw                                       *walk.MainWindow
-	log                                      *guiLog
-	teLog                                    *walk.TextEdit
-	tip                                      *walk.Label
-	langBox                                  *walk.ComboBox
-	langLabel                                *walk.Label
-	gbInstall, gbGen3, gbLog                 *walk.GroupBox
-	lblGen3Info                              *walk.Label
-	busyBy                                   string
-	lastScan                                 []statusItem
-	ckEfi, ckGen3, ckRebar      *walk.CheckBox
-	ckDevid, ckDisplay, ckGen2  *walk.CheckBox
+	mw                           *walk.MainWindow
+	log                          *guiLog
+	teLog                        *walk.TextEdit
+	tip                          *walk.Label
+	langBox                      *walk.ComboBox
+	langLabel                    *walk.Label
+	gbInstall, gbGen3, gbLog     *walk.GroupBox
+	lblGen3Info                  *walk.Label
+	busyBy                       string
+	lastScan                     []statusItem
+	ckEfi, ckGen3, ckRebar       *walk.CheckBox
+	ckDevid, ckDisplay, ckGen2   *walk.CheckBox
 	pbDisplayCheck, pbDisplayOff *walk.PushButton
-	ckGsp, ckFast, ckAspm                    *walk.CheckBox
-	ckPerf                                   *walk.CheckBox
-	pbInstall, pbFull                        *walk.PushButton
-	pbGen3Now, pbGen3Status                  *walk.PushButton
-	pbGen3Disable                            *walk.PushButton
+	ckGsp, ckFast, ckAspm        *walk.CheckBox
+	ckPerf                       *walk.CheckBox
+	pbInstall, pbFull            *walk.PushButton
+	pbGen3Now, pbGen3Status      *walk.PushButton
+	pbGen3Disable                *walk.PushButton
 }
 
 func (st *guiState) sync(f func()) {

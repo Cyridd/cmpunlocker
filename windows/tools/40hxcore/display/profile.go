@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	Backup           = "CMP40HXDisplayBackupV1"
-	Policy           = "DISPLAY.CFG"
-	Enabled          = "CMP40HX_DISPLAY_V1=1\n"
-	Disabled         = "CMP40HX_DISPLAY_V1=0\n"
+	Backup            = "CMP40HXDisplayBackupV1"
+	Policy            = "DISPLAY.CFG"
+	Enabled           = "CMP40HX_DISPLAY_V1=1\n"
+	Disabled          = "CMP40HX_DISPLAY_V1=0\n"
 	V19Size           = 327168
 	RTX2070Size       = 328192
 	MaxVbiosSize      = RTX2070Size
