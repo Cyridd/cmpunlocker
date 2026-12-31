@@ -12,6 +12,13 @@ from pathlib import Path
 
 FULL_DUMP_LEN = 0xFFA00
 EXPECTED_LEN = 0x4FE00  # 327,168 bytes
+RTX2070_OPTROM_LEN = 0x50200  # 328,192 bytes
+RTX2070_FULL_SHA256 = "ad8495fd3b7589627e8a16d4308381ef3f9b045314cf6e2007db419ec1e24e3b"
+RTX2070_OPTROM_SHA256 = "a8285770f7596da6aa0aa517580e2ed4a563fa44024852f6d24dbe468741ca8a"
+RTX2070_SEGMENTS = [
+    ("ROM[0]", 0x00000, 0x0F400),
+    ("ROM[1]", 0x0F400, 0x20200),
+]
 EXPECTED_STOCK_SHA256 = "980b52f4220b63acab1f8d34ef018157c16a293402711a6a98cebf215ea9a7b4"
 EXPECTED_V17_SHA256 = "6cf7c283cc58fcd564076a9f3056d0814d0e6f75c3431ab71ff6cd76ff32643a"
 EXPECTED_V19_SHA256 = "dfe7ed94af32ba160c79ca43cbbfd66d9cb77dbb5741d1772b27299b0f838e84"
@@ -134,7 +141,49 @@ def dpplus_image(v19: bytes) -> bytearray:
     return raw
 
 
+def extract_rtx2070_optrom(data: bytes) -> bytes:
+    """Extract and verify the unmodified ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS Option ROM.
+
+    Accepts either the full 1,047,040-byte TechPowerUp ROM (222744.rom) or an
+    already-extracted 328,192-byte Option ROM. Never modifies any bytes.
+    """
+    if len(data) == FULL_DUMP_LEN:
+        full_digest = hashlib.sha256(data).hexdigest()
+        if full_digest != RTX2070_FULL_SHA256:
+            raise ValueError(
+                f"Unsupported retail RTX 2070 full ROM (SHA256={full_digest}, "
+                f"expected ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS 222744.rom)"
+            )
+        primary = data[0x28600 : 0x28600 + RTX2070_OPTROM_LEN]
+        if primary != data[0xA1600 : 0xA1600 + RTX2070_OPTROM_LEN]:
+            raise ValueError("The two RTX 2070 Option ROM copies differ")
+        data = primary
+    if len(data) != RTX2070_OPTROM_LEN:
+        raise ValueError(
+            "Expected the 1047040-byte ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS ROM "
+            "(222744.rom) or its 328192-byte Option ROM"
+        )
+    if data[0:2] != b"\x55\xaa":
+        raise ValueError("Missing 0x55AA Option ROM signature")
+    pcir = struct.unpack_from("<H", data, 0x18)[0]
+    if data[pcir : pcir + 4] != b"PCIR":
+        raise ValueError("Missing PCIR header")
+    vid, did = struct.unpack_from("<HH", data, pcir + 4)
+    if (vid, did) != (0x10DE, 0x1F07):
+        raise ValueError(f"Unexpected PCI {vid:04X}:{did:04X} (expected 10DE:1F07 RTX 2070)")
+    for name, s, e in RTX2070_SEGMENTS:
+        c = sum(data[s:e]) & 0xFF
+        if c != 0:
+            raise RuntimeError(f"RTX 2070 {name} checksum verification failed (sum8=0x{c:02x})")
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != RTX2070_OPTROM_SHA256:
+        raise ValueError(f"Unsupported RTX 2070 Option ROM (SHA256={digest})")
+    return bytes(data)
+
+
 def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
+    if profile == "rtx2070":
+        return bytearray(extract_rtx2070_optrom(stock_bytes))
     if profile == "dpplus":
         return dpplus_image(patch_vbios(stock_bytes))
     if profile not in ("v16", "v17", "v19"):
@@ -358,9 +407,9 @@ def main() -> int:
     ap.add_argument("-o", "--output", required=True, type=Path, help="Path to write patched software-override VBIOS")
     ap.add_argument(
         "--profile",
-        choices=("v19", "dpplus", "v17", "v16"),
+        choices=("rtx2070", "v19", "dpplus", "v17", "v16"),
         default="v19",
-        help="Use v19 for native J1 DP or J5 HDMI (default), dpplus for passive J1 DP to HDMI",
+        help="Use rtx2070 for ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS (222744.rom, recommended), v19 for stock dump J1 DP/J5 HDMI, dpplus for stock dump J1 DP++",
     )
     ap.add_argument(
         "--pure-dvid",

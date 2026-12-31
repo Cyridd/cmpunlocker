@@ -8,11 +8,14 @@ import (
 )
 
 func TestDPPlusSelection(t *testing.T) {
-	if displayChoice(false, false) != displayAuto || displayChoice(true, false) != displayGSP ||
-		displayChoice(false, true) != displayDPPlus || displayChoice(true, true) != displayDPPlusGSP {
+	if displayChoice(false) != displayAuto || displayChoice(true) != displayNoGSP {
 		t.Fatal("unexpected display checkbox combination")
 	}
-	cmd, index, err := installerCommand([]string{"-lang", "ru", "-display-enable-dpplus", "stock image.rom", "-elevated"})
+	cmd, index, err := installerCommand([]string{"-display-enable-nogsp", "222744.rom"})
+	if err != nil || cmd != displayNoGSP || index != 1 {
+		t.Fatal(cmd, index, err)
+	}
+	cmd, index, err = installerCommand([]string{"-lang", "ru", "-display-enable-dpplus", "stock image.rom", "-elevated"})
 	if err != nil || cmd != displayDPPlus || index != 3 {
 		t.Fatal(cmd, index, err)
 	}

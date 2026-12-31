@@ -45,7 +45,7 @@ func (s displayStore) Read(name string) ([]byte, error) {
 		return nil, err
 	}
 	if name == display.Backup || name == "vbios" {
-		if kind != registry.BINARY || n == 0 || n > display.V19Size {
+		if kind != registry.BINARY || n == 0 || n > display.MaxVbiosSize {
 			return nil, registry.ErrUnexpectedType
 		}
 		value, _, err := s.key.GetBinaryValue(name)

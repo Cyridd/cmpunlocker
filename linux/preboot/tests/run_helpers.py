@@ -46,6 +46,7 @@ modprobe() {
         echo 0 > sys/module/cmp40_preboot/parameters/unlock_error
         echo N > sys/module/cmp40_preboot/parameters/resources_retained
         echo Y > sys/module/cmp40_preboot/parameters/gen3_ready
+        echo Y > sys/module/cmp40_preboot/parameters/display_ready
     fi
 }
 """
@@ -90,7 +91,24 @@ with tempfile.TemporaryDirectory(prefix="cmp40-unlock-conflict-") as directory:
         cwd=directory, capture_output=True, text=True, check=False,
     )
     assert res.returncode != 0 and "cannot be combined" in res.stderr, res
-print("Manual unlock helper: optional NVIDIA load and Gen3 options passed")
+    res = subprocess.run(
+        ["bash", "-c", mocks + unlock, "unlock.sh", "--gpu", "0000:01:00.0", "--display"],
+        cwd=directory, capture_output=True, text=True, check=False,
+    )
+    assert res.returncode != 0 and "--display requires --gen3" in res.stderr, res
+
+with tempfile.TemporaryDirectory(prefix="cmp40-unlock-display-test-") as directory:
+    root = Path(directory)
+    gpu = "0000:01:00.0"
+    device = root / "sys/bus/pci/devices" / gpu
+    device.mkdir(parents=True)
+    (device / "vendor").write_text("0x10de\n")
+    (device / "device").write_text("0x1f0b\n")
+    subprocess.run(["bash", "-c", mocks + unlock, "unlock.sh", "--gpu", gpu, "--gen3", "--display"],
+                   cwd=root, capture_output=True, text=True, check=True)
+    calls = (root / "calls").read_text().splitlines()
+    assert calls[0].startswith("cmp40_preboot ") and "gen3=1" in calls[0] and "display=1" in calls[0], calls
+print("Manual unlock helper: optional NVIDIA load, Gen3 and display options passed")
 
 # Exercise the Gen2 shell preflight without a GPU or a loadable kernel module.
 gen2 = (source.parent / "gen2.sh").read_text()

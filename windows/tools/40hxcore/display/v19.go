@@ -3,6 +3,7 @@ package display
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -13,6 +14,52 @@ import (
 type romEdit struct {
 	offset               int
 	before, after, label string
+}
+
+var rtx2070Segments = [...]struct{ start, end int }{
+	{0x00000, 0x0F400},
+	{0x0F400, 0x20200},
+}
+
+// PrepareRTX2070 extracts and verifies the unmodified 328,192-byte Option ROM
+// from the retail ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS dump (222744.rom) or an
+// already-extracted Option ROM. Never modifies any bytes.
+func PrepareRTX2070(data []byte) ([]byte, error) {
+	var rom []byte
+	switch len(data) {
+	case FullDumpSize:
+		if fmt.Sprintf("%x", sha256.Sum256(data)) != rtx2070FullSHA256 {
+			return nil, errors.New("unsupported full ROM for RTX 2070 EVO V2")
+		}
+		rom = data[0x28600 : 0x28600+RTX2070Size]
+		if !bytes.Equal(rom, data[0xa1600:0xa1600+RTX2070Size]) {
+			return nil, errors.New("the two RTX 2070 Option ROM copies differ")
+		}
+	case RTX2070Size:
+		rom = data
+	default:
+		return nil, fmt.Errorf("expected %d or %d bytes for RTX 2070 EVO V2 ROM", RTX2070Size, FullDumpSize)
+	}
+	if string(rom[:2]) != "\x55\xaa" {
+		return nil, errors.New("invalid RTX 2070 Option ROM signature")
+	}
+	pcir := int(binary.LittleEndian.Uint16(rom[0x18:]))
+	if pcir+8 > len(rom) || string(rom[pcir:pcir+8]) != "PCIR\xde\x10\x07\x1f" {
+		return nil, errors.New("expected PCI 10de:1f07 in RTX 2070 Option ROM")
+	}
+	for i, seg := range rtx2070Segments {
+		var sum byte
+		for _, b := range rom[seg.start:seg.end] {
+			sum += b
+		}
+		if sum != 0 {
+			return nil, fmt.Errorf("RTX 2070 Option ROM segment %d checksum failed", i)
+		}
+	}
+	if rtx2070ImageDigest(rom) != rtx2070SHA256 {
+		return nil, errors.New("unexpected RTX 2070 Option ROM SHA-256")
+	}
+	return bytes.Clone(rom), nil
 }
 
 func stockROM(data []byte) ([]byte, error) {

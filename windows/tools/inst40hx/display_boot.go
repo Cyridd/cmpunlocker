@@ -26,6 +26,7 @@ func displayPolicySupported(image []byte) bool {
 
 const (
 	displayStock     = "-display-enable"
+	displayNoGSP     = "-display-enable-nogsp"
 	displaySwap      = "-display-enable-swap"
 	displayAuto      = "display-gui"
 	displayGSP       = "-display-enable-swap-gsp"
@@ -76,7 +77,7 @@ func readDisplayImage(path string) ([]byte, error) {
 
 func readDisplayProfile(path, action string) ([]byte, error) {
 	if path == "" {
-		return nil, errors.New(tr("Select an original ASUS dump or V19 image.", "Выберите исходный дамп ASUS или образ V19.", "请选择原始 ASUS 转储或 V19 映像。"))
+		return nil, errors.New(tr("Select the ASUS RTX 2070 EVO V2 ROM (222744.rom) or a legacy ASUS dump / V19 image.", "Выберите ROM ASUS RTX 2070 EVO V2 (222744.rom) или оригинальный дамп ASUS / V19.", "请选择 ASUS RTX 2070 EVO V2 ROM (222744.rom) 或旧版 ASUS 原始转储 / V19 映像。"))
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -87,16 +88,49 @@ func readDisplayProfile(path, action string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	prepare, label := display.PrepareV19, "V19"
 	if action == displayDPPlus || action == displayDPPlusGSP {
-		prepare, label = display.PrepareDPPlus, "V19 DP++"
+		v19, err := display.PrepareDPPlus(image)
+		if err != nil {
+			return nil, fmt.Errorf("%s %w", tr("Invalid ASUS dump or V19 image.", "Неверный дамп ASUS или образ V19.", "ASUS 转储或 V19 映像无效。"), err)
+		}
+		fmt.Printf("[Display] Verified V19 DP++ in memory, SHA-256=%x\n", sha256.Sum256(v19))
+		return v19, nil
 	}
-	v19, err := prepare(image)
+	if rtx, err := display.PrepareRTX2070(image); err == nil {
+		fmt.Printf("[Display] Verified retail RTX 2070 EVO V2 Option ROM in memory, SHA-256=%x\n", sha256.Sum256(rtx))
+		return rtx, nil
+	}
+	if action == displayNoGSP {
+		return nil, errors.New(tr("Invalid ASUS RTX 2070 EVO V2 ROM (expected 222744.rom or its 328,192-byte Option ROM).", "Неверный ROM ASUS RTX 2070 EVO V2 (требуется 222744.rom или его Option ROM 328 192 байт).", "ASUS RTX 2070 EVO V2 ROM 无效（需要 222744.rom 或其 328,192 字节 Option ROM）。"))
+	}
+	v19, err := display.PrepareV19(image)
 	if err != nil {
-		return nil, fmt.Errorf("%s %w", tr("Invalid ASUS dump or V19 image.", "Неверный дамп ASUS или образ V19.", "ASUS 转储或 V19 映像无效。"), err)
+		return nil, fmt.Errorf("%s %w", tr("Invalid ASUS RTX 2070 EVO V2 ROM (222744.rom) or legacy ASUS dump / V19 image.", "Неверный ROM ASUS RTX 2070 EVO V2 (222744.rom) или дамп ASUS / образ V19.", "ASUS RTX 2070 EVO V2 ROM (222744.rom) 或旧版 ASUS 转储 / V19 映像无效。"), err)
 	}
-	fmt.Printf("[Display] Verified %s in memory, SHA-256=%x\n", label, sha256.Sum256(v19))
+	fmt.Printf("[Display] Verified legacy V19 in memory, SHA-256=%x\n", sha256.Sum256(v19))
 	return v19, nil
+}
+
+func displayModeForImage(action string, device display.Device, image []byte) (display.Mode, error) {
+	if display.ValidRTX2070Image(image) {
+		if device.Policy() == "" {
+			return 0, fmt.Errorf("unsupported device DEV_%s", device)
+		}
+		switch action {
+		case displayNoGSP:
+			return display.RTX2070Minimal, nil
+		case displayAuto, displayStock:
+			return display.RTX2070GSP, nil
+		case displaySwap, displayGSP:
+			if device == display.Stock {
+				return 0, fmt.Errorf(tr("DEV_%s does not match this command. Use -display-enable for 1F0B or -display-enable-swap after completing the swap and driver setup.", "DEV_%s не подходит для этой команды. Используйте -display-enable для 1F0B или -display-enable-swap после смены ID и установки драйвера.", "DEV_%s 与命令不匹配。1F0B 请用 -display-enable，完成 ID 切换和驱动安装后请用 -display-enable-swap。"), device)
+			}
+			return display.RTX2070GSP, nil
+		default:
+			return 0, fmt.Errorf("unsupported RTX 2070 display action %s", action)
+		}
+	}
+	return displayMode(action, device)
 }
 
 func displayMode(action string, device display.Device) (display.Mode, error) {
@@ -161,7 +195,9 @@ func displayOption(action string, image []byte) (string, error) {
 		mode, regErr := target.CheckRegistry()
 		regName := tr("V19 / RM settings", "Настройки V19 / RM", "V19 / RM 设置")
 		if regErr == nil {
-			if mode.IsDPPlus() {
+			if mode.IsRTX2070() {
+				regName = tr("RTX 2070 VBIOS (minimal)", "VBIOS RTX 2070 (минимальный)", "RTX 2070 VBIOS（精简）")
+			} else if mode.IsDPPlus() {
 				regName += " / J1 DP++"
 			}
 			if mode.GSPEnabled() {
@@ -191,9 +227,9 @@ func displayOption(action string, image []byte) (string, error) {
 		if result != nil {
 			return fmt.Sprintf("DEV_%s\n%s", target.Device, passed), result
 		}
-		return fmt.Sprintf(tr("DEV_%s passed the EFI, driver and V19 checks. A monitor is required to test the signal.", "DEV_%s прошёл проверки EFI, драйвера и V19. Для проверки сигнала нужен монитор.", "DEV_%s 已通过 EFI、驱动和 V19 检查。请连接显示器验证信号。"), target.Device) + "\n" + regName, nil
+		return fmt.Sprintf(tr("DEV_%s passed the EFI, driver and VBIOS checks. A monitor is required to test the signal.", "DEV_%s прошёл проверки EFI, драйвера и VBIOS. Для проверки сигнала нужен монитор.", "DEV_%s 已通过 EFI、驱动和 VBIOS 检查。请连接显示器验证信号。"), target.Device) + "\n" + regName, nil
 	}
-	mode, err := displayMode(action, target.Device)
+	mode, err := displayModeForImage(action, target.Device, image)
 	if err != nil {
 		return "", err
 	}
@@ -233,6 +269,16 @@ func displayOption(action string, image []byte) (string, error) {
 		return writeVerified(policyPath, []byte(value))
 	}); err != nil {
 		return "", err
+	}
+	if mode == display.RTX2070GSP {
+		return fmt.Sprintf(tr("Retail RTX 2070 VBIOS override (minimal, GSP on) enabled for DEV_%s. Shut down fully and boot through 40HX Unlock. Native J1 DP / DP++ / J5 and dynamic PCIe Gen3 are configured.",
+			"Программный VBIOS RTX 2070 (минимальный, GSP вкл.) включён для DEV_%s. Полностью выключите ПК и загрузитесь через 40HX Unlock. Настроены нативные J1 DP / DP++ / J5 и динамический PCIe Gen3.",
+			"已为 DEV_%s 启用 RTX 2070 VBIOS 精简配置（GSP 开启）。请完全关机并通过 40HX Unlock 启动，原生 J1 DP / DP++ / J5 和动态 PCIe Gen3 已就绪。"), target.Device), nil
+	}
+	if mode == display.RTX2070Minimal {
+		return fmt.Sprintf(tr("Retail RTX 2070 VBIOS override (minimal, GSP off) enabled for DEV_%s. Shut down fully and boot through 40HX Unlock.",
+			"Программный VBIOS RTX 2070 (минимальный, GSP выкл.) включён для DEV_%s. Полностью выключите ПК и загрузитесь через 40HX Unlock.",
+			"已为 DEV_%s 启用 RTX 2070 VBIOS 精简配置（GSP 关闭）。请完全关机并通过 40HX Unlock 启动。"), target.Device), nil
 	}
 	if mode == display.DPPlusGSP {
 		return fmt.Sprintf(tr("J1 DP++ enabled for DEV_%s with GSP requested. Shut down, connect the passive DP to HDMI adapter and boot through 40HX Unlock. Check the picture and running GSP firmware.",

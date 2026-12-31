@@ -26,7 +26,7 @@ func installerCommand(args []string) (string, int, error) {
 		case "-silent":
 			silent = true
 		case "-elevated":
-		case "-pcie-resume", "-gen3-delay-ms", "-log", "-lang", efiPayloadFlag, displayStock, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP:
+		case "-pcie-resume", "-gen3-delay-ms", "-log", "-lang", efiPayloadFlag, displayStock, displayNoGSP, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP:
 			i++
 			if i == len(args) || strings.TrimSpace(args[i]) == "" || strings.HasPrefix(args[i], "-") {
 				return invalid(arg)
@@ -48,7 +48,7 @@ func installerCommand(args []string) (string, int, error) {
 					return invalid(arg)
 				}
 				customEFI = true
-			case displayStock, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP:
+			case displayStock, displayNoGSP, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP:
 				if cmd != "" {
 					return invalid(arg)
 				}

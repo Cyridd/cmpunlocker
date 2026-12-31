@@ -286,103 +286,78 @@ access and a working recovery boot entry available.
 
 ### Get a picture on one monitor
 
+The default display path uses the unmodified Option ROM extracted in memory
+from the retail ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS` VBIOS (same CG161P Rev.
+2.00 PCB). Download it manually from
+[TechPowerUp VGA BIOS #222744](https://www.techpowerup.com/vgabios/222744/222744)
+([direct `.rom` download](https://www.techpowerup.com/vgabios/222744/222744.rom)).
+It provides native J1 DisplayPort, J1 DP++ (passive DP to HDMI), J5 output,
+0dB fan stop, and dynamic PCIe Gen1/Gen2/Gen3 scaling with a minimal registry
+profile (`vbios` + `EnableGpuFirmware=1`, without extra HDCP/IMP/display
+dwords). **Never flash this image to SPI.**
+
 1. Install the current FULL EFI, disable Fast Startup and boot through
    **40HX Unlock**. Check that the NVIDIA driver starts without Code 43.
-   Start with the stock ID (`1F0B`) if possible. If using a different ID,
+   If using a swapped ID (`1F07` / `1F06`),
    [finish the swap and driver setup first](#after-enabling-devid-swap).
-2. Save the original VBIOS from the ASUS card. In GPU-Z, select that card
-   and use the save button next to **BIOS Version**. Keep the dump outside
-   the package folder. **Never flash a generated V19 image.**
-3. Run **40HXInstaller** as Administrator. Select **Experimental ASUS video
-   outputs (V19)**. Leave the DEVID box clear, even after a swap. Leave
-   **V19 with GSP on** clear for the default profile. For a passive DP to
-   HDMI adapter on J1, also select [**J1 DP++**](#passive-displayport-to-hdmi-on-j1).
-   Click **Install selected** and open your original `.rom` or `.bin` file.
+2. Download `222744.rom` (ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS`, SHA-256
+   `ad8495fd3b7589627e8a16d4308381ef3f9b045314cf6e2007db419ec1e24e3b`) and keep
+   it outside the package folder.
+3. Run **40HXInstaller** as Administrator. Select **ASUS video outputs (RTX
+   2070 VBIOS)**. Leave the DEVID box clear, even after a swap. GSP is enabled
+   by default; select **Disable GSP (optional)** only if CPU-RM (`GSP off`) is
+   needed. Click **Install selected** and open `222744.rom`.
 4. Wait for the result and **Status rescan complete**. Resolve any errors
-   before restarting. Shut down fully. Connect one monitor to J1 with the
-   selected cable or adapter, or to J5 with a passive DVI-D to HDMI adapter.
-   Select that input on the monitor, then power on through **40HX Unlock**.
+   before restarting. Shut down fully. Connect one monitor to J1 (native DP or
+   passive DP to HDMI) or J5 (passive DVI-D to HDMI). Select that input on the
+   monitor, then power on through **40HX Unlock**.
 5. Start at 1080p60. Check for a stable picture in Windows. If the screen
    stays black, use the backup GPU to [check the setup](#check-the-setup-without-a-monitor)
    or [restore the previous settings](#roll-back-the-display-profile).
 
-The installer builds V19 in memory without Python. It accepts a 327,168-byte
-stock Option ROM, a 1,047,040-byte dump with two identical ROM copies, or a
-previously generated V19. It checks the [supported SHA-256 hashes](../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#software-image-and-windows-settings)
-and rejects unknown images. Keep the original dump if the hash is unknown.
-Use the installer and uninstaller from the same package, especially for the
-second ROM in [#51](https://github.com/Cyridd/cmpunlocker/issues/51).
-
-### Passive DisplayPort to HDMI on J1
-
-Use **J1 DP++ (passive DP to HDMI)** for an adapter or cable that relies
-on the GPU to send HDMI signaling over J1. Leave DP++ clear for a native
-DisplayPort monitor, an active DP to HDMI converter or J5.
-
-GSP is off by default on `1F0B`, `1F06` and `1F07`. On an active `1F06` or
-`1F07` swap, select both **J1 DP++** and **V19 with GSP on** to request GSP.
-Physical output on `1F06` still needs testing.
-
-To switch between DP++ and standard V19, select video outputs and keep
-the current GSP setting. Check **J1 DP++** for the passive adapter or
-clear it to return to standard V19.
-Leave unrelated components clear. Click **Install selected** and choose
-the same original dump or its standard V19 each time. The installer changes
-only the software `vbios` value for this switch and keeps the original backup.
-Shut down fully and connect the monitor before powering on.
-To remove the entire display profile, use **Restore display settings**.
-
-If [CMP40HX-DPPlus](https://github.com/caot60002/cmp40hx-dpplus/tree/v1.2.1)
-already enabled the adapter, start with **Check display setup**. A matching
-`J1 DP++` result needs no reinstall. The installer recognizes the verified
-DP++ image for the V19 recorded in the backup. With older installers such
-as v3.2.1, restore standard V19 in the standalone utility before rollback.
-
-### Choose the GSP setting
-
-The default V19 profile disables GSP. On an already swapped `1F06` or
-`1F07`, **V19 with GSP on** requests `EnableGpuFirmware=1` and removes
-`RmDisableGspLoad`. To change the GSP setting, restore the profile first, then
-apply V19 again with the desired setting. Check the running firmware with
-`nvidia-smi -q` after a cold boot.
-
-[Issue #55](https://github.com/Cyridd/cmpunlocker/issues/55) reports a
-picture on `1F07` with GSP enabled and the monitor connected before boot.
-The connection sequence also changed. The report cannot isolate the effect
-of GSP. Physical output on `1F06` still needs testing. See the
-[hardware reports](../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
-reviewed on 2026-12-27.
+The installer verifies `222744.rom` (1,047,040 bytes) or its extracted
+328,192-byte Option ROM in memory without Python. On hardware, this retail
+Option ROM override was verified on Linux with a 36-SM ASUS CMP 40HX swapped to
+`1F07` (cold boot, GSP on and off, J1 DP++ output, automatic Gen3 scaling);
+Windows, 34-SM (`1F06`), and stock `1F0B` testing with `222744.rom` remain
+pending. Legacy stock-ROM V19 and DP++ images are still accepted as a fallback
+(select an original ASUS CMP 40HX dump or V19 image, or use the legacy CLI
+flags below).
 
 ### Command-line setup
 
 From the extracted folder, use one command in elevated PowerShell. Replace
-`.\original.rom` with the path to the saved dump or V19 image.
+`.\222744.rom` with the path to the downloaded RTX 2070 EVO V2 ROM (or
+`.\original.rom` for the legacy stock-ROM V19/DP++ fallback).
 
-| Active ID and desired V19 policy | Command |
+| Desired profile | Command |
 | --- | --- |
-| Stock `1F0B`, GSP off | `.\40HXInstaller.exe -display-enable .\original.rom` |
-| Swapped `1F06` or `1F07`, GSP off | `.\40HXInstaller.exe -display-enable-swap .\original.rom` |
-| Swapped `1F06` or `1F07`, GSP on | `.\40HXInstaller.exe -display-enable-swap-gsp .\original.rom` |
-| Passive J1 DP to HDMI on `1F0B`, `1F06` or `1F07`, GSP off | `.\40HXInstaller.exe -display-enable-dpplus .\original.rom` |
-| Passive J1 DP to HDMI on `1F06` or `1F07`, GSP on | `.\40HXInstaller.exe -display-enable-dpplus-gsp .\original.rom` |
+| Default: retail RTX 2070 VBIOS (minimal, GSP on, `1F0B`/`1F06`/`1F07`) | `.\40HXInstaller.exe -display-enable .\222744.rom` |
+| Retail RTX 2070 VBIOS (minimal, GSP off, `1F0B`/`1F06`/`1F07`) | `.\40HXInstaller.exe -display-enable-nogsp .\222744.rom` |
+| Legacy V19 on swapped `1F06`/`1F07`, GSP off | `.\40HXInstaller.exe -display-enable-swap .\original.rom` |
+| Legacy V19 on swapped `1F06`/`1F07`, GSP on | `.\40HXInstaller.exe -display-enable-swap-gsp .\original.rom` |
+| Legacy V19 J1 DP++ on `1F0B`/`1F06`/`1F07`, GSP off | `.\40HXInstaller.exe -display-enable-dpplus .\original.rom` |
+| Legacy V19 J1 DP++ on `1F06`/`1F07`, GSP on | `.\40HXInstaller.exe -display-enable-dpplus-gsp .\original.rom` |
 
 A swapped card needs an enabled `DEVID.CFG` and 3D controller class
 `CC_0302`. Windows assigns the new ID a different driver instance. Both EFI
 copies must match the selected image. For a signed image, supply the same
 `-efi` argument or sidecar used at installation.
 
-The installer saves the previous driver settings, writes the V19 software
-`vbios` override, changes HDCP offload settings and writes `DISPLAY.CFG`
-last. Protected playback may be unavailable. Full installation and the PCIe
-task leave display output alone. The optional standalone generator still
-works with Python 3.9+ and a new output filename outside the package.
+For the default RTX 2070 profile, the installer saves only the previous GSP
+registry values (`EnableGpuFirmware`, `RmDisableGspLoad`), writes the verified
+328,192-byte software `vbios` override, sets `EnableGpuFirmware=1` (or `0` with
+`-display-enable-nogsp`), and writes `DISPLAY.CFG` last. Legacy V19/DP++
+profiles continue to save and apply the full set of display/HDCP registry
+dwords. Full installation and the PCIe task leave display output alone. The
+optional standalone generator still works with Python 3.9+ and a new output
+filename outside the package.
 
 ```powershell
-python .\display\patch_vbios.py --input ..\original.rom --output ..\v19.bin
+python .\display\patch_vbios.py --profile rtx2070 --input ..\222744.rom --output ..\rtx2070-evo-v2-optrom.bin
+python .\display\patch_vbios.py --profile v19 --input ..\original.rom --output ..\v19.bin
 python .\display\patch_vbios.py --profile dpplus --input ..\original.rom --output ..\dpplus.bin
 ```
-
-Only the DP++ option accepts a prebuilt DP++ image.
 
 ### Check the setup without a monitor
 
@@ -505,13 +480,14 @@ run `.\40HXInstaller.exe -gen3-status -log .\pcie-status.txt` and open
 40HXInstaller.exe -gen3-status    # print link speed, width and BAR1 size (read-only)
 40HXInstaller.exe -gen3-enable    # set RMPcieLinkSpeed and register the task
 40HXInstaller.exe -gen3-disable   # remove the Windows setting and task only
-40HXInstaller.exe -display-enable <rom|v19>          # stock 1F0B, GSP off
-40HXInstaller.exe -display-enable-swap <rom|v19>     # swapped ID, GSP off
-40HXInstaller.exe -display-enable-swap-gsp <rom|v19> # swapped ID, GSP on
-40HXInstaller.exe -display-enable-dpplus <rom|v19>   # passive J1 DP to HDMI, 1F0B/1F06/1F07, GSP off
-40HXInstaller.exe -display-enable-dpplus-gsp <rom|v19> # passive J1 DP to HDMI, 1F06/1F07, GSP on
-40HXInstaller.exe -display-status                 # check EFI, driver and V19 without a monitor
-40HXInstaller.exe -display-disable           # restore saved display settings
+40HXInstaller.exe -display-enable <222744.rom>          # default: RTX 2070 VBIOS (minimal, GSP on; also accepts legacy stock ROM/V19)
+40HXInstaller.exe -display-enable-nogsp <222744.rom>    # RTX 2070 VBIOS (minimal, GSP off)
+40HXInstaller.exe -display-enable-swap <rom|v19>        # swapped ID (RTX 2070 VBIOS or legacy V19)
+40HXInstaller.exe -display-enable-swap-gsp <rom|v19>    # legacy V19 on swapped ID, GSP on
+40HXInstaller.exe -display-enable-dpplus <rom|v19>      # legacy V19 J1 DP++, 1F0B/1F06/1F07, GSP off
+40HXInstaller.exe -display-enable-dpplus-gsp <rom|v19>  # legacy V19 J1 DP++, 1F06/1F07, GSP on
+40HXInstaller.exe -display-status                       # check EFI, driver and VBIOS override without a monitor
+40HXInstaller.exe -display-disable                      # restore saved display settings
 40HXInstaller.exe -devid-swap     # enable automatic PCI Device ID swap
 40HXInstaller.exe -nodevid-swap   # disable the swap
 40HXInstaller.exe -task           # set RMPcieLinkSpeed and register the Gen3 logon task

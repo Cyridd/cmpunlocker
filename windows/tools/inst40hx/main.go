@@ -131,7 +131,7 @@ func main() {
 			os.Exit(1)
 		}
 		return
-	case displayStock, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP, displayOff, displayStatus:
+	case displayStock, displayNoGSP, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP, displayOff, displayStatus:
 		var image []byte
 		if imageIndex >= 0 {
 			image, err = readDisplayProfile(os.Args[imageIndex+1], cmd)
@@ -332,12 +332,13 @@ func printHelp() {
 	fmt.Println(tr("         40HXInstaller.exe -gen3-status # read-only PCIe link status via RM", "         40HXInstaller.exe -gen3-status # статус PCIe через RM (только чтение)", "        40HXInstaller.exe -gen3-status # 通过 RM 只读查询 PCIe 状态"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3-enable # enable RMPcieLinkSpeed=0x5 + logon task", "         40HXInstaller.exe -gen3-enable # включить RMPcieLinkSpeed=0x5 + задачу", "        40HXInstaller.exe -gen3-enable # 启用 RMPcieLinkSpeed=0x5 + 登录任务"))
 	fmt.Println(tr("         40HXInstaller.exe -gen3-disable# remove Windows PCIe task and registry setting only", "         40HXInstaller.exe -gen3-disable# удалить только задачу PCIe и параметр реестра Windows", "        40HXInstaller.exe -gen3-disable# 仅清除 Windows PCIe 注册表设置和任务"))
-	fmt.Println("         40HXInstaller.exe -display-enable <rom|v19>       #", tr("experimental ASUS display, GSP off", "экспериментальные видеовыходы ASUS, GSP выкл.", "实验性 ASUS 显示输出，关闭 GSP"))
-	fmt.Println("         40HXInstaller.exe -display-enable-swap <rom|v19>  #", tr("active 1F06/1F07 driver only", "только с работающим драйвером 1F06/1F07", "仅适用于已启动的 1F06/1F07 驱动"))
-	fmt.Println("         40HXInstaller.exe -display-enable-swap-gsp <rom|v19> #", tr("V19 with GSP on for active 1F06/1F07", "V19 с GSP для активного 1F06/1F07", "仅为已启用的 1F06/1F07 设置 V19 并开启 GSP"))
-	fmt.Println("         40HXInstaller.exe -display-enable-dpplus <rom|v19> #", tr("J1 passive DP to HDMI, 1F0B/1F06/1F07, GSP off", "J1, пассивный DP → HDMI, 1F0B/1F06/1F07, GSP выкл.", "J1 被动式 DP 转 HDMI，1F0B/1F06/1F07，关闭 GSP"))
-	fmt.Println("         40HXInstaller.exe -display-enable-dpplus-gsp <rom|v19> #", tr("J1 passive DP to HDMI, 1F06/1F07, GSP on", "J1, пассивный DP → HDMI, 1F06/1F07, GSP вкл.", "J1 被动式 DP 转 HDMI，1F06/1F07，开启 GSP"))
-	fmt.Println("         40HXInstaller.exe -display-status                 #", tr("check EFI, driver and V19 without a monitor", "проверить EFI, драйвер и V19 без монитора", "无需显示器即可检查 EFI、驱动和 V19"))
+	fmt.Println("         40HXInstaller.exe -display-enable <222744.rom>     #", tr("ASUS display via RTX 2070 VBIOS (minimal, GSP on; also accepts legacy stock ROM/V19)", "видеовыходы ASUS через VBIOS RTX 2070 (минимальный, GSP вкл.; также принимает дамп/V19)", "通过 RTX 2070 VBIOS 启用 ASUS 显示输出（精简，GSP 开启；也兼容旧版原始转储/V19）"))
+	fmt.Println("         40HXInstaller.exe -display-enable-nogsp <222744.rom> #", tr("ASUS display via RTX 2070 VBIOS (minimal, GSP off)", "видеовыходы ASUS через VBIOS RTX 2070 (минимальный, GSP выкл.)", "通过 RTX 2070 VBIOS 启用 ASUS 显示输出（精简，GSP 关闭）"))
+	fmt.Println("         40HXInstaller.exe -display-enable-swap <rom|v19>  #", tr("active 1F06/1F07 driver (RTX 2070 VBIOS or legacy V19)", "активный драйвер 1F06/1F07 (VBIOS RTX 2070 или V19)", "已启动的 1F06/1F07 驱动（RTX 2070 VBIOS 或旧版 V19）"))
+	fmt.Println("         40HXInstaller.exe -display-enable-swap-gsp <rom|v19> #", tr("legacy V19 with GSP on for active 1F06/1F07", "устаревший V19 с GSP для активного 1F06/1F07", "旧版 V19 开启 GSP（仅 1F06/1F07）"))
+	fmt.Println("         40HXInstaller.exe -display-enable-dpplus <rom|v19> #", tr("legacy V19 J1 DP++, 1F0B/1F06/1F07, GSP off", "устаревший V19 J1 DP++, 1F0B/1F06/1F07, GSP выкл.", "旧版 V19 J1 DP++，1F0B/1F06/1F07，关闭 GSP"))
+	fmt.Println("         40HXInstaller.exe -display-enable-dpplus-gsp <rom|v19> #", tr("legacy V19 J1 DP++, 1F06/1F07, GSP on", "устаревший V19 J1 DP++, 1F06/1F07, GSP вкл.", "旧版 V19 J1 DP++，1F06/1F07，开启 GSP"))
+	fmt.Println("         40HXInstaller.exe -display-status                 #", tr("check EFI, driver and VBIOS override without a monitor", "проверить EFI, драйвер и VBIOS без монитора", "无需显示器即可检查 EFI、驱动和 VBIOS 覆盖"))
 	fmt.Println("         40HXInstaller.exe -display-disable                #", tr("restore display settings", "вернуть настройки видеовыходов", "还原显示设置"))
 	fmt.Println(tr("         40HXInstaller.exe -devid-swap  # enable auto DEVID swap (36 SM->RTX 2070, 34 SM->RTX 2060S)", "         40HXInstaller.exe -devid-swap  # включить авто-свап DEVID (36 SM->RTX 2070, 34 SM->RTX 2060S)", "        40HXInstaller.exe -devid-swap  # 启用自动 DEVID 切换 (36 SM->RTX 2070, 34 SM->RTX 2060S)"))
 	fmt.Println(tr("         40HXInstaller.exe -nodevid-swap# disable DEVID swap (keep stock 10de:1f0b)", "         40HXInstaller.exe -nodevid-swap# отключить свап DEVID (оставить стоковый 10de:1f0b)", "        40HXInstaller.exe -nodevid-swap# 关闭 DEVID 切换 (保持原生 10de:1f0b)"))

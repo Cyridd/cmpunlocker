@@ -11,8 +11,9 @@ import unittest
 from fetch_artifacts import MANIFEST, inputs
 from generate_v67 import extract_member
 from prepare import (PAYLOAD, FULL_NAME, ZERO_NAME, AUDIT_NAME, AUDIT_GATES, AUDIT_SHA256,
-                     AUDIT_TAIL_OFFSET, AUDIT_TAIL_END, audit_payload, checked,
-                     selector_payloads)
+                     DISPLAY_NAME, DISPLAY_GATES, DISPLAY_SHA256,
+                     AUDIT_TAIL_OFFSET, AUDIT_TAIL_END, audit_payload, display_payload,
+                     checked, selector_payloads)
 
 
 class PayloadTests(unittest.TestCase):
@@ -23,6 +24,10 @@ class PayloadTests(unittest.TestCase):
         header = (MANIFEST.parents[1] / "kernel/asset_hashes.h").read_text()
         digest = ",".join(f"0x{byte:02x}" for byte in bytes.fromhex(AUDIT_SHA256))
         self.assertIn(f'{{"{AUDIT_NAME}",64000,{{{digest}}}}}', "".join(header.split()))
+        self.assertEqual(manifest["cmp40hx_payloads"][DISPLAY_NAME], DISPLAY_SHA256)
+        self.assertEqual(tuple(int(g, 16) for g in manifest["display_gates"]), DISPLAY_GATES)
+        disp_digest = ",".join(f"0x{byte:02x}" for byte in bytes.fromhex(DISPLAY_SHA256))
+        self.assertIn(f'{{"{DISPLAY_NAME}",64000,{{{disp_digest}}}}}', "".join(header.split()))
 
     def test_control_changes_only_selector_bytes(self):
         full = PAYLOAD.read_bytes()
@@ -40,6 +45,8 @@ class PayloadTests(unittest.TestCase):
                 selector_payloads(data)
             with self.assertRaises(ValueError):
                 audit_payload(data)
+            with self.assertRaises(ValueError):
+                display_payload(data)
 
     def test_audit_payload_extends_only_gate_chain(self):
         full = PAYLOAD.read_bytes()
@@ -62,6 +69,24 @@ class PayloadTests(unittest.TestCase):
             self.assertEqual(audit[offset:offset + 4], full[offset:offset + 4])
         with self.assertRaises(ValueError):
             audit_payload(audit[:1])
+
+    def test_display_payload_extends_only_gate_chain(self):
+        full = PAYLOAD.read_bytes()
+        disp = display_payload(full)
+        self.assertEqual(len(disp), 64000)
+        self.assertEqual(disp[:AUDIT_TAIL_OFFSET], full[:AUDIT_TAIL_OFFSET])
+        stride = 0x30
+        for index, gate in enumerate(DISPLAY_GATES):
+            block = struct.unpack_from("<12I", disp, AUDIT_TAIL_OFFSET + index * stride)
+            self.assertEqual(block, (0xffffffff, 0xcbd, 0x10aa, 0xcbd, 0, 0, 0,
+                                     gate, 0xcbd, 0x1f89, 0, 0))
+        tail_offset = AUDIT_TAIL_OFFSET + stride * len(DISPLAY_GATES)
+        tail = full[AUDIT_TAIL_OFFSET:AUDIT_TAIL_END]
+        self.assertEqual(disp[tail_offset:tail_offset + len(tail)], tail)
+        self.assertEqual(disp[tail_offset + len(tail):],
+                         full[tail_offset + len(tail):])
+        with self.assertRaises(ValueError):
+            display_payload(disp[:1])
 
     def test_artifact_hash_mismatch_rejected(self):
         with self.assertRaises(ValueError):

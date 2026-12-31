@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "firmware"))
-from prepare import AUDIT_NAME, PAYLOAD, audit_payload
+from prepare import AUDIT_NAME, DISPLAY_NAME, PAYLOAD, audit_payload, display_payload
 
 
 HOOK = Path(__file__).resolve().parents[1] / "mkinitcpio/cmp40-unlock"
@@ -65,6 +65,7 @@ mkdir -p "$TEST_PARAMETERS"
 [[ $TEST_RESULT == missing-error ]] || printf '%s\n' "$TEST_ERROR" > "$TEST_PARAMETERS/unlock_error"
 [[ $TEST_RESULT == missing-retained ]] || printf '%s\n' "$TEST_RETAINED" > "$TEST_PARAMETERS/resources_retained"
 [[ $TEST_RESULT == gen3-not-ready ]] && printf 'N\n' > "$TEST_PARAMETERS/gen3_ready" || printf 'Y\n' > "$TEST_PARAMETERS/gen3_ready"
+[[ $TEST_RESULT == display-not-ready ]] && printf 'N\n' > "$TEST_PARAMETERS/display_ready" || printf 'Y\n' > "$TEST_PARAMETERS/display_ready"
 '''
 
 
@@ -97,6 +98,35 @@ class HookTests(unittest.TestCase):
                 else:
                     self.assertIn("SHA-256", result.stdout)
                     self.assertIn(AUDIT_NAME, result.stdout)
+
+    def test_display_firmware(self):
+        disp = display_payload(PAYLOAD.read_bytes())
+        api = BUILD_API.replace("second.bin", DISPLAY_NAME)
+        for valid in (True, False):
+            with self.subTest(valid=valid), tempfile.TemporaryDirectory(prefix="cmp40-display-") as directory:
+                root = Path(directory)
+                firmware = root / "firmware/cmp40-preboot/610.43.03"
+                firmware.mkdir(parents=True)
+                (firmware / "first.bin").write_text("fixture\n")
+                (firmware / DISPLAY_NAME).write_bytes(disp if valid else bytes(len(disp)))
+                hook = root / "hook"
+                hook.write_text(SOURCE.replace("/usr/lib/firmware", str(root / "firmware")))
+                image = root / "image"
+                image.mkdir()
+                result = subprocess.run(
+                    ["bash", "-c", api, "test", str(hook)], capture_output=True, text=True,
+                    env={**os.environ, "BUILDROOT": str(image), "TEST_CONFIG": "success",
+                         "TEST_MODULE": "present"},
+                )
+                self.assertEqual(result.returncode, 0, result)
+                unit = image / "usr/lib/systemd/system/cmp40-unlock.service"
+                self.assertEqual(unit.exists(), valid, result)
+                self.assertEqual((image / "manifest").exists(), valid, result)
+                if valid:
+                    self.assertEqual((image / firmware.relative_to("/") / DISPLAY_NAME).read_bytes(), disp)
+                else:
+                    self.assertIn("SHA-256", result.stdout)
+                    self.assertIn(DISPLAY_NAME, result.stdout)
 
     def test_build(self):
         for case in ("success", "missing-module", "missing-firmware", "empty-firmware",
@@ -137,7 +167,8 @@ class HookTests(unittest.TestCase):
                 self.assertEqual(subprocess.run(["bash", "-n", str(wrapper)]).returncode, 0)
 
     def test_runtime(self):
-        cases = ("success", "gen3-ok", "gen3-not-ready", "no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
+        cases = ("success", "gen3-ok", "gen3-not-ready", "display-ok", "display-not-ready",
+                 "no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
                  "unavailable", "no-firmware", "previous-guard", "load-error", "unlock-error",
                  "retained", "missing-error", "missing-retained", "guard-error", "interrupt")
         skipped = {"no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
@@ -163,7 +194,12 @@ class HookTests(unittest.TestCase):
                     firmware.mkdir(parents=True)
                 cmdline = root / "proc/cmdline"
                 cmdline.parent.mkdir(parents=True)
-                cmdline.write_text("quiet cmp40.gen3 splash\n" if case in ("gen3-ok", "gen3-not-ready") else "quiet splash\n")
+                if case in ("display-ok", "display-not-ready"):
+                    cmdline.write_text("quiet cmp40.gen3 cmp40.display splash\n")
+                elif case in ("gen3-ok", "gen3-not-ready"):
+                    cmdline.write_text("quiet cmp40.gen3 splash\n")
+                else:
+                    cmdline.write_text("quiet splash\n")
                 guard = root / "run/modprobe.d/cmp40-block-nvidia.conf"
                 if case == "previous-guard":
                     guard.parent.mkdir(parents=True)
@@ -193,10 +229,12 @@ class HookTests(unittest.TestCase):
                          "TEST_RETAINED": "Y" if case == "retained" else "N"},
                 )
                 attempted = calls.exists() and "mode=unlock" in calls.read_text()
-                if case in ("success", "gen3-ok"):
+                if case in ("success", "gen3-ok", "display-ok"):
                     self.assertEqual(result.returncode, 0, result)
                     self.assertTrue(attempted)
-                    self.assertIn("gen3=1" if case == "gen3-ok" else "gen3=0", calls.read_text())
+                    self.assertIn("gen3=1" if case in ("gen3-ok", "display-ok") else "gen3=0", calls.read_text())
+                    if case == "display-ok":
+                        self.assertIn("display=1", calls.read_text())
                     self.assertFalse(guard.exists())
                     self.assertIn("pre-driver unlock completed", (root / "kmsg").read_text())
                 elif case in skipped:

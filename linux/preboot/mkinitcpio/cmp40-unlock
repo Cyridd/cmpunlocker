@@ -6,6 +6,7 @@ build() {
     local fwdir=/usr/lib/firmware/cmp40-preboot/610.43.03 f firmware
     # The old and current Gen3 payloads share a filename and size.
     local audit_sha256=a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878
+    local display_sha256=15e72e1acb212e7cab73b1dbaa681fe7f86197d6eb93df9a1cf34208e1dab3d1
 
     if [[ " ${HOOKS[*]} " != *" base "* || " ${HOOKS[*]} " != *" systemd "* ]]; then
         error "cmp40-unlock requires the base and systemd hooks"
@@ -37,6 +38,12 @@ build() {
         if [[ ${f##*/} == v67-tu106-l3-audit-610.43.03.bin ]] &&
             ! sha256sum --check --status <<<"$audit_sha256  /usr/lib/firmware/$f"; then
             warning "cmp40-unlock: SHA-256 check failed for /usr/lib/firmware/$f (expected $audit_sha256). Unlock skipped."
+            warning "Run 'python3 linux/preboot/firmware/prepare.py', reinstall the generated file and rerun mkinitcpio."
+            return 0
+        fi
+        if [[ ${f##*/} == v67-tu106-display-610.43.03.bin ]] &&
+            ! sha256sum --check --status <<<"$display_sha256  /usr/lib/firmware/$f"; then
+            warning "cmp40-unlock: SHA-256 check failed for /usr/lib/firmware/$f (expected $display_sha256). Unlock skipped."
             warning "Run 'python3 linux/preboot/firmware/prepare.py', reinstall the generated file and rerun mkinitcpio."
             return 0
         fi
@@ -108,6 +115,7 @@ modprobe -n cmp40_preboot >/dev/null 2>&1 || skip "cmp40_preboot is not availabl
 
 gen3=0
 devid_swap=0
+display=0
 if [[ -r /proc/cmdline ]]; then
     cmdline=$(</proc/cmdline)
     case " $cmdline " in
@@ -116,21 +124,25 @@ if [[ -r /proc/cmdline ]]; then
     case " $cmdline " in
         *" cmp40.devid_swap "*) ((gen3)) && devid_swap=1 ;;
     esac
+    case " $cmdline " in
+        *" cmp40.display "*) ((gen3)) && display=1 ;;
+    esac
 fi
 
 # Leave the guard installed if modprobe, the wrapper or the service is interrupted.
 block_drivers || fail "could not install the driver block; unlock was not attempted"
-if ((gen3 && devid_swap)); then
-    msg 6 "unlocking $gpu (stock handoff, small WPR heap, gen3, devid_swap)"
-elif ((gen3)); then
-    msg 6 "unlocking $gpu (stock handoff, small WPR heap, gen3)"
-else
-    msg 6 "unlocking $gpu (stock handoff, small WPR heap)"
-fi
+flags="stock handoff, small WPR heap"
+((gen3)) && flags+=", gen3"
+((devid_swap)) && flags+=", devid_swap"
+((display)) && flags+=", display"
+msg 6 "unlocking $gpu ($flags)"
 modprobe_args=(target="$gpu" mode=unlock driver_handoff=1 stock_handoff=1 small_wpr_heap=1
     gen2=off gen2_policy=rmw gen3="$gen3")
 if ((devid_swap)); then
     modprobe_args+=(devid_swap=1)
+fi
+if ((display)); then
+    modprobe_args+=(display=1)
 fi
 modprobe cmp40_preboot "${modprobe_args[@]}" || fail "modprobe cmp40_preboot failed for $gpu"
 
@@ -141,6 +153,10 @@ rr=$(rd "$p/resources_retained")
 if ((gen3)); then
     g3=$(rd "$p/gen3_ready")
     [[ $g3 == Y ]] || fail "gen3_ready=$g3 on $gpu"
+fi
+if ((display)); then
+    dr=$(rd "$p/display_ready")
+    [[ $dr == Y ]] || fail "display_ready=$dr on $gpu"
 fi
 rm -f -- "$block" || fail "could not remove the driver block after successful unlock"
 msg 6 "pre-driver unlock completed on $gpu; verify with nvidia-smi after boot"
@@ -182,6 +198,8 @@ Add cmp40.gen3 to enable volatile pre-driver PCIe Gen3, RT, and non-defective
 RMPcieLinkSpeed=0x5, and cmp40-gen3.service).
 Add cmp40.devid_swap (with cmp40.gen3) to also swap PCI Device ID
 (36 SM -> 0x1f07 RTX 2070, 34 SM -> 0x1f06 RTX 2060 SUPER).
+Add cmp40.display (with cmp40.gen3) to enable experimental volatile display
+output unlock on ASUS CMP 40HX (1043:8804).
 An attempted unlock blocks modprobe loads of NVIDIA and nouveau until
 unlock_error=0 and resources_retained=N. On failure or interruption, the
 guard stays in /run/modprobe.d; power off completely before retrying.

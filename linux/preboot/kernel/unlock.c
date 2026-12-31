@@ -12,6 +12,7 @@
 
 #include "boot.h"
 #include "diagnostic.h"
+#include "display.h"
 #include "firmware.h"
 #include "gfw_eval.h"
 #include "layout.h"
@@ -41,6 +42,7 @@
 #define STOCK_HANDOFF_FILE "cmp40-preboot/610.43.03/v67-tu106-stock-handoff-610.43.03.bin"
 #define LOCKED_CONTROL_FILE "cmp40-preboot/610.43.03/v67-tu106-locked-control-610.43.03.bin"
 #define L3_AUDIT_FILE "cmp40-preboot/610.43.03/v67-tu106-l3-audit-610.43.03.bin"
+#define DISPLAY_FILE "cmp40-preboot/610.43.03/v67-tu106-display-610.43.03.bin"
 #define GSP_FILE "cmp40-preboot/610.43.03/gsp_tu10x.bin"
 #define BOOT_FILE "cmp40-preboot/610.43.03/gsp_boot_tu102.bin"
 #define BOOT_DESC_FILE "cmp40-preboot/610.43.03/gsp_boot_desc_tu102.bin"
@@ -121,6 +123,8 @@ struct l3_audit_gate {
 	const char *name;
 };
 
+#define CMP40_MAX_AUDIT_GATES 7u
+
 /* Stock closures observed on TU106/TU10x boards; the payload opens each gate
  * to 0xffffffff and the host restores the saved or canonical closed value. */
 static const struct l3_audit_gate l3_audit_gates[] = {
@@ -128,6 +132,17 @@ static const struct l3_audit_gate l3_audit_gates[] = {
 	{ 0x000210dcu, 0xffffff8fu, "FLOORSWEEP_PLM" },
 	{ 0x00088ab4u, 0xffffff8fu, "XVE_B_PLM" },
 	{ 0x0008e1b0u, 0xffffff8fu, "XP3G_PLM0" },
+};
+
+/* 7-gate profile matching DISPLAY_GATES in windows/efi-rust/core/src/fuse.rs. */
+static const struct l3_audit_gate display_gates[CMP40_MAX_AUDIT_GATES] = {
+	{ 0x000210e0u, 0xffffff8fu, "DEBUGCTRL_PLM" },
+	{ 0x00088ab4u, 0xffffff8fu, "XVE_B_PLM" },
+	{ 0x0008e1b0u, 0xffffff8fu, "XP3G_PLM0" },
+	{ 0x000210dcu, 0xffffff8fu, "FLOORSWEEP_PLM" },
+	{ 0x0000e5c4u, 0xffffffcfu, "PMGR_E5C4_PLM" },
+	{ 0x0000e2b0u, 0xffffffccu, "PMGR_E2B0_PLM" },
+	{ 0x0000e2b4u, 0xffffffcfu, "PMGR_E2B4_PLM" },
 };
 
 /* Transient coherent-sysmem staging must not leak into the native driver. */
@@ -166,10 +181,13 @@ struct tu_work {
 	bool l3_audit;
 	bool gen3_unlock;
 	bool devid_swap;
+	bool display_unlock;
 	bool audit_armed;
+	const struct l3_audit_gate *gates;
+	unsigned int gate_count;
 	u32 audit_en_sw_before;
-	u32 audit_before[ARRAY_SIZE(l3_audit_gates)];
-	u32 audit_restore[ARRAY_SIZE(l3_audit_gates)];
+	u32 audit_before[CMP40_MAX_AUDIT_GATES];
+	u32 audit_restore[CMP40_MAX_AUDIT_GATES];
 	bool unload_before_down;
 	bool unload_full_wpr;
 	bool small_wpr_heap;
@@ -522,15 +540,15 @@ static int audit_gate_restore(struct tu_work *w)
 	unsigned int i;
 	int ret = 0;
 
-	for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
-		const struct l3_audit_gate *g = &l3_audit_gates[i];
+	for (i = 0; i < w->gate_count; i++) {
+		const struct l3_audit_gate *g = &w->gates[i];
 		u32 before = w->audit_before[i];
 		u32 restore = w->audit_restore[i];
 		u32 got = rd(w, g->addr);
 
 		GU_NOTE("L3_AUDIT: GATE %s addr=%#x before=%#x post=%#x restore=%#x\n",
 			g->name, g->addr, before, got, restore);
-		if (got == before || got == restore) {
+		if (got == restore || (got == before && !audit_gate_open(got))) {
 			GU_NOTE("L3_AUDIT: GATE_RESTORED %s addr=%#x value=%#x\n",
 				g->name, g->addr, got);
 			continue;
@@ -582,8 +600,8 @@ static void audit_recover_gates(struct tu_work *w)
 		GU_NOTE("L3_AUDIT: ERROR_PATH_RESTORE EN_SW_OVERRIDE after=%#x wanted=%#x\n",
 			rd(w, FUSE_EN_SW_OVERRIDE), w->audit_en_sw_before);
 	}
-	for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
-		const struct l3_audit_gate *g = &l3_audit_gates[i];
+	for (i = 0; i < w->gate_count; i++) {
+		const struct l3_audit_gate *g = &w->gates[i];
 		u32 before = w->audit_before[i];
 		u32 restore = w->audit_restore[i];
 		u32 got = rd(w, g->addr);
@@ -653,20 +671,75 @@ static int run_l3_audit(struct tu_work *w)
 	return audit_gate_restore(w);
 }
 
+static u32 tu_display_rd32(void *ctx, u32 off)
+{
+	return rd(ctx, off);
+}
+
+static void tu_display_wr32(void *ctx, u32 off, u32 val)
+{
+	wr(ctx, off, val);
+}
+
+static void tu_display_delay_us(void *ctx, u32 us)
+{
+	(void)ctx;
+	if (us >= 1000u)
+		usleep_range(us, us + 200u);
+	else
+		udelay(us);
+}
+
+static void log_display_report(struct tu_work *w, const struct cmp40_display_report *d)
+{
+	unsigned int i;
+
+	GU_NOTE("DISPLAY: J5 ready=%u status=%s pre_hpd=%#x pre_pad=%#x pre_spare=%#x pre_i2c3=%#x after=%u hpd=%#x pad=%#x spare=%#x i2c3=%#x\n",
+		d->j5_ready, cmp40_j5_status_name(d->j5_status),
+		d->j5_before.hpd, d->j5_before.pad, d->j5_before.spare, d->j5_before.i2c3,
+		d->j5_has_after, d->j5_after.hpd, d->j5_after.pad, d->j5_after.spare, d->j5_after.i2c3);
+	GU_NOTE("DISPLAY: STATE pre_cls=%#x pre_ip=%#x pre_cap=%#x pre_pmc=%#x post_cls=%#x post_ip=%#x post_cap=%#x post_pmc=%#x post_gates_cls=%#x wdata_end=%#x\n",
+		d->pre.pdisp_cls, d->pre.pdisp_ip, d->pre.pdisp_cap, d->pre.pmc,
+		d->post_pmc.pdisp_cls, d->post_pmc.pdisp_ip, d->post_pmc.pdisp_cap, d->post_pmc.pmc,
+		d->post_gates.pdisp_cls, d->wdata_end);
+	GU_NOTE("DISPLAY: FUSES def=%#x->%#x dis_cp=%#x->%#x dis=%#x->%#x ctrl=%#x/%#x stat=%#x/%#x uphy_sec=%#x->%#x disppll_sec=%#x\n",
+		d->pre.defective, d->s1_defective.val,
+		d->pre.dis_cp, d->s2_dis_cp.val,
+		d->pre.dis, d->s3_dis.val,
+		d->s4_ctrl.val, d->s4_ctrl.val2,
+		d->s4_ctrl.stat_disp, d->s4_ctrl.stat_head,
+		d->uphy_fuse_pre, d->uphy_fuse_post, d->disppll_sec_fuse);
+	GU_NOTE("DISPLAY: INIT clk_init=%u clk_e8d0=%#x sw_sys_cap=%#x claim=%#x uphy_plm=%#x uphy_ctl=%#x uphy_data=%#x\n",
+		d->clk_init_ran, d->clk_e8d0, d->sw_sys_cap, d->claim_6254e8,
+		d->uphy_plm, d->uphy_ctl, d->uphy_sec_data);
+	GU_NOTE("DISPLAY: PMGR e5c4_plm=%#x e5c8=%#x->%#x fbc=%#x->%#x e2e0=%#x->%#x e2e4=%#x->%#x gpio_sense=%#x\n",
+		d->e5c4_plm, d->e5c8_pre, d->e5c8_post, d->sci_fbc_pre, d->sci_fbc_post,
+		d->e2e0_pre, d->e2e0_post, d->e2e4_pre, d->e2e4_post, d->gpio_sense_mask);
+	for (i = 0; i < CMP40_PMGR_DP_AUX_COUNT; i++) {
+		const struct cmp40_aux_port_probe *aux = &d->aux[i];
+
+		GU_NOTE("DISPLAY: AUX%u probed=%u stat=%#x->%#x ctl=%#x dpcd=%#x/%#x\n",
+			i, aux->dpcd_probed, aux->stat_pre, aux->auxstat_post,
+			aux->auxctl_post, aux->dpcd_w0, aux->dpcd_w1);
+	}
+}
+
 /* Volatile software fuse-shadow unlock for TU106 CMP 40HX (PCIe Gen3, RT/TTU,
- * FLR-persistent SM speed-select, non-defective TPC/+2 SM unlock, and optional
- * auto PCI Device ID swap). Never writes FUSEWDATA or issues CMD_WRITE: clears
- * DISABLE_SW_OVERRIDE by resensing Row 0/1 with DEBUGCTRL bit 5 set, restores
- * every non-masked Row-0 shadow under EN_SW_OVERRIDE=1 (returning SEC2 and GSP
- * to production mode), clears the three PCIe Gen3 disable shadows, enables
- * OPT_SM_TTU_EN (0x021168), clears all seven OPT_SM_SPEED_SELECT_* shadows
- * (0x0217d4..0x0217ec), clears only non-defective/non-CP TPC disables across
- * GPC0..2 under FLOORSWEEP_PLM (0x0210dc), optionally swaps DEVIDA/B (36 SM ->
- * 0x1f07/0x1f47 RTX 2070, 34 SM -> 0x1f06/0x1f46 RTX 2060 SUPER), applies Gen3
- * XVE/XP/XP3G policy, and closes all four PLM gates before driver handoff.
+ * FLR-persistent SM speed-select, non-defective TPC/+2 SM unlock, optional
+ * auto PCI Device ID swap, and optional experimental ASUS display unlock).
+ * Never writes FUSEWDATA or issues CMD_WRITE: clears DISABLE_SW_OVERRIDE by
+ * resensing Row 0/1 with DEBUGCTRL bit 5 set, restores every non-masked Row-0
+ * shadow under EN_SW_OVERRIDE=1 (returning SEC2 and GSP to production mode),
+ * clears the three PCIe Gen3 disable shadows, enables OPT_SM_TTU_EN (0x021168),
+ * clears all seven OPT_SM_SPEED_SELECT_* shadows (0x0217d4..0x0217ec), clears
+ * only non-defective/non-CP TPC disables across GPC0..2 under FLOORSWEEP_PLM
+ * (0x0210dc), optionally swaps DEVIDA/B (36 SM -> 0x1f07/0x1f47 RTX 2070,
+ * 34 SM -> 0x1f06/0x1f46 RTX 2060 SUPER), optionally unlocks PDISP/UPHY/PMGR
+ * on ASUS 1043:8804, applies Gen3 XVE/XP/XP3G policy, and closes all active
+ * PLM gates before driver handoff.
  */
 static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready,
-			  u32 *out_sms, u32 *out_devid)
+			  bool *display_ready, u32 *out_sms, u32 *out_devid)
 {
 	static const struct {
 		u32 opt_dis;
@@ -685,36 +758,53 @@ static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready,
 		  FUSE_OPT_TPC_GPC2_DISABLE_CP, FUSE_CTRL_OPT_TPC_GPC0 + 8u,
 		  FUSE_STATUS_OPT_TPC_GPC0 + 8u },
 	};
+	struct cmp40_display_io disp_io = {
+		.rd32 = tu_display_rd32,
+		.wr32 = tu_display_wr32,
+		.delay_us = tu_display_delay_us,
+		.ctx = w,
+	};
+	struct cmp40_display_report *disp_rpt = NULL;
 	struct pci_dev *port = pci_upstream_bridge(w->pdev);
 	u32 *pre = NULL;
 	u32 orig_dbg, ctrl, hier, cya, cfg, pl;
 	u32 sec2_scp, gsp_scp, lcap, lcap2, p_cap = 0, p_cap2 = 0;
 	u32 ttu_en, ss_fuse_or = 0;
 	u32 active_tpcs = 0, sms = 0, tpc_unlocked = 0;
-	u32 target_devida = 0, target_devidb = 0, xve_id = 0;
+	u32 target_devida = 0, target_devidb = 0, xve_id = 0, cfg_id = 0;
 	u16 g_ctl2 = 0, p_ctl2 = 0;
 	unsigned int i, restored = 0;
+	bool gates_open = true;
 	int ret, gate_ret;
 
 	*gen3_ready = false;
+	if (display_ready)
+		*display_ready = false;
 	if (out_sms)
 		*out_sms = 0;
 	if (out_devid)
 		*out_devid = 0;
 	ctrl = rd(w, FUSE_CTRL);
 	orig_dbg = rd(w, FUSE_DEBUGCTRL);
-	if (!audit_bar_ready(w) ||
-	    !audit_gate_open(rd(w, 0x000210e0u)) ||
-	    !audit_gate_open(rd(w, 0x000210dcu)) ||
-	    !audit_gate_open(rd(w, 0x00088ab4u)) ||
-	    !audit_gate_open(rd(w, 0x0008e1b0u)) ||
+	for (i = 0; i < w->gate_count; i++) {
+		if (!audit_gate_open(rd(w, w->gates[i].addr)))
+			gates_open = false;
+	}
+	if (!audit_bar_ready(w) || !gates_open ||
 	    audit_poison(ctrl) || (ctrl & FUSE_CTRL_STATE_MASK) != FUSE_CTRL_STATE_IDLE ||
 	    (ctrl & FUSE_CTRL_CMD_MASK) != 0 || rd(w, FUSE_WDATA) != 0 ||
 	    audit_poison(orig_dbg)) {
-		GU_ERROR("GEN3: preflight failed ctrl=%#x dbg=%#x wdata=%#x\n",
-			 ctrl, orig_dbg, rd(w, FUSE_WDATA));
+		GU_ERROR("GEN3: preflight failed ctrl=%#x dbg=%#x wdata=%#x gates_open=%u\n",
+			 ctrl, orig_dbg, rd(w, FUSE_WDATA), gates_open);
 		ret = -EBUSY;
 		goto close_gates;
+	}
+	if (w->display_unlock) {
+		disp_rpt = kzalloc(sizeof(*disp_rpt), GFP_KERNEL);
+		if (!disp_rpt) {
+			ret = -ENOMEM;
+			goto close_gates;
+		}
 	}
 
 	pre = kvcalloc(FUSE_SHADOW_COUNT, sizeof(*pre), GFP_KERNEL);
@@ -844,6 +934,30 @@ static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready,
 	if (out_devid && !bad(xve_id))
 		*out_devid = xve_id >> 16;
 
+	/* Experimental volatile display-output unlock. Runs after fuse-shadow
+	 * verification and before PCIe policy handoff; never writes FUSE_WDATA.
+	 */
+	if (w->display_unlock) {
+		if ((!w->devid_swap && xve_id != 0x1f0b10deu) ||
+		    pci_read_config_dword(w->pdev, 0, &cfg_id) ||
+		    cfg_id != xve_id) {
+			GU_ERROR("DISPLAY: PCI/XVE ID mismatch xve=%#x cfg=%#x\n",
+				 xve_id, cfg_id);
+			ret = -EIO;
+			goto close_gates;
+		}
+		if (rd(w, FUSE_WDATA) != 0u) {
+			GU_ERROR("DISPLAY: FUSE_WDATA non-zero before display unlock\n");
+			ret = -EPERM;
+			goto close_gates;
+		}
+		ret = cmp40_display_run(&disp_io, disp_rpt);
+		if (ret) {
+			GU_ERROR("DISPLAY: volatile PDISP/UPHY unlock failed ret=%d\n", ret);
+			goto close_gates;
+		}
+	}
+
 	hier = rd(w, 0x00088610u);
 	cya = rd(w, 0x0008c2c0u);
 	cfg = rd(w, 0x0008c040u);
@@ -877,10 +991,37 @@ static int tu_unlock_gen3(struct tu_work *w, bool *gen3_ready,
 close_gates:
 	kvfree(pre);
 	gate_ret = audit_gate_restore(w);
+	if (disp_rpt && disp_rpt->ran) {
+		cmp40_display_capture(&disp_io, &disp_rpt->post_gates);
+		disp_rpt->wdata_end = rd(w, FUSE_WDATA);
+		if (disp_rpt->wdata_end != 0u) {
+			GU_ERROR("DISPLAY: FUSE_WDATA non-zero after gate restore (%#x)\n",
+				 disp_rpt->wdata_end);
+			if (!ret)
+				ret = -EPERM;
+		}
+	}
 	if (!ret && gate_ret)
 		ret = gate_ret;
-	if (ret)
+	if (ret) {
+		if (disp_rpt && disp_rpt->ran)
+			log_display_report(w, disp_rpt);
+		kfree(disp_rpt);
 		return ret;
+	}
+	if (disp_rpt && disp_rpt->ran) {
+		u32 expected_id = ((xve_id >> 16) << 16) | 0x10deu;
+
+		if (rd(w, 0x00088000u) != expected_id ||
+		    pci_read_config_dword(w->pdev, 0, &cfg_id) ||
+		    cfg_id != expected_id) {
+			GU_ERROR("DISPLAY: post-gate PCI/XVE ID mismatch want=%#x xve=%#x cfg=%#x\n",
+				 expected_id, rd(w, 0x00088000u), cfg_id);
+			log_display_report(w, disp_rpt);
+			kfree(disp_rpt);
+			return -EIO;
+		}
+	}
 	lcap = rd(w, 0x00088084u);
 	lcap2 = rd(w, 0x000880a4u);
 	GU_NOTE("GEN3: verified LCAP=%#x LCAP2=%#x VSEC=%#x xp0=%#x\n",
@@ -888,9 +1029,24 @@ close_gates:
 	if (bad(lcap) || bad(lcap2) || (lcap & 0xfu) < 3u || !(lcap2 & 0x8u)) {
 		GU_ERROR("GEN3: capability did not persist after gate restore LCAP=%#x LCAP2=%#x\n",
 			 lcap, lcap2);
+		if (disp_rpt && disp_rpt->ran)
+			log_display_report(w, disp_rpt);
+		kfree(disp_rpt);
 		return -EIO;
 	}
 	*gen3_ready = true;
+	if (disp_rpt && disp_rpt->clk_init_ran)
+		cmp40_display_prepare_j5(&disp_io, disp_rpt);
+	if (disp_rpt && disp_rpt->ran) {
+		log_display_report(w, disp_rpt);
+		if (cmp40_display_is_ready(disp_rpt)) {
+			if (display_ready)
+				*display_ready = true;
+			GU_NOTE("DISPLAY: READY devid=%#04x sms=%u swap=%u\n",
+				xve_id >> 16, sms, w->devid_swap);
+		}
+	}
+	kfree(disp_rpt);
 	return 0;
 }
 
@@ -1894,7 +2050,8 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
                        bool loader_native_fbif, bool loader_native_addresses,
                        bool loader_native_physical, unsigned int loader_boundary,
                        bool unload_full_wpr, bool small_wpr_heap, bool l3_audit,
-                       bool gen3_unlock, bool devid_swap, bool *gen3_ready,
+                       bool gen3_unlock, bool devid_swap, bool display_unlock,
+                       bool *gen3_ready, bool *display_ready,
                        u32 *active_sms, u32 *active_devid)
 {
 	struct tu_work *w;
@@ -1905,6 +2062,8 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	*retained = false;
 	if (gen3_ready)
 		*gen3_ready = false;
+	if (display_ready)
+		*display_ready = false;
 	if (active_sms)
 		*active_sms = 0;
 	if (active_devid)
@@ -1918,6 +2077,9 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 	w->l3_audit = l3_audit;
 	w->gen3_unlock = gen3_unlock;
 	w->devid_swap = devid_swap;
+	w->display_unlock = display_unlock;
+	w->gates = display_unlock ? display_gates : l3_audit_gates;
+	w->gate_count = display_unlock ? ARRAY_SIZE(display_gates) : ARRAY_SIZE(l3_audit_gates);
 	w->unload_before_down = unload_before_down;
 	w->unload_full_wpr = unload_full_wpr;
 	w->small_wpr_heap = small_wpr_heap;
@@ -1950,8 +2112,9 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 			goto out;
 	}
 	ret = turing_unlock_request_scoped(&pdev->dev, &w->v67_fw,
-		(l3_audit || gen3_unlock) ? L3_AUDIT_FILE :
-		(locked_control ? LOCKED_CONTROL_FILE : (stock_handoff ? STOCK_HANDOFF_FILE : V67_FILE)));
+		display_unlock ? DISPLAY_FILE :
+		((l3_audit || gen3_unlock) ? L3_AUDIT_FILE :
+		(locked_control ? LOCKED_CONTROL_FILE : (stock_handoff ? STOCK_HANDOFF_FILE : V67_FILE))));
 	if (ret)
 		goto out;
 	if (w->v67_fw->size != TU_V67_SIZE) {
@@ -2226,17 +2389,17 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 			goto out;
 		}
 		w->audit_en_sw_before = rd(w, FUSE_EN_SW_OVERRIDE);
-		for (i = 0; i < ARRAY_SIZE(l3_audit_gates); i++) {
-			u32 v = rd(w, l3_audit_gates[i].addr);
+		for (i = 0; i < w->gate_count; i++) {
+			u32 v = rd(w, w->gates[i].addr);
 
 			w->audit_before[i] = v;
 			if (audit_gate_open(v)) {
 				GU_ERROR("L3_AUDIT: gate already open %s addr=%#x value=%#x\n",
-					 l3_audit_gates[i].name, l3_audit_gates[i].addr, v);
+					 w->gates[i].name, w->gates[i].addr, v);
 				ret = GU_DIAG(-EBUSY);
 				goto out;
 			}
-			w->audit_restore[i] = bad(v) ? l3_audit_gates[i].restore : v;
+			w->audit_restore[i] = audit_gate_closed(v) ? v : w->gates[i].restore;
 		}
 		w->audit_armed = true;
 	}
@@ -2268,10 +2431,13 @@ int turing_unlock_card(struct pci_dev *pdev, bool *retained, bool driver_handoff
 		}
 	} else if (gen3_unlock) {
 		bool ready = false;
+		bool disp_ready = false;
 
-		audit_ret = tu_unlock_gen3(w, &ready, active_sms, active_devid);
+		audit_ret = tu_unlock_gen3(w, &ready, &disp_ready, active_sms, active_devid);
 		if (gen3_ready)
 			*gen3_ready = ready;
+		if (display_ready)
+			*display_ready = disp_ready;
 		if (audit_ret) {
 			ret = GU_DIAG(audit_ret);
 			goto out;
@@ -2414,6 +2580,7 @@ MODULE_FIRMWARE(V67_FILE);
 MODULE_FIRMWARE(STOCK_HANDOFF_FILE);
 MODULE_FIRMWARE(LOCKED_CONTROL_FILE);
 MODULE_FIRMWARE(L3_AUDIT_FILE);
+MODULE_FIRMWARE(DISPLAY_FILE);
 MODULE_FIRMWARE(GSP_FILE);
 MODULE_FIRMWARE(BOOT_FILE);
 MODULE_FIRMWARE(BOOT_DESC_FILE);

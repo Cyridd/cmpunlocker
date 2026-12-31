@@ -488,6 +488,74 @@ automatically based on the active SM count (`36 SM -> 0x1f07/0x1f47` RTX 2070;
 exported via `/sys/module/cmp40_preboot/parameters/active_sms` and
 `active_devid`.
 
+Adding `display=1` (`unlock.sh --gen3 --display`, or `cmp40.display` alongside
+`cmp40.gen3` on the kernel command line) selects the 7-gate
+`v67-tu106-display-610.43.03.bin` payload (`DEBUGCTRL_PLM`, `XVE_B_PLM`,
+`XP3G_PLM0`, `FLOORSWEEP_PLM`, `PMGR_E5C4_PLM`, `PMGR_E2B0_PLM`,
+`PMGR_E2B4_PLM`) and runs the experimental volatile PDISP/UPHY/PMGR
+display-output unlock ported from the Windows EFI. This option is restricted to
+ASUS CMP 40HX cards with subsystem `1043:8804`; other boards are rejected with
+`-EOPNOTSUPP` before any GPU writes. It never writes `FUSE_WDATA` or programs
+OTP fuses. After closing all seven gates, it restores J5 I2C3 routing and
+exports readiness via `/sys/module/cmp40_preboot/parameters/display_ready`.
+
+### Software VBIOS override on Linux (NVIDIA 620+)
+
+Unlocking the display hardware alone leaves connectors unconfigured because the
+stock ASUS CMP 40HX VBIOS removes the display connector, GPIO, and DisplayPort
+tables. Proprietary NVIDIA Linux drivers with `NVreg_RegistryBinaryFilePerDevice`
+(such as `620.85.02`) load per-device binary registry keys from
+`/lib/firmware/nvidia/` during PCI probe and apply the `vbios` key before
+reading the ROM image.
+
+The default `rtx2070` profile in `linux/preboot/display_vbios.py` extracts and
+verifies the unmodified 328,192-byte Option ROM from the retail ASUS
+`DUAL-RTX2070-O8G-EVO-V2-D2IS` VBIOS (same ASUS CG161P Rev. 2.00 PCB), which is
+downloaded separately from
+[TechPowerUp VGA BIOS #222744](https://www.techpowerup.com/vgabios/222744/222744)
+([direct `.rom` download](https://www.techpowerup.com/vgabios/222744/222744.rom)):
+
+- Full ROM SHA-256 (`1,047,040` bytes):
+  `ad8495fd3b7589627e8a16d4308381ef3f9b045314cf6e2007db419ec1e24e3b`
+- Extracted Option ROM SHA-256 (`328,192` bytes):
+  `a8285770f7596da6aa0aa517580e2ed4a563fa44024852f6d24dbe468741ca8a`
+
+Because this retail Option ROM already contains native J1 DisplayPort, J1 DP++
+TMDS, J5 connectors, calibrated PHY tables, 0dB fan policy, and the `LPWR_PCIE`
+Gen3 table (`byte8 = 0xf8`), the generated `/etc/modprobe.d/` configuration is
+minimal — GSP enabled (`NVreg_EnableGpuFirmware=1`), no extra display
+`RegistryDwords`, and no `NVreg_EnablePCIeGen3=1` / `RMPcieLinkSpeed=0x5` or
+manual `gen3.sh` retrain required. **Never flash this image to SPI.**
+
+```bash
+python3 linux/preboot/display_vbios.py \
+  -i /path/to/222744.rom \
+  -o linux/preboot/build/rtx2070-evo-v2-optrom.bin \
+  --gpu 0000:10:00.0 \
+  --modprobe-out linux/preboot/build/99-cmp40hx-display.conf
+```
+
+The resulting `/etc/modprobe.d/99-cmp40hx-display.conf` contains only:
+
+```text
+options nvidia NVreg_EnableGpuFirmware=1
+options nvidia NVreg_RegistryBinaryFilePerDevice="pci=0000:10:00.0;vbios=cmp40hx/rtx2070-evo-v2-optrom.bin"
+options nvidia_drm modeset=1
+```
+
+Pass `--no-gsp` to select CPU-RM (`NVreg_EnableGpuFirmware=0`), or
+`--extra-dword Key=Val` if a per-device RM dword is needed. Legacy stock-ROM
+profiles (`--profile v19` for native J1 DP / J5 HDMI and `--profile dpplus` for
+passive J1 DP++ using a stock CMP 40HX dump) remain available as a fallback.
+Note that kernel command line parameters override `/etc/modprobe.d/` for the
+same module parameter. Install the firmware file under
+`/lib/firmware/nvidia/cmp40hx/` and the modprobe file under `/etc/modprobe.d/`
+(rebuild the initramfs if `nvidia` is loaded from it). Verified on hardware
+with a 36-SM ASUS CMP 40HX (`0x1f07` swap); 34-SM (`0x1f06`) and stock `0x1f0b`
+boards share the CG161P PCB but remain untested with this retail ROM. See
+[`docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md`](../../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md)
+for board details and measurements.
+
 The same step sets `OPT_SM_TTU_EN` (`0x021168`), which enables the RT cores.
 With `gen3=0` they stay disabled. See
 [RT-core unlock](../../docs/rt-cores.md).

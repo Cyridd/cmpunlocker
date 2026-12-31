@@ -21,9 +21,11 @@ PAYLOAD = ROOT / "windows/tools/unlock40x/v67_payload.bin"
 FULL_SHA256 = "de7288bcfb80c2d4b259a59e823c926ba0a9adcab594219cc6802c94257ce271"
 ZERO_SHA256 = "6e1f97567bc75b7389782226c73d52c07ae51d04c00fc7df975e5ec325463262"
 AUDIT_SHA256 = "a5d1baafc80287aa6ec13ea3fe8cf8a76b1b5b7d0fc504909cf7791426c70878"
+DISPLAY_SHA256 = "15e72e1acb212e7cab73b1dbaa681fe7f86197d6eb93df9a1cf34208e1dab3d1"
 FULL_NAME = "v67-tu106-stock-handoff-610.43.03.bin"
 ZERO_NAME = "v67-tu106-locked-control-610.43.03.bin"
 AUDIT_NAME = "v67-tu106-l3-audit-610.43.03.bin"
+DISPLAY_NAME = "v67-tu106-display-610.43.03.bin"
 
 # PLM registers opened to 0xffffffff by the L3 audit payload.  The list matches
 # the l3_audit_gates table in kernel/unlock.c and the derived asset hash.
@@ -32,6 +34,18 @@ AUDIT_GATES = (
     0x000210DC,  # FLOORSWEEP_PLM
     0x00088AB4,  # XVE_B_PLM
     0x0008E1B0,  # XP3G_PLM0
+)
+# PLM registers opened to 0xffffffff by the 7-gate display-output unlock payload.
+# Order matches DISPLAY_GATES in windows/efi-rust/core/src/fuse.rs and
+# display_gates in kernel/unlock.c.
+DISPLAY_GATES = (
+    0x000210E0,  # DEBUGCTRL_PLM
+    0x00088AB4,  # XVE_B_PLM
+    0x0008E1B0,  # XP3G_PLM0
+    0x000210DC,  # FLOORSWEEP_PLM
+    0x0000E5C4,  # PMGR_E5C4_PLM
+    0x0000E2B0,  # PMGR_E2B0_PLM
+    0x0000E2B4,  # PMGR_E2B4_PLM
 )
 AUDIT_TAIL_OFFSET = 0xBC3C
 AUDIT_TAIL_END = 0xBCB0
@@ -48,8 +62,8 @@ def checked(data: bytes, expected: str, name: str) -> bytes:
     return data
 
 
-def audit_payload(data: bytes) -> bytes:
-    """Append the L3 gate-open blocks to the validated stock-handoff chain.
+def _gate_payload(data: bytes, gates: tuple[int, ...], expected: str, name: str) -> bytes:
+    """Append L3 gate-open blocks to the validated stock-handoff chain.
 
     Each 0x30-byte block carries the next gate value/address and executes the
     preceding write through its 0x10AA slot.  The original terminal block is
@@ -66,14 +80,22 @@ def audit_payload(data: bytes) -> bytes:
         raise ValueError("unexpected audit payload cleanup tail")
     out = bytearray(data)
     offset = AUDIT_TAIL_OFFSET
-    for gate in AUDIT_GATES:
+    for gate in gates:
         struct.pack_into("<12I", out, offset, 0xFFFFFFFF, 0xCBD, 0x10AA, 0xCBD,
                          0, 0, 0, gate, 0xCBD, 0x1F89, 0, 0)
         offset += AUDIT_BLOCK_STRIDE
     if offset + len(tail) > 0xF900:
         raise ValueError("audit payload chain exceeds writable payload area")
     out[offset:offset + len(tail)] = tail
-    return checked(bytes(out), AUDIT_SHA256, AUDIT_NAME)
+    return checked(bytes(out), expected, name)
+
+
+def audit_payload(data: bytes) -> bytes:
+    return _gate_payload(data, AUDIT_GATES, AUDIT_SHA256, AUDIT_NAME)
+
+
+def display_payload(data: bytes) -> bytes:
+    return _gate_payload(data, DISPLAY_GATES, DISPLAY_SHA256, DISPLAY_NAME)
 
 
 def selector_payloads(data: bytes) -> dict[str, bytes]:
@@ -136,6 +158,7 @@ def prepare(cache: Path, output: Path, offline: bool) -> None:
         for name, blob in selector_payloads(payload).items():
             (assets / name).write_bytes(blob)
         (assets / AUDIT_NAME).write_bytes(audit_payload(payload))
+        (assets / DISPLAY_NAME).write_bytes(display_payload(payload))
         legacy = checked(build_payload(), manifest["tu102_payload"]["sha256"], "legacy V67")
         (assets / "v67-tu102-610.43.03.bin").write_bytes(legacy)
         output.mkdir(parents=True, exist_ok=True)

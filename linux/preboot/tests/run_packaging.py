@@ -49,6 +49,11 @@ if [ "$TEST_RESULT" = "gen3-not-ready" ]; then
 else
     printf 'Y\n' > "$TEST_PARAMETERS/gen3_ready"
 fi
+if [ "$TEST_RESULT" = "display-not-ready" ]; then
+    printf 'N\n' > "$TEST_PARAMETERS/display_ready"
+else
+    printf 'Y\n' > "$TEST_PARAMETERS/display_ready"
+fi
 '''
 
 DRACUT_HARNESS = r'''
@@ -209,7 +214,8 @@ class PackagingTests(unittest.TestCase):
 
     def _run_initrd_runtime(self, shell, source_text, include_cmdline=False):
         cases = [
-            "success", "gen3-ok", "gen3-not-ready", "no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
+            "success", "gen3-ok", "gen3-not-ready", "display-ok", "display-not-ready",
+            "no-gpu", "two-gpus", "bound", "nvidia-loaded", "preboot-loaded",
             "unavailable", "no-firmware", "previous-guard", "load-error", "unlock-error",
             "retained", "missing-error", "missing-retained", "guard-error", "interrupt",
         ]
@@ -241,6 +247,8 @@ class PackagingTests(unittest.TestCase):
                 cmdline.parent.mkdir(parents=True)
                 if case == "cmdline-skip":
                     cmdline.write_text("quiet cmp40.skip splash\n")
+                elif case in ("display-ok", "display-not-ready"):
+                    cmdline.write_text("quiet cmp40.gen3 cmp40.display splash\n")
                 elif case in ("gen3-ok", "gen3-not-ready"):
                     cmdline.write_text("quiet cmp40.gen3 splash\n")
                 else:
@@ -281,10 +289,12 @@ class PackagingTests(unittest.TestCase):
                     },
                 )
                 attempted = calls.exists() and "mode=unlock" in calls.read_text()
-                if case in ("success", "gen3-ok"):
+                if case in ("success", "gen3-ok", "display-ok"):
                     self.assertEqual(res.returncode, 0, res)
                     self.assertTrue(attempted)
-                    self.assertIn("gen3=1" if case == "gen3-ok" else "gen3=0", calls.read_text())
+                    self.assertIn("gen3=1" if case in ("gen3-ok", "display-ok") else "gen3=0", calls.read_text())
+                    if case == "display-ok":
+                        self.assertIn("display=1", calls.read_text())
                     self.assertFalse(guard.exists())
                 elif case in skipped:
                     self.assertEqual(res.returncode, 0, res)

@@ -3,11 +3,11 @@
 # Explicit pre-driver unlock. No unbind, reset, PCI rescan or background task.
 set -euo pipefail
 usage() {
-    echo "Usage: sudo $0 --gpu 0000:01:00.0 [--load-nvidia] [--gen2 prepare|targets|retrain] [--gen2-policy rmw|windows] [--gen3] [--devid-swap]"
+    echo "Usage: sudo $0 --gpu 0000:01:00.0 [--load-nvidia] [--gen2 prepare|targets|retrain] [--gen2-policy rmw|windows] [--gen3] [--devid-swap] [--display]"
     echo "The target must be an unbound 10de:1f0b; firmware/module must be installed."
 }
 die() { echo "cmpunlocker: $*" >&2; exit 1; }
-gpu='' load_nvidia=0 gen2=off gen2_policy=rmw gen3=0 devid_swap=0
+gpu='' load_nvidia=0 gen2=off gen2_policy=rmw gen3=0 devid_swap=0 display=0
 while (($#)); do
     case "$1" in
         --gpu) (($# >= 2)) || die "--gpu needs a PCI address"; gpu=$2; shift 2 ;;
@@ -16,6 +16,7 @@ while (($#)); do
         --gen2-policy) (($# >= 2)) || die "--gen2-policy needs rmw or windows"; gen2_policy=$2; shift 2 ;;
         --gen3) gen3=1; shift ;;
         --devid-swap) devid_swap=1; shift ;;
+        --display) display=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) usage; die "unknown argument: $1" ;;
     esac
@@ -26,6 +27,7 @@ done
 [[ $gen2 != off || $gen2_policy == rmw ]] || die "--gen2-policy requires --gen2"
 ((!gen3)) || [[ $gen2 == off ]] || die "--gen3 cannot be combined with --gen2"
 ((!devid_swap)) || ((gen3)) || die "--devid-swap requires --gen3"
+((!display)) || ((gen3)) || die "--display requires --gen3"
 ((EUID == 0)) || die "run as root"
 device=/sys/bus/pci/devices/$gpu
 [[ -d $device ]] || die "PCI device $gpu does not exist"
@@ -41,6 +43,9 @@ modprobe_args=(target="$gpu" mode=unlock driver_handoff=1 stock_handoff=1 small_
 if ((devid_swap)); then
     modprobe_args+=(devid_swap=1)
 fi
+if ((display)); then
+    modprobe_args+=(display=1)
+fi
 modprobe cmp40_preboot "${modprobe_args[@]}"
 parameters=/sys/module/cmp40_preboot/parameters
 [[ $(cat "$parameters/unlock_error") == 0 && $(cat "$parameters/resources_retained") == N ]] ||
@@ -51,6 +56,10 @@ if ((gen3)); then
     sms=$(cat "$parameters/active_sms" 2>/dev/null || echo "?")
     devid=$(cat "$parameters/active_devid" 2>/dev/null || echo "0")
     printf 'Pre-driver Gen3 capability ready on %s (SMs=%s, XVE_DEVID=0x%04x; load NVIDIA with Gen3 enabled, then run gen3.sh).\n' "$gpu" "$sms" "$devid"
+fi
+if ((display)); then
+    [[ $(cat "$parameters/display_ready") == Y ]] || die "display unlock did not confirm PDISP/J5 readiness; inspect dmesg before loading a GPU driver"
+    echo "Pre-driver display unlock ready on $gpu (PDISP class 0xc5700400, clocks and J5 I2C3 verified)."
 fi
 if [[ $gen2 != off ]]; then
     gen2_error=$(cat "$parameters/gen2_error")

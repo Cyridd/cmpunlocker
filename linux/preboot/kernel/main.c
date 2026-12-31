@@ -6,6 +6,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/string.h>
 
+#include "display.h"
 #include "inspect.h"
 #include "gen2.h"
 #include "unlock.h"
@@ -60,6 +61,12 @@ MODULE_PARM_DESC(gen3_ready, "Pre-driver Gen3 capability and Row-0 security rest
 static bool devid_swap;
 module_param(devid_swap, bool, 0444);
 MODULE_PARM_DESC(devid_swap, "Opt-in volatile PCI Device ID swap (requires gen3=1: 36 SM -> 0x1f07 RTX 2070, 34 SM -> 0x1f06 RTX 2060 SUPER)");
+static bool display;
+module_param(display, bool, 0444);
+MODULE_PARM_DESC(display, "Opt-in experimental volatile display-output unlock for ASUS CMP 40HX 1043:8804 (requires gen3=1; never burns fuses)");
+static bool display_ready;
+module_param(display_ready, bool, 0444);
+MODULE_PARM_DESC(display_ready, "Pre-driver PDISP class 0xc5700400, clocks, J5 I2C3 setup and zero FUSE_WDATA verified after gate closure");
 static unsigned int active_sms;
 module_param(active_sms, uint, 0444);
 MODULE_PARM_DESC(active_sms, "Active SM count read from STATUS_OPT_TPC_GPC0..2 after volatile fuse-shadow unlock");
@@ -151,6 +158,8 @@ static int __init cmp40_preboot_init(void)
         return -EINVAL;
     if (devid_swap && !gen3)
         return -EINVAL;
+    if (display && !gen3)
+        return -EINVAL;
     if (l3_audit && (!stock_handoff || !driver_handoff || !small_wpr_heap ||
                      locked_control || signed_unload || loader_control ||
                      mmu_invalidate || unload_before_down || unload_full_wpr ||
@@ -178,6 +187,14 @@ static int __init cmp40_preboot_init(void)
             break;
     if (!pdev)
         return -ENODEV;
+    if (display && (pdev->subsystem_vendor != CMP40_ASUS_SUBSYS_VENDOR ||
+                    pdev->subsystem_device != CMP40_ASUS_SUBSYS_DEVICE)) {
+        pci_err(pdev, "CMPUNLOCKER: display unlock requires ASUS CMP 40HX subsystem %04x:%04x (found %04x:%04x)\n",
+                CMP40_ASUS_SUBSYS_VENDOR, CMP40_ASUS_SUBSYS_DEVICE,
+                pdev->subsystem_vendor, pdev->subsystem_device);
+        ret = -EOPNOTSUPP;
+        goto put_device;
+    }
     /* PCI locking does not prevent runtime suspend while firmware is read.
      * Resume before taking the PCI lock, because resume callbacks may lock it.
      * Inspection pins only an already active device and never wakes it.
@@ -247,10 +264,11 @@ static int __init cmp40_preboot_init(void)
         if (do_gen2)
             cmp40_gen2_snapshot(pdev, "before_compute");
         ret = turing_unlock_card(pdev, &resources_retained, driver_handoff,
-                                 stock_handoff, locked_control, signed_unload, loader_control, mmu_invalidate, unload_before_down, loader_fb_control, loader_virtual_control, loader_native_fbif, loader_native_addresses, loader_native_physical, loader_boundary, unload_full_wpr, small_wpr_heap, l3_audit, gen3, devid_swap, &gen3_ready, &active_sms, &active_devid);
+                                 stock_handoff, locked_control, signed_unload, loader_control, mmu_invalidate, unload_before_down, loader_fb_control, loader_virtual_control, loader_native_fbif, loader_native_addresses, loader_native_physical, loader_boundary, unload_full_wpr, small_wpr_heap, l3_audit, gen3, devid_swap, display, &gen3_ready, &display_ready, &active_sms, &active_devid);
         if (!ret)
             pci_info(pdev, "CMPUNLOCKER: %s\n",
                      l3_audit ? "L3_AUDIT_PASS (read-only fuse gate audit; verify L3_AUDIT gate restoration)" :
+                     display ? "PRE_DRIVER_UNLOCK_DISPLAY_PASS (check display_ready and dmesg before loading GPU driver)" :
                      gen3 ? "PRE_DRIVER_UNLOCK_GEN3_PASS (load NVIDIA with Gen3 enabled, then run gen3.sh)" :
                      locked_control ? "PRE_DRIVER_CONTROL_PASS (verify native driver and workload next)" :
                                       "PRE_DRIVER_UNLOCK_PASS (verify native driver and workload next)");

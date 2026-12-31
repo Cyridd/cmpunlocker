@@ -40,6 +40,59 @@ card, V19, `1F07`, GSP enabled and NVIDIA 621.01.
 These reports cover specific systems. They do not establish physical output
 on `1F06` or a general requirement to disable the monitor while changing speed.
 
+## Missing signal in issue #51
+
+The sources in this section were inspected on 2026-12-29.
+[Discussion #60](https://github.com/Cyridd/cmpunlocker/discussions/60)
+reports working output at 2K/120 Hz. Its GPU-Z screenshot shows
+`90.06.67.00.04`, `1F07`, 36 SMs and driver 621.47. The version suffix
+alone therefore cannot explain the failures in
+[issue #51](https://github.com/Cyridd/cmpunlocker/issues/51).
+The discussion does not include an override digest or GSP status, so those
+settings cannot be compared with the failed tests.
+
+Offline inspection of the attached
+[L0000017.LOG](https://github.com/user-attachments/files/36886783/L0000017.LOG),
+[L0000007.LOG](https://github.com/user-attachments/files/36892910/L0000007.LOG)
+and [L0000008.LOG](https://github.com/user-attachments/files/36890621/L0000008.LOG)
+confirmed valid managed-log checksums, live PDISP classes, clock readiness,
+J5 register readback and Windows handoff. Each file also records AUX3 status
+`0x00000100` with zero DPCD words. The
+[nouveau AUX implementation](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/nouveau/nvkm/subdev/i2c/auxg94.c#L139-L147)
+treats status bit `0x100` as a timeout. This localizes a failed native-DP
+probe before Windows, but does not identify its cause. A disconnected sink,
+monitor startup timing, HPD routing, cable or connector faults remain possible.
+For J5, the relevant EDID path is DDC/I2C3; an AUX3 timeout does not diagnose
+the DVI-D connection.
+
+The reports need separate comparisons:
+
+| Observation | Next controlled check |
+| --- | --- |
+| Native J1 DP: AUX3 timeout before Windows | Use standard V19 with DP++ off, a direct DP cable and a powered monitor set to DP before a cold boot. Compare GPIO17 and AUX3 with the cable connected and disconnected. Try another cable or monitor. |
+| J5 DVI-D: no connected output | Test a passive DVI-D to HDMI connection separately from J1. J5 register readiness checks routing and bus setup, not an EDID reply. |
+| Only active DP/DVI to VGA adapters tested | First establish output using direct DP or passive DVI-D to HDMI. Active-converter power and compatibility remain additional variables; these reports do not show that every active converter fails. |
+| Another NVIDIA adapter drives the desktop | Compare one monitor on the CMP after a cold boot. One participant reported recovery after changing the other NVIDIA adapter's connection and rebooting; the report does not isolate which change mattered. |
+| Working report uses 621.47; failed native-DP report uses 621.61 | If the pre-OS connection works, compare those drivers with the same ROM override, GSP setting, device ID and cable. A driver regression is a hypothesis, not an established version boundary. |
+
+A native-DP timeout has a relevant precedent: the reference
+[J1 investigation](https://github.com/cat3399/cmp40hx-display-unlock/blob/4312b98896bf1a982a5256d29884c97b0601764b/docs/06-displayport-j1-forensics.md)
+reports an open AUX+ contact at connector pin 15 caused by oxidation.
+That finding concerns one card. Surface cleaning alone does not establish
+electrical continuity, and the same diagnosis has not been verified for #51.
+
+In Windows, match each QDC target LUID to the NVAPI GPU inventory before
+attributing its EDID, timings or scanline activity to the CMP. The diagnostic
+script prints that ownership, keeps failed NVAPI masks as unknown and
+explains EDID status `-121` as `NVAPI_DATA_NOT_FOUND`. The status means
+no EDID data was returned; it does not prove connector damage. The
+[NVAPI header](https://github.com/NVIDIA/nvapi/blob/main/nvapi.h)
+defines the logical-GPU adapter mapping, and the
+[status header](https://github.com/NVIDIA/nvapi/blob/main/nvapi_lite_common.h)
+defines the EDID error code. Keep the original ROM-based override during
+these comparisons; switching to another VBIOS adds a variable without
+establishing a cause.
+
 ## Headless boot with DEVID swap
 
 On 2026-12-25, all display setup checks in 40HXInstaller passed on a repeat
@@ -184,8 +237,8 @@ extracted Option ROM. The installer selects the pair by the Option ROM
 digest. A version string alone cannot identify the image.
 
 The [failed monitor test](https://github.com/Cyridd/cmpunlocker/issues/51#issuecomment-8084451937)
-also illustrates the limits of J5 register readback. Physical output on the
-second variant remains unconfirmed.
+also illustrates the limits of J5 register readback. The working `.04`
+report above does not supply a digest that would identify its exact override.
 
 V19 restores connector and HPD tables, display clock curves, TMDS drive
 settings and the J1 DisplayPort calibration tables. The generator also
@@ -237,12 +290,74 @@ for both GSP settings. Switching between V19 and DP++ preserves the GSP
 setting recorded in the backup. Physical DP++ output on `1F06` and on
 the `.04` ROM variant still needs confirmation.
 
-### Native DisplayPort on Linux
+### Retail ASUS RTX 2070 EVO V2 software VBIOS override
 
-The reference [Linux experiment](https://github.com/cat3399/cmp40hx-display-unlock/blob/4312b98896bf1a982a5256d29884c97b0601764b/docs/05-linux-control-experiment.md)
-used `nouveau` with `NvGspRm=0` and `NvBios=` after EFI initialization.
-The generator works offline on Linux. The Linux pre-driver module and
-`install.sh` do not configure PDISP or install software VBIOS images.
+The ASUS CMP 40HX (`1043:8804`) and the retail ASUS
+`DUAL-RTX2070-O8G-EVO-V2-D2IS` (`10de:1f07`, VBIOS `90.06.5A.00.37` /
+`90.06.5A.00.AS01`, [TechPowerUp #222744](https://www.techpowerup.com/vgabios/222744/222744))
+share the ASUS CG161P Rev. 2.00 PCB. Offline byte comparison of the extracted
+328,192-byte (`0x50200`) retail Option ROM against the stock CMP 40HX ROM and
+patched `dpplus` image shows:
+
+- **DCB / connectors:** `DCB[0]` (J1 Native DP), `DCB[1]` (J1 DP++ TMDS
+  `0x02000f62` / `0x04620020`, byte-identical to `dpplus` `DCB[4]`), and
+  `DCB[7]` (J5 Dual-Link DVI-D) are present natively.
+- **GPIO / I2C / memory:** All 25 non-display/power/fan/VRM GPIO entries, all
+  4 HPD pins (`14`, `17`, `18`, `27`), all 15 I2C port definitions, and the
+  BIT `M` memory tables (`MemInfo`, `MemPart`, `MemClk`) match the stock CMP
+  40HX ROM.
+- **`LPWR_PCIE`:** All five 12-byte entries match except `byte8`, which is
+  `0xfb` on CMP 40HX and `0xf8` on the retail RTX 2070 ROM. This enables native
+  `Device Max: 3` and automatic `P8 (Gen1) <-> P5 (Gen2) <-> P3/P0 (Gen3)`
+  scaling without `NVreg_EnablePCIeGen3=1`, `RMPcieLinkSpeed=0x5`, or manual
+  `SET_PCIE_SPEED` retraining.
+- **Hashes:**
+  - Full ROM (`222744.rom`, `1,047,040` bytes):
+    `ad8495fd3b7589627e8a16d4308381ef3f9b045314cf6e2007db419ec1e24e3b`
+  - Unmodified Option ROM (`328,192` bytes, copies at `0x28600` and `0xA1600`):
+    `a8285770f7596da6aa0aa517580e2ed4a563fa44024852f6d24dbe468741ca8a`
+
+Hardware verification on 2026-12-31 (ASUS CMP 40HX CG161P Rev. 2.00, 36 SM,
+`cmp40_preboot` with `gen3=1 devid_swap=1 display=1` -> `0x1f07`, Linux
+`7.4.0-3-cachyos`, proprietary NVIDIA driver `620.85.02`, minimal
+`/etc/modprobe.d/` with only `NVreg_EnableGpuFirmware=1`,
+`NVreg_RegistryBinaryFilePerDevice="pci=<bdf>;vbios=cmp40hx/rtx2070-evo-v2-optrom.bin"`,
+and `nvidia_drm modeset=1`):
+
+- Cold boot with GSP enabled (`GSP Firmware Version: 620.85.02`) and CPU-RM
+  (`NVreg_EnableGpuFirmware=0`) both initialize cleanly with J1 DP++ display
+  output (`Display Attached: Yes`, `Display Active: Enabled`,
+  `VBIOS Version: 90.06.5A.00.37`, `Default Power Limit: 185 W`, range
+  `125–222 W`).
+- `nvidia-smi -q` reports `Device Max: 3` and `Replays Since Reset: 0`.
+- FurMark confirmed dynamic PCIe scaling (`P8 Gen1 <-> P5 Gen2 <-> P3/P0 Gen3`,
+  `180–186 W`), ASUS 0dB fan stop (`0%` idle, ramp under load, return to `0%`),
+  and no Xid, NVRM, or PCIe AER errors.
+- Removing the legacy display `RegistryDwords` reduced idle power from ~21 W to
+  14.35–16.5 W.
+- `OpenCL-Benchmark` v2.1 (36 CUs at 1710 MHz) measured `8.854 TFLOPs/s` FP32,
+  `17.651 TFLOPs/s` FP16, `32.992 TIOPs/s` INT8 (`dp4a`), `388.28 GB/s` /
+  `414.99 GB/s` coalesced VRAM read/write, and `13.15 GB/s` send / `13.08 GB/s`
+  receive / `12.59 GB/s` bidirectional PCIe Gen3 x16 bandwidth without manual
+  retraining.
+- Separate fuse probing confirmed `OPT_FUSE_UCODE_ROM_FLASH_REV` (`0x0212a0`)
+  and `OPT_FUSE_UCODE_SEC2_REV` (`0x021184`) are writable at L0 under
+  `EN_SW_OVERRIDE = 1`, but overriding them is not required for software VBIOS
+  override in either CPU-RM or GSP-ON mode because GSP/FWSEC boot from the
+  physical PROM while RM/GSP consumes the software image via
+  `vbiosOverrideArgs`.
+- Hardware verification on 34-SM (`0x1f06`), stock `0x1f0b`, and Windows with
+  this retail Option ROM remains pending.
+
+### Display unlock on Linux
+
+The 7-gate PDISP/UPHY/PMGR unlock from the Windows EFI is ported to
+`linux/preboot` (`display=1` alongside `gen3=1`, using
+`v67-tu106-display-610.43.03.bin`, restricted to subsystem `1043:8804`).
+`linux/preboot/display_vbios.py` prepares the default retail RTX 2070 Option
+ROM override (or legacy `v19`/`dpplus` from a stock CMP 40HX dump) and writes
+the corresponding `/etc/modprobe.d/` configuration for proprietary NVIDIA 620+
+drivers. See [`linux/preboot/README.md`](../../linux/preboot/README.md#software-vbios-override-on-linux-nvidia-620).
 
 ## Safety and limitations
 

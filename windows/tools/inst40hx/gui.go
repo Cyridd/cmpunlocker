@@ -88,10 +88,9 @@ type guiState struct {
 	lblGen3Info                              *walk.Label
 	busyBy                                   string
 	lastScan                                 []statusItem
-	ckEfi, ckGen3, ckRebar                   *walk.CheckBox
-	ckDevid, ckDisplay, ckDisplayGSP, ckGen2 *walk.CheckBox
-	ckDPPlus                                 *walk.CheckBox
-	pbDisplayCheck, pbDisplayOff             *walk.PushButton
+	ckEfi, ckGen3, ckRebar      *walk.CheckBox
+	ckDevid, ckDisplay, ckGen2  *walk.CheckBox
+	pbDisplayCheck, pbDisplayOff *walk.PushButton
 	ckGsp, ckFast, ckAspm                    *walk.CheckBox
 	ckPerf                                   *walk.CheckBox
 	pbInstall, pbFull                        *walk.PushButton
@@ -137,9 +136,7 @@ func (st *guiState) refreshTexts() {
 		st.ckDevid.SetText(tr("Optional auto DEVID swap (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "Опциональный авто-свап DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "可选自动 DEVID 切换 (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)"))
 		st.ckRebar.SetText(tr("Experimental ReBAR relocation (8 GB BAR1)", "Экспериментальное перемещение ReBAR (BAR1 8 ГБ)", "实验性 ReBAR 地址重分配 (8 GB BAR1)"))
 		st.ckGsp.SetText(tr("Disable GSP (optional)", "Отключить GSP (необязательно)", "关闭 GSP（可选）"))
-		st.ckDisplay.SetText(tr("Experimental ASUS video outputs (V19)", "Видеовыходы ASUS (V19)", "实验性 ASUS 显示输出 (V19)"))
-		st.ckDisplayGSP.SetText(tr("V19 with GSP on (1F06/1F07 only)", "V19 с GSP (только 1F06/1F07)", "V19 启用 GSP (仅 1F06/1F07)"))
-		st.ckDPPlus.SetText(tr("J1 DP++ (passive DP to HDMI)", "J1 DP++ (пассивный DP → HDMI)", "J1 DP++（被动式 DP 转 HDMI）"))
+		st.ckDisplay.SetText(tr("ASUS video outputs (RTX 2070 VBIOS)", "Видеовыходы ASUS (VBIOS RTX 2070)", "ASUS 显示输出 (RTX 2070 VBIOS)"))
 		st.pbDisplayCheck.SetText(tr("Check display setup", "Проверить видеовыходы", "检查显示配置"))
 		st.pbDisplayOff.SetText(tr("Restore display settings", "Вернуть настройки видеовыходов", "还原显示设置"))
 		st.ckFast.SetText(tr("Power: disable Fast Startup", "Питание: отключить быстрый запуск", "电源: 关闭快速启动"))
@@ -167,31 +164,11 @@ func (st *guiState) refreshPCIeTarget() {
 	st.pbGen3Now.SetText(fmt.Sprintf(tr("Request Gen%d now", "Запросить Gen%d сейчас", "立即请求 Gen%d"), target))
 }
 
-func (st *guiState) displaySelection() {
-	enabled := st.ckDisplay.Checked()
-	if !enabled {
-		st.ckDisplayGSP.SetChecked(false)
-		st.ckDPPlus.SetChecked(false)
+func displayChoice(disableGSP bool) string {
+	if disableGSP {
+		return displayNoGSP
 	}
-	st.ckDisplayGSP.SetEnabled(enabled)
-	st.ckDPPlus.SetEnabled(enabled)
-	if enabled {
-		st.ckGsp.SetChecked(false)
-	}
-	st.ckGsp.SetEnabled(!enabled)
-}
-
-func displayChoice(gsp, dpPlus bool) string {
-	switch {
-	case gsp && dpPlus:
-		return displayDPPlusGSP
-	case gsp:
-		return displayGSP
-	case dpPlus:
-		return displayDPPlus
-	default:
-		return displayAuto
-	}
+	return displayAuto
 }
 
 // devidNotice explains the manual steps when the user ticks the DEVID swap box.
@@ -215,26 +192,17 @@ func (st *guiState) selectDisplayImage(changeID bool, action string) []byte {
 			"请先单独启用 DEVID 切换。关机后通过 40HX Unlock 启动并安装相应的 NVIDIA 驱动。然后勾选显示输出，保持 DEVID 选项未勾选。"), mbIconWarn)
 		return nil
 	}
-	gsp := tr("GSP will be disabled.", "GSP будет отключён.", "将关闭 GSP。")
-	if action == displayGSP || action == displayDPPlusGSP {
-		gsp = tr("GSP will be enabled. Requires active 1F06 or 1F07. Physical output on 1F06 is unverified.",
-			"GSP будет включён. Нужен активный 1F06 или 1F07. Изображение на 1F06 пока не проверено.",
-			"将开启 GSP，需要已启用的 1F06 或 1F07。尚未验证 1F06 的实际显示输出。")
-	} else if action == displayDPPlus {
-		gsp = tr("GSP will be disabled. Physical output on 1F06 is unverified.",
-			"GSP будет отключён. Изображение на 1F06 пока не проверено.",
-			"将关闭 GSP。尚未验证 1F06 的实际显示输出。")
-	}
-	if action == displayDPPlus || action == displayDPPlusGSP {
-		gsp = tr("J1 DP++ requires a passive DP to HDMI adapter. ", "Для J1 DP++ нужен пассивный переходник DP → HDMI. ", "J1 DP++ 需要被动式 DP 转 HDMI 适配器。") + gsp
+	gsp := tr("GSP will be enabled (default minimal profile).", "GSP будет включён (минимальный профиль по умолчанию).", "将开启 GSP（默认精简配置）。")
+	if action == displayNoGSP {
+		gsp = tr("GSP will be disabled (minimal profile).", "GSP будет отключён (минимальный профиль).", "将关闭 GSP（精简配置）。")
 	}
 	if !msgboxYesNo(title, fmt.Sprintf(tr(
-		"Only for ASUS CG161P REV. 2.00 with populated ports. Select your original dump or a V19 image. The installer prepares V19 in memory and changes HDCP settings. %s\n\nKeep another GPU and a recovery boot entry available. Continue?",
-		"Только ASUS CG161P REV. 2.00 с распаянными разъёмами. Выберите оригинальный дамп или V19. Установщик подготовит V19 в памяти и изменит настройки HDCP. %s\n\nДля восстановления нужны вторая видеокарта и резервная загрузочная запись. Продолжить?",
-		"仅适用于已焊接接口的 ASUS CG161P REV. 2.00。请选择原始转储或 V19 映像。安装器会在内存中生成 V19 并修改 HDCP 设置。%s\n\n请准备备用显卡和恢复启动项。继续？"), gsp)) {
+		"Only for ASUS CG161P REV. 2.00 with populated ports. Select the retail ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS ROM (222744.rom) for native J1 DP / DP++ / J5 and dynamic PCIe Gen3, or a legacy ASUS dump / V19 image. %s\n\nNever flash this image to SPI. Keep another GPU and a recovery boot entry available. Continue?",
+		"Только для ASUS CG161P REV. 2.00 с распаянными разъёмами. Выберите retail ROM ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS (222744.rom) для нативных J1 DP / DP++ / J5 и динамического PCIe Gen3, либо старый дамп ASUS / V19. %s\n\nНикогда не прошивайте этот образ в SPI. Для восстановления нужны вторая видеокарта и резервная загрузочная запись. Продолжить?",
+		"仅适用于已焊接接口的 ASUS CG161P REV. 2.00。请选择零售版 ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS ROM (222744.rom) 以启用原生 J1 DP / DP++ / J5 和动态 PCIe Gen3，或选择旧版原始转储 / V19。%s\n\n切勿将此映像刷入 SPI。请准备备用显卡和恢复启动项。继续？"), gsp)) {
 		return nil
 	}
-	dialog := walk.FileDialog{Title: tr("Select original ASUS dump or V19", "Выберите дамп ASUS или V19", "选择原始 ASUS 转储或 V19"), Filter: "ASUS VBIOS / V19 (*.rom, *.bin)|*.rom;*.bin|All files (*.*)|*.*"}
+	dialog := walk.FileDialog{Title: tr("Select RTX 2070 EVO V2 ROM (222744.rom) or legacy V19", "Выберите ROM RTX 2070 EVO V2 (222744.rom) или V19", "选择 RTX 2070 EVO V2 ROM (222744.rom) 或旧版 V19"), Filter: "VBIOS ROM (*.rom, *.bin)|*.rom;*.bin|All files (*.*)|*.*"}
 	accepted, err := dialog.ShowOpen(st.mw)
 	if err != nil {
 		reportDisplay("", err)
@@ -357,12 +325,11 @@ func (st *guiState) applySmartDefaults() {
 	}
 	if !flags[tr("40HX GPU", "Видеокарта 40HX", "40HX 显卡")] {
 		st.sync(func() {
-			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckGen3, st.ckDevid, st.ckRebar, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf, st.ckDisplay, st.ckDisplayGSP, st.ckGen2} {
+			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckGen3, st.ckDevid, st.ckRebar, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf, st.ckDisplay, st.ckGen2} {
 				ck.SetChecked(false)
 			}
 			st.ckGen2.SetChecked(flags["Gen2 only"])
 			st.refreshPCIeTarget()
-			st.displaySelection()
 		})
 		return
 	}
@@ -382,7 +349,6 @@ func (st *guiState) applySmartDefaults() {
 		st.refreshPCIeTarget()
 		st.ckDevid.SetChecked(false)
 		st.ckDisplay.SetChecked(false)
-		st.displaySelection()
 		st.ckRebar.SetChecked(false)
 		st.ckGsp.SetChecked(false)
 		st.ckFast.SetChecked(needFast)
@@ -436,9 +402,7 @@ func runGUI() {
 					Composite{
 						Layout: Grid{Columns: 2},
 						Children: []Widget{
-							CheckBox{AssignTo: &st.ckDisplay, OnClicked: st.displaySelection},
-							CheckBox{AssignTo: &st.ckDisplayGSP, Enabled: false, OnClicked: st.displaySelection},
-							CheckBox{AssignTo: &st.ckDPPlus, Enabled: false, OnClicked: st.displaySelection},
+							CheckBox{AssignTo: &st.ckDisplay},
 							HSpacer{},
 							PushButton{AssignTo: &st.pbDisplayCheck, OnClicked: func() { st.displayAction(displayStatus) }},
 							PushButton{AssignTo: &st.pbDisplayOff, OnClicked: func() { st.displayAction(displayOff) }},
@@ -465,7 +429,7 @@ func runGUI() {
 								var image []byte
 								var action string
 								if st.ckDisplay.Checked() {
-									action = displayChoice(st.ckDisplayGSP.Checked(), st.ckDPPlus.Checked())
+									action = displayChoice(st.ckGsp.Checked())
 									image = st.selectDisplayImage(sel["devid"], action)
 									if image == nil {
 										st.end()
