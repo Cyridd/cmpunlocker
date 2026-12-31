@@ -279,7 +279,7 @@ func writeJSONReport(st hxcore.UnlockState, efi efiFacts, aspm string, aspmAC, a
 		PCIe:    hxcore.PcieLinkStatusString(st.Speed, st.MaxSpeed),
 	}
 
-	rep.PCIe.LogonTarget = hxcore.ScheduledPCIeTarget("")
+	rep.PCIe.LogonTarget = hxcore.LegacyPCIeTarget()
 	rep.Notes = pcieNotes(st.GPUs, hxcore.ReadGen3Status(), rep.PCIe.LogonTarget, hxcore.PCIePauses())
 
 	enc := json.NewEncoder(os.Stdout)

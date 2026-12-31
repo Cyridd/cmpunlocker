@@ -3,7 +3,7 @@
 // Checks:
 //  1. Compute unlock via lightweight nvcuda.dll PTX benchmarks (INT8 dp4a + FP16 WMMA).
 //  2. PCIe link speed/width/capability and BAR1 (ReBAR) via nvlddmkm RM escapes.
-//  3. EFI deployment/signature, RMPcieLinkSpeed registry, Gen3 logon task, firmware & power state.
+//  3. EFI deployment/signature, RMPcieLinkSpeed registry, firmware & power state.
 package main
 
 import (
@@ -183,7 +183,7 @@ func missingGen3(gpus []hxcore.GPUUnlockState) bool {
 	return false
 }
 
-// A saved error belongs to the last task run. Match its PCI address and
+// A saved error belongs to the last PCIe request. Match its PCI address and
 // ignore it once the affected GPU reaches Gen3.
 func gen3Refused(gpus []hxcore.GPUUnlockState, status string) bool {
 	for _, gpu := range gpus {
@@ -216,16 +216,22 @@ func gen3DisplayHints(gpus []hxcore.GPUUnlockState, status string) []string {
 // A paused card may no longer be in the driver's adapter list.
 func pcieNotes(gpus []hxcore.GPUUnlockState, status string, target uint32, pauses []string) []string {
 	notes := append([]string(nil), pauses...)
-	if target == 2 {
-		notes = append(notes, tr("Gen2 only. The logon task never requests Gen3.", "Только Gen2. Задача при входе не запрашивает Gen3.", "仅 Gen2。登录任务不会请求 Gen3。"))
-	}
 	if len(notes) != 0 {
 		return notes
 	}
-	if missingGen3(gpus) {
-		notes = append(notes, hxcore.Gen3PowerOffHint())
+	if target != 2 {
+		if missingGen3(gpus) {
+			notes = append(notes, hxcore.Gen3PowerOffHint())
+		}
+		notes = append(notes, gen3DisplayHints(gpus, status)...)
 	}
-	return append(notes, gen3DisplayHints(gpus, status)...)
+	if target != 0 && len(notes) == 0 {
+		notes = append(notes, fmt.Sprintf(tr(
+			"A legacy Gen%d logon task is still active. Run Install selected to remove it.",
+			"Старая задача Gen%d при входе ещё активна. Нажмите «Установить выбранное», чтобы удалить её.",
+			"旧版 Gen%d 登录任务仍有效。请点击“安装所选组件”将其移除。"), target))
+	}
+	return notes
 }
 
 func check() {
@@ -241,8 +247,8 @@ func check() {
 	tsOn := hxcore.TestSigningOn()
 	st := hxcore.ProbeUnlockState(true)
 	gen3Status := hxcore.ReadGen3Status()
-	target, pauses := hxcore.ScheduledPCIeTarget(""), hxcore.PCIePauses()
-	adviseGen3 := target != 2 && len(pauses) == 0
+	target, pauses := hxcore.LegacyPCIeTarget(), hxcore.PCIePauses()
+	adviseGen3 := target == 0 && len(pauses) == 0
 	refused := adviseGen3 && gen3Refused(st.GPUs, gen3Status)
 	missing := adviseGen3 && missingGen3(st.GPUs)
 	tips := pcieNotes(st.GPUs, gen3Status, target, pauses)
@@ -347,17 +353,6 @@ func check() {
 		map[bool]string{true: tr("on (recommend disabling)", "вкл (рекомендуется отключить)", "开启(建议关闭)"), false: tr("off (OK)", "выкл (OK)", "关闭(OK)")}[fsOn],
 		aspmStr)
 
-	taskOK, taskStatus, taskResult := hxcore.TaskInfo(hxcore.Gen3TaskName)
-	w(tr("PCIe task: %s\n", "Задача PCIe: %s\n", "PCIe 任务: %s\n"),
-		map[bool]string{
-			true:  tr("registered (", "зарегистрирована (", "已注册 (") + taskStatus + tr(", last result: ", ", последний результат: ", ", 上次结果: ") + taskResult + ")",
-			false: tr("not registered", "не зарегистрирована", "未注册"),
-		}[taskOK])
-
-	if target != 0 {
-		w(tr("Logon target: Gen%d\n", "Цель при входе: Gen%d\n", "登录目标: Gen%d\n"), target)
-	}
-
 	var verdict string
 	switch {
 	case st.Unlocked && hxcore.Gen3Reached(st.Speed):
@@ -377,11 +372,11 @@ func check() {
 			verdict += fmt.Sprintf(" x%d", st.Width)
 		}
 	case st.Unlocked && refused:
-		verdict = tr(">>> Full compute unlocked. Check RM speed policy and the Gen3 task log below.",
-			">>> Вычисления разблокированы. Проверьте политику RM и журнал задачи Gen3 ниже.",
-			">>> 算力已解锁。请检查 RM 速率策略和下方的 Gen3 任务日志。")
+		verdict = tr(">>> Full compute unlocked. Check RM speed policy and the last PCIe result below.",
+			">>> Вычисления разблокированы. Проверьте политику RM и последний результат запроса PCIe ниже.",
+			">>> 算力已解锁。请检查 RM 速率策略和下方的上次 PCIe 请求结果。")
 	case st.Unlocked:
-		verdict = tr(">>> Full compute unlocked; PCIe link is not at Gen3 yet — run 40HXInstaller.exe -gen3", ">>> Вычисления разблокированы; PCIe ещё не на Gen3 — запустите 40HXInstaller.exe -gen3", ">>> 算力已解锁；PCIe 尚未达到 Gen3 — 请运行 40HXInstaller.exe -gen3")
+		verdict = tr(">>> Full compute unlocked. Check PCIe speed under load.", ">>> Вычисления разблокированы. Проверьте скорость PCIe под нагрузкой.", ">>> 算力已解锁。请在负载下检查 PCIe 速率。")
 	case st.ComputeMeasured:
 		verdict = tr(">>> Not unlocked this boot (dp4a / WMMA at stock rate)", ">>> В этой загрузке не разблокировано (dp4a / WMMA на стоковом уровне)", ">>> 本次开机未解锁 (dp4a / WMMA 为原生限速)")
 	default:
@@ -409,18 +404,14 @@ func check() {
 		tips = append(tips, tr("· Fast Startup is on: cold-boot or disable Fast Startup so the EFI runs at every boot", "· Быстрый запуск включён: отключите его, чтобы EFI выполнялся при каждом включении", "· 快速启动已开启: 建议关闭以确保每次开机都执行 EFI"))
 	}
 	if adviseGen3 && st.Unlocked && !hxcore.Gen3Reached(st.Speed) {
-		if regVal, ok := hxcore.PcieLinkSpeedRegistrySetting(); !ok || regVal&0x5 != 0x5 {
-			tips = append(tips, tr("· RMPcieLinkSpeed=0x5 is missing: run 40HXInstaller.exe -gen3-enable and shut down fully before starting through 40HX Unlock", "· Отсутствует RMPcieLinkSpeed=0x5: запустите 40HXInstaller.exe -gen3-enable и полностью выключите ПК перед загрузкой через 40HX Unlock", "· 缺少 RMPcieLinkSpeed=0x5: 请运行 40HXInstaller.exe -gen3-enable 并完全关机，再通过 40HX Unlock 启动"))
-		} else if !missing && refused {
+		if !missing && refused {
 			tips = append(tips, tr("· Collect 40HXInstaller.exe -gen3-status and compare with the stock driver in the same slot",
 				"· Сохраните вывод 40HXInstaller.exe -gen3-status и сравните со штатным драйвером в том же слоте",
 				"· 保存 40HXInstaller.exe -gen3-status 的输出并在同一插槽上与原版驱动进行比较"))
 		} else if !missing && st.Speed != 0 && hxcore.Gen3Reached(st.MaxSpeed) {
-			tips = append(tips, tr("· Run 40HXInstaller.exe -gen3 as administrator to switch the PCIe link to Gen3", "· Запустите 40HXInstaller.exe -gen3 от имени администратора для переключения PCIe на Gen3", "· 请以管理员运行 40HXInstaller.exe -gen3 以将 PCIe 切换至 Gen3"))
+			tips = append(tips, "· "+hxcore.RTX2070PCIeHint()+"\n"+tr(
+				"Check GPU-Z under load.", "Проверьте скорость в GPU-Z под нагрузкой.", "请在负载下使用 GPU-Z 检查。"))
 		}
-	}
-	if adviseGen3 && !taskOK {
-		tips = append(tips, tr("· Gen3 logon task is not registered: run 40HXInstaller.exe -gen3-enable", "· Задача автозапуска Gen3 не зарегистрирована: запустите 40HXInstaller.exe -gen3-enable", "· Gen3 登录任务未注册: 请运行 40HXInstaller.exe -gen3-enable"))
 	}
 
 	if len(tips) > 0 {
@@ -445,7 +436,7 @@ func check() {
 		w("  CUDA note     : %s\n", st.CudaErr)
 	}
 	if gen3Status != "" {
-		w("\n========== PCIe task log ==========\n%s\n", gen3Status)
+		w("\n========== Last PCIe request ==========\n%s\n", gen3Status)
 	}
 
 	out := sb.String()
@@ -456,7 +447,7 @@ func check() {
 	if copied {
 		note = tr("\n\nThe full diagnostics were copied to the clipboard.", "\n\nПолная диагностика скопирована в буфер обмена.", "\n\n完整诊断已复制到剪贴板。")
 	}
-	ok := st.Unlocked && len(pauses) == 0 && (hxcore.Gen3Reached(st.Speed) || target == 2 && hxcore.Gen2Reached(st.Speed))
+	ok := st.Unlocked && len(pauses) == 0 && hxcore.Gen3Reached(st.Speed)
 	msgbox(guiHead+popupTip+tr("\n\nThe full diagnostics were written to:\n", "\n\nПолная диагностика записана в:\n", "\n\n完整诊断已写入:\n")+filepath.Join(dir, "diagnose.txt")+note,
 		map[bool]uint{true: 0x40, false: 0x30}[ok])
 }

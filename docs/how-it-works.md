@@ -135,11 +135,18 @@ The unlock runs before the NVIDIA driver loads:
 4. Apply the Gen3 XVE, XP_PL and XP3G policy, set `LnkCtl2.TLS = 3` and close
    all four gates (seven with the ASUS display profile).
 
-After the driver loads, an RM request (`NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED`,
-Gen2 and then Gen3) trains the link. On Windows the installer also sets
-`RMPcieLinkSpeed = 0x5`; on Linux the module parameters
-`NVreg_EnablePCIeGen3=1` and `NVreg_RegistryDwords="RMPcieLinkSpeed=0x5"` do the
-same. The sequence never writes `FUSEWDATA` and never issues `CMD_WRITE`, so the
+The [`LPWR_PCIE` table in the ASUS RTX 2070 VBIOS](research/CMP40_DISPLAY_OUTPUT_PROBE.md#retail-asus-rtx-2070-evo-v2-software-vbios-override)
+defines the link speed for each GPU power state. The NVIDIA driver uses
+the same mapping with ASPM enabled or disabled.
+
+`P8 (Gen1) <-> P5 (Gen2) <-> P3/P0 (Gen3)`
+
+The installer also supports a manual RM request
+(`NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED`, Gen2 and then Gen3). It removes the
+old logon task and the `RMPcieLinkSpeed=0x5` DWORD on upgrade.
+The Linux pre-driver path uses `NVreg_EnablePCIeGen3=1` and
+`NVreg_RegistryDwords="RMPcieLinkSpeed=0x5"`.
+The sequence never writes `FUSEWDATA` and never issues `CMD_WRITE`, so the
 unlock is volatile and no fuse is programmed. Programming the fuses permanently
 would need a supply circuit (`FP_FUSE_GPU`) that stock ASUS CMP 40HX boards leave
 unpopulated.
@@ -250,7 +257,7 @@ kernel module, it runs an independently implemented Rust UEFI application
 ([`windows/efi-rust/`](../windows/efi-rust/README.md)) before Windows boots and
 chainloads the OS (or returns to a parent boot manager with
 `--return-to-bootloader`). Go utilities handle installation, status checks,
-the post-driver PCIe Gen3 request, and cleanup. None of them loads a
+manual PCIe speed requests and cleanup. None of them loads a
 third-party kernel driver:
 
 - compute/Tensor unlock through the Rust FULL UEFI image (`40HXUNLK.EFI`),
@@ -259,12 +266,12 @@ third-party kernel driver:
   (disabled by default, controlled via `\EFI\40HX\REBAR.CFG` and boot options);
 - a mandatory [Fuse stage](../windows/efi-rust/README.md#fuse-stage) that
   clears the seven `OPT_SM_SPEED_SELECT_*` shadows and enables RT cores and
-  PCIe Gen3 support. The Windows task requests Gen3 by default after the
-  driver loads. It checks the negotiated speed after the Gen2 step. The
-  optional Gen2-only task stops there.
+  PCIe Gen3 support. The ASUS RTX 2070 profile supports automatic speed
+  changes. Manual requests can stop at Gen2.
 - GUI, command-line, status-check, and uninstall tools in English, Russian, and
-  Chinese. Installation preserves the adapter's GSP setting by default and
-  offers an explicit **Disable GSP** option.
+  Chinese. Windows defaults to CPU-RM on the CMP 40HX. Installation
+  preserves existing GSP settings. The ASUS RTX 2070 profile offers GSP
+  as a fallback for CPU-RM errors.
 
 Like the Linux paths, this is a volatile unlock: it does not flash the VBIOS and
 must be reapplied after a power cycle. Read

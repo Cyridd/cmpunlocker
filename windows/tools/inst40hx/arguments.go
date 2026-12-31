@@ -26,7 +26,7 @@ func installerCommand(args []string) (string, int, error) {
 		case "-silent":
 			silent = true
 		case "-elevated":
-		case "-pcie-resume", "-gen3-delay-ms", "-log", "-lang", efiPayloadFlag, displayStock, displayNoGSP, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP:
+		case "-pcie-resume", "-gen3-delay-ms", "-log", "-lang", efiPayloadFlag, displayStock, displayEnableGSP, displayNoGSP, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP:
 			i++
 			if i == len(args) || strings.TrimSpace(args[i]) == "" || strings.HasPrefix(args[i], "-") {
 				return invalid(arg)
@@ -48,14 +48,14 @@ func installerCommand(args []string) (string, int, error) {
 					return invalid(arg)
 				}
 				customEFI = true
-			case displayStock, displayNoGSP, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP:
+			case displayStock, displayEnableGSP, displayNoGSP, displaySwap, displayGSP, displayDPPlus, displayDPPlusGSP:
 				if cmd != "" {
 					return invalid(arg)
 				}
 				cmd, image = arg, i
 			}
-		case "-gen2-only", "-gen2-enable", "-gen3", "-gen3-status", "-gen3-enable", "-gen3-disable", displayOff, displayStatus,
-			"-devid-swap", "-nodevid-swap", "-task", "-rebar", "-norebar", "-uninstall", "-status", "-h", "-help", "--help":
+		case "-gen2-only", "-gen3", "-gen3-status", "-gen3-disable", displayOff, displayStatus,
+			"-devid-swap", "-nodevid-swap", "-rebar", "-norebar", "-uninstall", "-status", "-h", "-help", "--help":
 			if cmd != "" {
 				return invalid(arg)
 			}

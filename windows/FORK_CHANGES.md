@@ -14,7 +14,7 @@ temporary Booter heap and complete native Booter handoff. It keeps return-to-boo
 ReBAR resource relocation now requires an explicit experimental opt-in.
 The Rust EFI also passed a [Windows test with GSP enabled](https://github.com/Cyridd/cmpunlocker/blob/main/docs/results.md#gsp-enabled-on-linux-and-windows).
 The installer preserves GSP by default. Selecting **Disable GSP** writes
-`EnableGpuFirmware=0` after the EFI check. Upgrades remove the old Gen2 login entries and the obsolete GSP-ensure task. See [the report](https://github.com/Cyridd/cmpunlocker/blob/main/docs/research/CPU_RM_SMALL_WPR.md).
+`EnableGpuFirmware=0` after the EFI check. Upgrades remove the old Gen2 and Gen3 logon tasks and the obsolete GSP-ensure task. See [the report](https://github.com/Cyridd/cmpunlocker/blob/main/docs/research/CPU_RM_SMALL_WPR.md).
 
 An earlier build of the integrated installer and its upgrade path were tested: Disable GSP replaced
 an existing `EnableGpuFirmware=1` with `0`, and the old Gen2 task left it at `0`.
@@ -84,17 +84,20 @@ The notice asking for manual boot-order setup uses an information icon.
     `\\.\NvAdminDevice`, with `D3DKMTEscape` as a fallback. Built-in PTX 6.5
     (`sm_75`) micro-benchmarks run through the system `nvcuda.dll`: INT8 `dp4a`
     (threshold 5.0 TOPS) and Tensor Core FP16 WMMA (threshold 10.0 TFLOPS).
-12. `40HXInstaller.exe` and `40HXCheck.exe` were updated to use that engine.
-    The installer deploys the EFI, sets
-    `RMPcieLinkSpeed = 0x5` and registers the `40HX PCIe Gen3 Bring-up` SYSTEM
-    task. Its GUI no longer offers driver-loading strategies or Defender
-    handling. The checker uses the installed NVIDIA driver for compute,
+12. `40HXInstaller.exe` removes the old `40HX PCIe Gen3 Bring-up` task
+    in both Gen2 and Gen3 modes and clears only the `RMPcieLinkSpeed=0x5`
+    DWORD. `40HXCheck.exe` uses the installed NVIDIA driver for compute,
     PCIe and ReBAR diagnostics and writes JSON schema `40hxcheck/v2`.
-13. The Windows task can limit requests to Gen2. The installer verifies
-    Gen2 before requesting Gen3 and pauses requests for a slot after a
-    reset, lost GPU or interrupted change. The checker reports the target
-    and recovery steps.
-14. For supported ASUS boards, the installer prepares V19 in memory from
+13. Manual PCIe requests verify Gen2 before requesting Gen3. The installer
+    pauses requests for a slot after a reset, lost GPU or interrupted
+    change. The checker reports recovery steps.
+14. The ASUS RTX 2070 software VBIOS defines PCIe speeds by power state
+    (`P8 (Gen1) <-> P5 (Gen2) <-> P3/P0 (Gen3)`) independently of ASPM.
+    The installer preserves GSP settings unless explicitly changed. CPU-RM
+    is the default. Enable GSP only if CPU-RM causes errors.
+    MSI Afterburner gains Temperature Limit, voltage monitoring
+    and control, and the Curve Editor.
+15. For legacy ASUS profiles, the installer prepares V19 in memory from
     the original dump. It accepts two stock ROM digests and the corresponding
     V19 images. The optional J1 DP++ profile supports passive DP to HDMI
     adapters. Both profiles disable GSP by default and can request GSP on

@@ -2,19 +2,10 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	hxcore "40hxcore"
 )
-
-func currentPCIeTask() uint32 {
-	exe, err := os.Executable()
-	if err != nil {
-		return 0
-	}
-	return hxcore.ScheduledPCIeTarget(exe)
-}
 
 func matchesGen3Task(text, exe string) bool { return hxcore.PCITaskTarget(text, exe) == 3 }
 

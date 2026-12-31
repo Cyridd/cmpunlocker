@@ -100,7 +100,8 @@ func gpuClassKeys() (keys []string) {
 		}
 	}
 	if len(keys) == 0 {
-		if key := FindGpuClassKey(); key != "" {
+		// Do not reuse an Enum slot that failed the MatchingDeviceId check.
+		if key := findGpuClassKeyByName(); key != "" {
 			keys = []string{key}
 		}
 	}
@@ -230,7 +231,6 @@ func gspDisabledAt(root registry.Key, key string) bool {
 }
 
 // DisableGsp explicitly replaces old GSP=1 installs on the hardware-bound key.
-// Called only by installation, never by the Gen2 login task.
 func DisableGsp() error {
 	key := FindGpuClassKey()
 	if key == "" {

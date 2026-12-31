@@ -11,7 +11,7 @@ Hardware-research project for the NVIDIA CMP 40HX (TU106, PCI device ID `10de:1f
 | --- | --- | --- |
 | Linux gaming, Vulkan, 8 GiB ReBAR, or CUPTI profiling | Open kernel modules ([`docs/linux-install.md`](docs/linux-install.md)) | Compute, PCIe Gen2, 8 GiB ReBAR, optional `--pipeline-unlock` and `--profiling` (GSP ON) |
 | Proprietary Linux driver, CUDA/AI, or Proxmox/GRID hosts | Pre-driver module ([`linux/preboot/README.md`](linux/preboot/README.md)) | Compute unlock before NVIDIA loads (GSP ON or OFF), DKMS, initramfs hooks, runtime Gen2 helper/`systemd` unit, plus optional [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) |
-| Windows 10 / 11 (UEFI/GPT) | Windows installer and Rust EFI ([`windows/README.md`](windows/README.md)) | Boot-time compute unlock (GSP preserved by default, optional GSP OFF), RT cores and PCIe Gen3 support in FULL, optional Gen2-only logon task, opt-in experimental 8 GiB ReBAR, no third-party drivers |
+| Windows 10 / 11 (UEFI/GPT) | Windows installer and Rust EFI ([`windows/README.md`](windows/README.md)) | Boot-time compute unlock (CPU-RM by default, existing GSP settings preserved), RT cores and PCIe Gen3 support in FULL, optional ASUS RTX 2070 VBIOS with automatic PCIe speed changes, opt-in experimental 8 GiB ReBAR, no third-party drivers |
 | Power limit, clock offsets, voltage readout, V/F curve | Separate tool: [cmp-voltage](https://github.com/Cyridd/cmp-voltage) | Independent GUI/CLI tuner for Linux and Windows x64 |
 
 The Linux pre-driver module and Windows Rust EFI share the published CMP40HX selector payload and small-WPR strategy.
@@ -20,7 +20,7 @@ The Linux pre-driver module and Windows Rust EFI share the published CMP40HX sel
 
 - **Compute / SM configuration unlock** — changes the protected GSP/SEC2 initialization state used by the tested compute paths.
 - **PCIe Gen2 x16 unlock** (Linux) — raises the link from the stock PCIe Gen1 x16 (2.5 GT/s) to Gen2 x16 (5 GT/s) using the GSP/RM policy path plus a real link retrain.
-- **PCIe Gen3 x16 unlock** (Windows FULL EFI, Linux pre-driver module on request): clears the Gen3 disable fuse shadows before the NVIDIA driver loads, then asks the driver's RM to move the link from Gen2 to Gen3 (8 GT/s). The override is volatile and no fuse is programmed. See [`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md).
+- **PCIe Gen3 x16 unlock** (Windows FULL EFI, Linux pre-driver module on request): clears the Gen3 disable fuse shadows before the NVIDIA driver loads, allowing the link to reach Gen3 (8 GT/s). The override is volatile and no fuse is programmed. See [`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md).
 - **RT-core unlock** (Windows FULL EFI, Linux pre-driver module with Gen3): enables the RT cores through the same volatile fuse-shadow stage as Gen3. See [`docs/rt-cores.md`](docs/rt-cores.md).
 - **Resizable BAR unlock** — enables an 8 GiB BAR1 aperture.
 - **Pipeline bind / MME throttle unlock** (Linux, optional) — removes the artificial delay executed on classic `vkCmdBindPipeline` paths by clearing RM `0x20810107` response byte 1 (either in the open kernel module with `install.sh --pipeline-unlock`, or via the [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) `LD_PRELOAD` shim for proprietary drivers). The older local `libnvidia-glcore.so` binary patcher remains in [`cmp_glcore_patch/`](cmp_glcore_patch/README.md).
@@ -117,7 +117,7 @@ other metrics and Nsight Compute still need validation. See
 
 ### Windows
 
-Download the Windows ZIP from the [Releases page](https://github.com/Cyridd/cmpunlocker/releases), verify its checksum against the attached `SHA256SUMS.txt`, and extract the entire archive. Then follow [`windows/README.md`](windows/README.md) for firmware prerequisites, installation, verification and recovery. The EFI application is unsigned, so Secure Boot must be off or you must sign it yourself. The FULL EFI always runs Fuse. The Windows Gen3 setting controls the driver’s speed request at logon.
+Download the Windows ZIP from the [Releases page](https://github.com/Cyridd/cmpunlocker/releases), verify its checksum against the attached `SHA256SUMS.txt`, and extract the entire archive. Then follow [`windows/README.md`](windows/README.md) for firmware prerequisites, installation, verification and recovery. The EFI application is unsigned, so Secure Boot must be off or you must sign it yourself. The FULL EFI always runs Fuse. With the ASUS RTX 2070 profile, PCIe speed adjusts automatically under load.
 
 Hosting links use the `Cyridd/cmpunlocker` repository.
 
@@ -126,9 +126,12 @@ Hosting links use the `Cyridd/cmpunlocker` repository.
 [cmp-voltage](https://github.com/Cyridd/cmp-voltage) is a standalone
 GUI and CLI tool for tuning the CMP 40HX on Linux and Windows x64. It reads
 core voltage, sets the power limit and global clock offsets, and edits or locks
-the graphics V/F curve through the installed NVIDIA driver. By default, voltage control 
-is unavailable on all CMP 40HX cards in MSI Afterburner, the NVIDIA App and the
-NVIDIA Inspector (the controls are greyed out, voltage shown as 0 mV).
+the graphics V/F curve through the installed NVIDIA driver. With the stock
+CMP 40HX configuration, voltage controls are greyed out and voltage reads
+0 mV in MSI Afterburner, the NVIDIA App and NVIDIA Inspector. The Windows
+[ASUS RTX 2070 profile](#experimental-asus-display-output) unlocks **Temperature
+Limit**, voltage monitoring and control, and the **Curve Editor** in MSI
+Afterburner. `cmp-voltage` is optional with this profile.
 
 It does not require anything from this repository and does not apply or
 change the unlock. It has its own license (GPL-3.0-or-later) and its own
@@ -165,16 +168,22 @@ run so far.
 The [Windows display profile](windows/README.md#experimental-asus-display-output)
 combines an optional Rust EFI stage with a software VBIOS override and NVIDIA
 driver settings. It requires one ASUS CG161P REV. 2.00 with populated connectors,
-the current FULL EFI and a matching stock VBIOS dump. In **40HXInstaller**,
-select **Experimental ASUS video outputs (V19)**.
-For a passive DisplayPort to HDMI adapter on J1, also select
-[**J1 DP++**](windows/README.md#passive-displayport-to-hdmi-on-j1).
-Click **Install selected** and open the original dump. The installer
-prepares the image in memory without Python. Keep a second GPU and a
-recovery boot entry available.
+the current FULL EFI and the ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS` VBIOS from
+[TechPowerUp #222744](https://www.techpowerup.com/vgabios/222744/222744).
+Keep a second GPU and a recovery boot entry available.
 
-Display output is off by default. V19 normally disables GSP. A card already
-using `1F06` or `1F07` can opt in to GSP with or without DP++.
+In **40HXInstaller**, select **ASUS video outputs (RTX 2070 VBIOS)**, click
+**Install selected** and choose `222744.rom`. The installer verifies the file
+and applies the image in software. Never flash it. This profile supports
+native J1 DisplayPort, passive DP to HDMI on J1 and J5 output. The VBIOS
+defines the PCIe speed for each GPU power state independently of ASPM.
+
+`P8 (Gen1) <-> P5 (Gen2) <-> P3/P0 (Gen3)`
+
+CPU-RM is the default on Windows. Leave both GSP options unchecked to
+preserve the current setting. Enable GSP only if CPU-RM causes errors.
+
+Legacy V19 and DP++ profiles use a stock dump and disable GSP by default.
 [Community tests](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
 report a picture on `1F07` with GSP enabled. Physical output on `1F06`
 still needs testing.
@@ -192,7 +201,7 @@ See [issue #44](https://github.com/Cyridd/cmpunlocker/issues/44) and the
 - **Linux:** open-gpu-kernel-modules `580.173.02`, `610.57.04`, `615.71.09` (Ubuntu `nvidia-*-615-server-open`), `615.78.08` and `620.70.06` (default); 620 compute, ReBAR and CUPTI counters passed runtime tests. Other versions need porting and revalidation. Secure Boot must be disabled or the modules signed. Rebuild after a kernel update.
 - **Proprietary Linux, earlier GSP-OFF tests:** `610.43.03`, `615.78.08` and `620.70.06`, GSP OFF, 8 GiB TU106. The 620 tests confirmed compute, numerical WMMA and runtime Gen2 after driver unload.
 - **Windows:** UEFI/GPT, Above 4G Decoding on, Secure Boot and CSM off. The installer and checker load no third-party kernel drivers.
-- **Windows GSP setting:** installation preserves the driver setting by default. The GUI offers an explicit GSP-OFF option.
+- **Windows GSP setting:** GSP is off by default. The ASUS RTX 2070 profile offers GSP as a fallback for CPU-RM errors.
 - **PCIe Gen3 x16 is verified on the Windows Rust EFI and in the Linux pre-driver module. PCIe Gen2 x16 is verified on the Linux paths. The Windows Fuse stage and the Linux pre-driver module’s Gen3 option enable RT cores ([details](docs/rt-cores.md)).**
 - Plan for headless operation, a second GPU or remote access unless the experimental ASUS profile has been tested on the target board.
 
@@ -226,8 +235,7 @@ substantially build on the CMP40HX research and implementation published in
 this repository. Changes made in this fork include hardware-bound GSP matching,
 correct Windows command-line quoting under UAC elevation, the runtime
 `--return-to-bootloader` EFI handoff, the 8 GiB ReBAR path with a GPU-Z-style
-ReBAR readout in the checker, the default PCIe Gen3 unlock with a driverless
-bring-up, and a reproducible packaging/verification flow. They are documented in
+ReBAR readout in the checker, PCIe Gen3 support in FULL EFI, and a reproducible packaging/verification flow. They are documented in
 [`windows/FORK_CHANGES.md`](windows/FORK_CHANGES.md). See
 [Licensing](#licensing) and [`docs/licensing.md`](docs/licensing.md) for the third-party components it redistributes.
 

@@ -11,7 +11,7 @@ import (
 
 func TestPCIeAndDisplayOptions(t *testing.T) {
 	for _, args := range [][]string{
-		{"-gen2-only", "-silent"}, {"-gen2-enable"}, {"-gen3", "-gen3-delay-ms", "200"},
+		{"-gen2-only", "-silent"}, {"-gen3-disable"}, {"-gen3", "-gen3-delay-ms", "200"},
 		{"-gen3", "-gen3-delay-ms", "60000"}, {"-pcie-resume", "0000:AF:1f.0"},
 		{displayGSP, "original.rom"}, {displayStock, "dump.bin"}, {displaySwap, "V19.bin"},
 	} {
@@ -21,6 +21,7 @@ func TestPCIeAndDisplayOptions(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
+		{"-task"}, {"-gen3-enable"}, {"-gen2-enable"},
 		{"-gen2-only", "-gen3"}, {"-gen2-enable", "-gen3-enable"}, {"-gen3-delay-ms", "300"},
 		{"-gen3", "-gen3-delay-ms", "199"}, {"-gen3", "-gen3-delay-ms", "60001"},
 		{"-gen3", "-gen3-delay-ms", "500", "-silent"}, {"-gen2-only", "-gen3-delay-ms", "300"},

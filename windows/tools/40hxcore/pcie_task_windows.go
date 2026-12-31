@@ -12,14 +12,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ScheduledPCIeTarget returns zero if the task is absent, disabled or stale.
-// Pass the installer path to also verify the executable used by the task.
-func ScheduledPCIeTarget(exe string) uint32 {
+// LegacyPCIeTarget identifies an active task left by a previous installer.
+// Report it for cleanup only. It no longer sets the requested PCIe speed.
+func LegacyPCIeTarget() uint32 {
 	xml, err := RunOut("schtasks.exe", "/query", "/tn", Gen3TaskName, "/xml")
 	if err != nil {
 		return 0
 	}
-	return PCITaskTarget(xml, exe)
+	return PCITaskTarget(xml, "")
 }
 
 func PCITaskTarget(text, exe string) uint32 {

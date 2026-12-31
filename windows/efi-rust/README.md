@@ -173,17 +173,17 @@ With DEVID swap enabled, only `CMP40HX_DISPLAY_V2=1F06\n` (34 SM) or
 SM count must match before display initialization. The option `--no-display`
 overrides both sources.
 Without an explicit request the EFI uses the standard four-gate image. The
-installer also needs the matching [V19 software override](../README.md#experimental-asus-display-output).
+installer also needs the matching [software VBIOS override](../README.md#experimental-asus-display-output).
 
 Optional volatile PCI Device ID swap is disabled by default. Writing `CMP40HX_DEVID_SWAP_V1=1\n` to `\EFI\40HX\DEVID.CFG` on the EFI image's own volume (via `40HXInstaller.exe -devid-swap` or the GUI checkbox), or passing `--devid-swap` in load options, enables it in FULL. `CMP40HX_DEVID_SWAP_V1=0\n` or `--no-devid-swap` disables it.
 
 On Windows, `40HXInstaller.exe` and `40HXCheck.exe` no longer embed or load `WinRing0x64.sys` or `ThrottleStop.sys`:
 
-- Default installation (`40HXInstaller.exe`) deploys `40HXUNLK.EFI`, removes legacy Gen2 tasks and BYOVD driver services if present, sets `RMPcieLinkSpeed = 0x5` (DWORD) on the CMP 40HX Display Class key so `nvlddmkm` keeps Gen3 link capabilities at driver load, and registers the `40HX PCIe Gen3 Bring-up` SYSTEM logon task.
+- Default installation deploys `40HXUNLK.EFI` and removes legacy Gen2 and Gen3 tasks, project-specific driver services and the `RMPcieLinkSpeed=0x5` DWORD. The [ASUS RTX 2070 VBIOS](../README.md#windows-pcie-gen3-settings) defines how PCIe speed changes with GPU power state, independently of ASPM.
 - `40HXInstaller.exe -devid-swap` / `-nodevid-swap` toggles `\EFI\40HX\DEVID.CFG`. `40hxcore` matches both stock `VEN_10DE&DEV_1F0B` and DEVID-swapped `1F06`/`1F07` instances only when `HardwareID` contains `CC_0302` (displayless 3D controller), so retail VGA GeForce cards (`CC_0300`) are never matched.
 - `40HXInstaller.exe -gen3` queries the CMP 40HX through `nvlddmkm` RM escapes (`\\.\NvAdminDevice` with `D3DKMTEscape` fallback) and requests `NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` (`0x20801805`) for Gen2 then Gen3 with retries for transient RM initialization statuses.
 - `40HXInstaller.exe -gen3-status` prints current and maximum PCIe link speed, width, and BAR1 size reported by RM without changing link state.
-- `40HXInstaller.exe -gen3-disable` removes the installer-managed `RMPcieLinkSpeed = 0x5` value and the Gen3 logon task. `-gen3-enable` restores them. Both commands leave Fuse unchanged.
+- `40HXInstaller.exe -gen3-disable` removes the installer-managed `RMPcieLinkSpeed = 0x5` value and the Gen3 logon task. It leaves Fuse and other speed values unchanged.
 - `40HXCheck.exe` reads PCIe link state and BAR1 (ReBAR) size via `nvlddmkm` RM escapes (`NV2080_CTRL_CMD_BUS_GET_INFO_V2` and `NV2080_CTRL_CMD_BUS_GET_PCI_BAR_INFO`) and verifies compute unlock via lightweight `nvcuda.dll` PTX microbenchmarks (INT8 `dp4a` and Tensor Core FP16 WMMA, thresholds `>= 5.0 TOPS` and `>= 10.0 TFLOPS`).
 
 Earlier Windows testing on NVIDIA `621.01` trained the CMP 40HX to PCIe Gen3 x16 (`8.0 GT/s`), reached `12.80 GB/s` send / `12.59 GB/s` receive / `28.85 TIOPs/s` INT8 `dp4a` in OpenCL-Benchmark (with an undervolt of 800 mV at 1755 MHz), and ran 30 minutes of Cyberpunk 2077 with zero PCIe errors reported in HWiNFO64. Core unit tests (`core/tests/fuse.rs`), `40hxcore` wire/PTX tests (`rm_wire_test.go`, `cuda_ptx_test.go`), and QEMU tests for legacy options and display profiles (`qemu_smoke.py --fuse`) cover the offline logic. The driverless `40HXCheck.exe` and updated `40HXInstaller.exe` GUI still require live testing on Windows.

@@ -25,7 +25,7 @@ There is no separate RT switch.
 
 | Path | RT cores |
 | --- | --- |
-| Windows Rust EFI | Always enabled by Fuse in FULL. The Windows Gen3 logon task has no effect on RT cores. |
+| Windows Rust EFI | Always enabled by Fuse in FULL, independently of PCIe speed. |
 | Linux pre-driver module | Opt-in: `unlock.sh --gen3`, or `cmp40.gen3` on the kernel command line for initramfs hooks ([guide](../linux/preboot/README.md#opt-in-pcie-gen3-unlock-volatile-fuse-shadow-override)) |
 | Linux open-module patches (`install.sh`) | Not included |
 | Old C EFI | Not included |

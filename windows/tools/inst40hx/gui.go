@@ -5,8 +5,10 @@ import (
 	"strings"
 
 	hxcore "40hxcore"
+	"40hxcore/display"
 	"github.com/lxn/walk"
 	. "github.com/lxn/walk/declarative"
+	"golang.org/x/sys/windows"
 )
 
 type statusItem struct {
@@ -22,7 +24,7 @@ func scanStatus() []statusItem {
 		map[bool]string{true: "UEFI (OK)", false: tr("Legacy+MBR — convert to GPT with mbr2gpt", "Legacy+MBR — преобразуйте в GPT через mbr2gpt", "Legacy+MBR — 需 mbr2gpt 转 GPT")}[legacy]})
 	sbOn := hxcore.SecureBootOn()
 	items = append(items, statusItem{"Secure Boot", !sbOn,
-		map[bool]string{true: tr("on (disable or sign EFI)", "включён (отключите или подпишите EFI)", "开启(关闭或签名 EFI)"), false: tr("off (OK)", "выкл (OK)", "关闭 (OK)")}[sbOn]})
+		map[bool]string{true: tr("on (disable or sign EFI)", "включён (отключите или подпишите EFI)", "开启(关闭或签名 EFI)"), false: tr("off (OK)", "выключен (OK)", "关闭 (OK)")}[sbOn]})
 	gpuOK := hxcore.FindGPU()
 	items = append(items, statusItem{tr("40HX GPU", "Видеокарта 40HX", "40HX 显卡"), gpuOK,
 		map[bool]string{true: tr("detected", "обнаружена", "已检测到"), false: tr("not detected", "не обнаружена", "未检测到")}[gpuOK]})
@@ -32,31 +34,20 @@ func scanStatus() []statusItem {
 		espEFI = verifyInstalledFuse(esp) == nil
 		hxcore.UnmountESP(esp)
 	}
-	items = append(items, statusItem{tr("ESP unlock EFI", "EFI разблокировки на ESP", "ESP 解锁 EFI"), espEFI,
+	items = append(items, statusItem{tr("Unlock EFI file", "EFI-файл разблокировки", "解锁 EFI 文件"), espEFI,
 		map[bool]string{true: tr("current EFI deployed", "актуальный EFI установлен", "已部署当前 EFI"), false: tr("missing or outdated", "отсутствует или устарел", "缺失或已过期")}[espEFI]})
 
 	bootOK := find40HXBootGUID() != ""
-	items = append(items, statusItem{tr("Firmware boot entry", "Запись загрузки прошивки", "固件启动项"), bootOK,
+	items = append(items, statusItem{tr("BIOS boot entry", "Пункт загрузки в BIOS", "BIOS 启动项"), bootOK,
 		map[bool]string{true: tr("present", "присутствует", "已创建"), false: tr("not created", "не создана", "未创建")}[bootOK]})
-
-	gen2 := hxcore.ScheduledPCIeTarget("") == 2
-	items = append(items, statusItem{"Gen2 only", gen2, ""})
-	regVal, regOK := hxcore.PcieLinkSpeedRegistrySetting()
-	gen3RegOK := gen2 && (!regOK || regVal != 0x5) || !gen2 && regOK && regVal&0x5 == 0x5
-	items = append(items, statusItem{"RMPcieLinkSpeed", gen3RegOK,
-		map[bool]string{true: fmt.Sprintf("0x%x (OK)", regVal), false: tr("not set to 0x5", "не задан (0x5)", "未设为 0x5")}[gen3RegOK]})
-
-	taskOK := currentPCIeTask() != 0
-	items = append(items, statusItem{tr("PCIe login task", "Задача входа PCIe", "PCIe 登录任务"), taskOK,
-		map[bool]string{true: tr("registered", "зарегистрирована", "已注册"), false: tr("PCIe task missing or outdated", "задача PCIe отсутствует или устарела", "PCIe 任务缺失或过期")}[taskOK]})
 
 	fsOn := hxcore.FastStartupOn()
 	items = append(items, statusItem{tr("Fast Startup", "Быстрый запуск", "快速启动"), !fsOn,
-		map[bool]string{true: tr("on", "включён", "开启"), false: tr("off (OK)", "выкл (OK)", "关闭 (OK)")}[fsOn]})
+		map[bool]string{true: tr("on", "включён", "开启"), false: tr("off (OK)", "выключен (OK)", "关闭 (OK)")}[fsOn]})
 	if ac, dc, aspmOK := hxcore.ASPMSavings(); aspmOK {
 		off := ac == 0 && dc == 0
 		items = append(items, statusItem{"PCIe ASPM", off,
-			map[bool]string{true: tr("off (OK)", "выкл (OK)", "关闭 (OK)"), false: fmt.Sprintf("on (AC=%d DC=%d)", ac, dc)}[off]})
+			map[bool]string{true: tr("off (OK)", "выключен (OK)", "关闭 (OK)"), false: fmt.Sprintf(tr("on (AC=%d DC=%d)", "включён (AC=%d DC=%d)", "开启 (AC=%d DC=%d)"), ac, dc)}[off]})
 	}
 	return items
 }
@@ -85,17 +76,16 @@ type guiState struct {
 	langBox                      *walk.ComboBox
 	langLabel                    *walk.Label
 	gbInstall, gbGen3, gbLog     *walk.GroupBox
-	lblGen3Info                  *walk.Label
+	lblGen3Info                  *walk.TextLabel
 	busyBy                       string
 	lastScan                     []statusItem
-	ckEfi, ckGen3, ckRebar       *walk.CheckBox
-	ckDevid, ckDisplay, ckGen2   *walk.CheckBox
+	ckEfi, ckDisplayGSP, ckRebar *walk.CheckBox
+	ckDevid, ckDisplay           *walk.CheckBox
 	pbDisplayCheck, pbDisplayOff *walk.PushButton
 	ckGsp, ckFast, ckAspm        *walk.CheckBox
 	ckPerf                       *walk.CheckBox
 	pbInstall, pbFull            *walk.PushButton
-	pbGen3Now, pbGen3Status      *walk.PushButton
-	pbGen3Disable                *walk.PushButton
+	pbGen3Status, pbGen3Disable  *walk.PushButton
 }
 
 func (st *guiState) sync(f func()) {
@@ -115,28 +105,24 @@ func (st *guiState) refreshTexts() {
 		st.langLabel.SetText(tr("Language:", "Язык:", "语言："))
 	}
 	if st.gbInstall != nil {
-		st.gbInstall.SetTitle(tr("1. Components and environment (missing items are preselected)", "1. Компоненты и окружение (недостающие пункты выбраны)", "① 组件安装与环境设置 (缺失项自动预勾)"))
+		st.gbInstall.SetTitle(tr("1. Install and set up (needed items are already ticked)", "1. Установка и настройка (нужное уже отмечено)", "① 安装与设置 (所需项已自动勾选)"))
 	}
 	if st.gbGen3 != nil {
-		st.gbGen3.SetTitle(tr("2. PCIe activation (nvlddmkm RM, no third-party kernel drivers)", "2. Активация PCIe (RM nvlddmkm, без сторонних драйверов ядра)", "② PCIe 激活 (通过 nvlddmkm RM，无第三方内核驱动)"))
+		st.gbGen3.SetTitle(pcieTitle())
 	}
 	if st.gbLog != nil {
-		st.gbLog.SetTitle(tr("3. Operation log (live)", "3. Журнал операций (онлайн)", "③ 操作日志 (实时)"))
+		st.gbLog.SetTitle(tr("3. Activity log", "3. Журнал действий", "③ 操作日志"))
 	}
 	if st.lblGen3Info != nil {
-		st.lblGen3Info.SetText(tr(
-			"Gen2 only limits the logon and manual requests. A faster active link stays unchanged.",
-			"Режим Gen2 ограничивает запросы при входе и вручную. Уже достигнутая скорость не снижается.",
-			"仅 Gen2 限制登录和手动请求，不会降低现有高速链路。"))
+		st.lblGen3Info.SetText(hxcore.RTX2070PCIeHint())
 	}
 	if st.ckEfi != nil {
 		st.ckEfi.SetText(tr("Install EFI and boot entry (PCIe Gen3, RT cores, Compute)", "Установить EFI и запись загрузки (PCIe Gen3, RT-ядра, вычисления)", "安装 EFI 和启动项（PCIe Gen3、RT 核心、算力解锁）"))
-		st.ckGen3.SetText(tr("Configure PCIe logon task", "Настроить задачу PCIe при входе", "配置 PCIe 登录任务"))
-		st.ckGen2.SetText(tr("Gen2 only", "Только Gen2", "仅 Gen2"))
-		st.ckDevid.SetText(tr("Optional auto DEVID swap (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "Опциональный авто-свап DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "可选自动 DEVID 切换 (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)"))
-		st.ckRebar.SetText(tr("Experimental ReBAR relocation (8 GB BAR1)", "Экспериментальное перемещение ReBAR (BAR1 8 ГБ)", "实验性 ReBAR 地址重分配 (8 GB BAR1)"))
-		st.ckGsp.SetText(tr("Disable GSP (optional)", "Отключить GSP (необязательно)", "关闭 GSP（可选）"))
-		st.ckDisplay.SetText(tr("ASUS video outputs (RTX 2070 VBIOS)", "Видеовыходы ASUS (VBIOS RTX 2070)", "ASUS 显示输出 (RTX 2070 VBIOS)"))
+		st.ckDisplayGSP.SetText(tr("Enable GSP (only if issues without it)", "Включить GSP (если без него проблемы)", "开启 GSP（仅当关闭时有问题）"))
+		st.ckDevid.SetText(tr("Change DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "Сменить DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "更改 DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)"))
+		st.ckRebar.SetText(tr("Unlock ReBAR (8 GB BAR1)", "Разблокировать ReBAR (BAR1 8 ГБ)", "解锁 ReBAR (8 GB BAR1)"))
+		st.ckGsp.SetText(tr("Disable GSP (restore standard mode)", "Отключить GSP (вернуть стандартный режим)", "关闭 GSP（恢复标准模式）"))
+		st.ckDisplay.SetText(tr("ASUS RTX 2070 profile: video outputs, 0 dB, tuning", "Профиль ASUS RTX 2070: видеовыходы, 0 dB, разгон", "ASUS RTX 2070 配置：显示输出、0 dB、超频"))
 		st.pbDisplayCheck.SetText(tr("Check display setup", "Проверить видеовыходы", "检查显示配置"))
 		st.pbDisplayOff.SetText(tr("Restore display settings", "Вернуть настройки видеовыходов", "还原显示设置"))
 		st.ckFast.SetText(tr("Power: disable Fast Startup", "Питание: отключить быстрый запуск", "电源: 关闭快速启动"))
@@ -146,22 +132,13 @@ func (st *guiState) refreshTexts() {
 	if st.pbInstall != nil {
 		st.pbInstall.SetText(tr("Install selected", "Установить выбранное", "安装所选组件"))
 		st.pbFull.SetText(tr("Full installation", "Полная установка", "一键完整安装"))
-		st.refreshPCIeTarget()
 		st.pbGen3Status.SetText(tr("Check RM / PCIe status", "Проверить статус RM / PCIe", "查询 RM / PCIe 状态"))
-		st.pbGen3Disable.SetText(tr("Remove PCIe task and setting", "Сбросить PCIe в Windows", "清除 Windows PCIe 设置"))
+		st.pbGen3Disable.SetText(tr("Clean up old PCIe settings", "Удалить старые настройки PCIe", "清理旧 PCIe 设置"))
 	}
 }
 
-func pcieTarget(gen2 bool) uint32 {
-	if gen2 {
-		return 2
-	}
-	return 3
-}
-
-func (st *guiState) refreshPCIeTarget() {
-	target := pcieTarget(st.ckGen2.Checked())
-	st.pbGen3Now.SetText(fmt.Sprintf(tr("Request Gen%d now", "Запросить Gen%d сейчас", "立即请求 Gen%d"), target))
+func pcieTitle() string {
+	return tr("2. PCIe: status and cleanup", "2. PCIe: статус и очистка", "② PCIe：状态与清理")
 }
 
 func displayChoice(disableGSP bool) string {
@@ -177,32 +154,87 @@ func (st *guiState) devidNotice() {
 		return
 	}
 	msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), tr(
-		"The new PCI ID needs a matching NVIDIA driver. Until then, Windows may show a 3D Video Controller.\n\n1. Shut down fully and boot through 40HX Unlock.\n2. Remove the old driver with DDU and install the official NVIDIA driver for the new ID.\n3. Select Configure PCIe logon task and click Install selected.\n4. Shut down fully again, boot through 40HX Unlock and check RM / PCIe status.",
-		"Новому PCI ID нужен соответствующий драйвер NVIDIA. До установки Windows может показывать карту как «3D-видеоконтроллер».\n\n1. Полностью выключите ПК и загрузитесь через 40HX Unlock.\n2. Удалите старый драйвер через DDU и установите официальный драйвер NVIDIA для нового ID.\n3. Отметьте «Настроить задачу PCIe при входе» и нажмите «Установить выбранное».\n4. Снова полностью выключите ПК, загрузитесь через 40HX Unlock и проверьте статус RM / PCIe.",
-		"新的 PCI ID 需要对应的 NVIDIA 驱动。安装前 Windows 可能会将显卡显示为“3D 视频控制器”。\n\n1. 完全关机，通过 40HX Unlock 启动。\n2. 用 DDU 卸载旧驱动，再安装新 ID 对应的 NVIDIA 官方驱动。\n3. 勾选“配置 PCIe 登录任务”，点击“安装所选组件”。\n4. 再次完全关机，通过 40HX Unlock 启动，然后查询 RM / PCIe 状态。"), mbIconInfo)
+		"The new PCI ID needs a matching NVIDIA driver. Until then, Windows may show a 3D Video Controller.\n\n1. Shut down fully and boot through 40HX Unlock.\n2. Remove the old driver with DDU and install the official NVIDIA driver for the new ID.\n3. Shut down fully again, boot through 40HX Unlock and check RM / PCIe status.",
+		"Новому PCI ID нужен соответствующий драйвер NVIDIA. До установки Windows может показывать карту как «3D-видеоконтроллер».\n\n1. Полностью выключите ПК и загрузитесь через 40HX Unlock.\n2. Удалите старый драйвер через DDU и установите официальный драйвер NVIDIA для нового ID.\n3. Снова полностью выключите ПК, загрузитесь через 40HX Unlock и проверьте статус RM / PCIe.",
+		"新的 PCI ID 需要对应的 NVIDIA 驱动。安装前 Windows 可能会将显卡显示为“3D 视频控制器”。\n\n1. 完全关机，通过 40HX Unlock 启动。\n2. 用 DDU 卸载旧驱动，再安装新 ID 对应的 NVIDIA 官方驱动。\n3. 再次完全关机，通过 40HX Unlock 启动，然后查询 RM / PCIe 状态。"), mbIconInfo)
 }
 
-// Keep modal dialogs on the GUI thread and validate V19 before any installation.
+const retailVBIOSPage = "https://www.techpowerup.com/vgabios/222744/222744"
+
+func displayImagePrompt(title string, mode display.Mode) Dialog {
+	var dlg *walk.Dialog
+	var choose, cancel *walk.PushButton
+	return Dialog{
+		AssignTo: &dlg, Title: title, DefaultButton: &choose, CancelButton: &cancel,
+		Layout: VBox{Spacing: 10},
+		Children: []Widget{
+			TextLabel{MinSize: Size{Width: 490}, Text: tr(
+				"Use only on ASUS CG161P REV. 2.00 with a populated J1 or J5 port. Keep a backup GPU and a fallback way to boot ready.",
+				"Только для ASUS CG161P REV. 2.00 с распаянным разъёмом J1 или J5. Подготовьте запасную видеокарту и запасной способ загрузки.",
+				"仅适用于已焊接 J1 或 J5 接口的 ASUS CG161P REV. 2.00。请准备备用显卡和备用启动方式。")},
+			TextLabel{MinSize: Size{Width: 490}, Text: tr(
+				"This profile adds:\n• J1 DisplayPort, including DP++ (passive adapter to HDMI)\n• J5 output\n• 0 dB fan stop\n• automatic PCIe Gen1/Gen2/Gen3 switching\n• in MSI Afterburner: Temperature Limit, voltage monitoring and control, Curve Editor",
+				"Что даёт профиль:\n• DisplayPort на J1, включая DP++ (пассивный переходник на HDMI)\n• выход J5\n• остановку вентиляторов (режим 0 dB)\n• автоматическое переключение PCIe Gen1/Gen2/Gen3\n• в MSI Afterburner: лимит температуры (Temperature Limit), мониторинг и настройку напряжения, редактор кривой (Curve Editor)",
+				"此配置提供：\n• J1 DisplayPort，支持 DP++（可用无源转接头接 HDMI）\n• J5 输出\n• 0 dB 风扇停转\n• PCIe Gen1/Gen2/Gen3 自动切换\n• 在 MSI Afterburner 中：温度限制 (Temperature Limit)、电压监控与调节、曲线编辑器 (Curve Editor)")},
+			Label{Text: tr("Download 222744.rom from TechPowerUp (VGA BIOS #222744).",
+				"Скачайте 222744.rom с TechPowerUp (VGA BIOS №222744).",
+				"请从 TechPowerUp 下载 222744.rom（VGA BIOS #222744）。")},
+			Label{Text: "ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS"},
+			LinkLabel{
+				MaxSize: Size{Width: 490},
+				Text:    "<a href=\"" + retailVBIOSPage + "\">" + retailVBIOSPage + "</a>",
+				OnLinkActivated: func(*walk.LinkLabelLink) {
+					url, err := windows.UTF16PtrFromString(retailVBIOSPage)
+					if err == nil {
+						err = windows.ShellExecute(windows.Handle(dlg.Handle()), nil, url, nil, nil, windows.SW_SHOWNORMAL)
+					}
+					if err != nil {
+						msgbox(title, tr("Open this address in your browser:", "Откройте этот адрес в браузере:", "请在浏览器中打开此地址：")+"\n"+retailVBIOSPage, mbIconWarn)
+					}
+				},
+			},
+			TextLabel{MinSize: Size{Width: 490}, Text: tr(
+				"Select the downloaded file. The installer checks its SHA-256 and uses a software override. Never flash this ROM to the card.",
+				"Выберите скачанный файл. Установщик проверит SHA-256 и применит VBIOS программно. Никогда не прошивайте этот ROM в видеокарту.",
+				"请选择已下载的文件。安装器将验证 SHA-256 并使用软件覆盖。切勿将此 ROM 刷入显卡。")},
+			Label{Text: displayGSPNotice(mode)},
+			Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
+				HSpacer{},
+				PushButton{AssignTo: &choose, Text: tr("Select ROM…", "Выбрать ROM…", "选择 ROM…"), OnClicked: func() { dlg.Accept() }},
+				PushButton{AssignTo: &cancel, Text: tr("Cancel", "Отмена", "取消"), OnClicked: func() { dlg.Cancel() }},
+			}},
+		},
+	}
+}
+
+func (st *guiState) confirmDisplayImage(title, action string) bool {
+	mode, err := retailMode(action, display.Stock)
+	if err != nil {
+		reportDisplay("", err)
+		return false
+	}
+	result, err := displayImagePrompt(title, mode).Run(st.mw)
+	if err != nil {
+		reportDisplay("", err)
+		return false
+	}
+	return result == walk.DlgCmdOK
+}
+
+// Keep modal dialogs on the GUI thread and validate the image before installation.
 func (st *guiState) selectDisplayImage(changeID bool, action string) []byte {
 	title := tr("40HX Display", "Видеовыходы 40HX", "40HX 显示输出")
 	if changeID {
 		msgbox(title, tr(
-			"Install DEVID swap separately. Cold-boot through 40HX Unlock and install the matching NVIDIA driver. Then select video outputs with the DEVID box unchecked.",
-			"Сначала отдельно включите смену DEVID. Выключите компьютер, загрузитесь через 40HX Unlock и установите подходящий драйвер NVIDIA. Затем выберите видеовыходы без галочки смены DEVID.",
-			"请先单独启用 DEVID 切换。关机后通过 40HX Unlock 启动并安装相应的 NVIDIA 驱动。然后勾选显示输出，保持 DEVID 选项未勾选。"), mbIconWarn)
+			"Install DEVID swap separately. Cold-boot through 40HX Unlock and install the matching NVIDIA driver. Then tick “ASUS RTX 2070 profile” and leave “Change DEVID” unticked.",
+			"Сначала отдельно включите смену DEVID. Выключите компьютер, загрузитесь через 40HX Unlock и установите подходящий драйвер NVIDIA. Затем отметьте «Профиль ASUS RTX 2070», а «Сменить DEVID» не отмечайте.",
+			"请先单独启用 DEVID 切换。关机后通过 40HX Unlock 启动并安装相应的 NVIDIA 驱动。然后勾选“ASUS RTX 2070 配置”，不要勾选“更改 DEVID”。"), mbIconWarn)
 		return nil
 	}
-	gsp := tr("GSP will be enabled (default minimal profile).", "GSP будет включён (минимальный профиль по умолчанию).", "将开启 GSP（默认精简配置）。")
-	if action == displayNoGSP {
-		gsp = tr("GSP will be disabled (minimal profile).", "GSP будет отключён (минимальный профиль).", "将关闭 GSP（精简配置）。")
-	}
-	if !msgboxYesNo(title, fmt.Sprintf(tr(
-		"Only for ASUS CG161P REV. 2.00 with populated ports. Select the retail ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS ROM (222744.rom) for native J1 DP / DP++ / J5 and dynamic PCIe Gen3, or a legacy ASUS dump / V19 image. %s\n\nNever flash this image to SPI. Keep another GPU and a recovery boot entry available. Continue?",
-		"Только для ASUS CG161P REV. 2.00 с распаянными разъёмами. Выберите retail ROM ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS (222744.rom) для нативных J1 DP / DP++ / J5 и динамического PCIe Gen3, либо старый дамп ASUS / V19. %s\n\nНикогда не прошивайте этот образ в SPI. Для восстановления нужны вторая видеокарта и резервная загрузочная запись. Продолжить?",
-		"仅适用于已焊接接口的 ASUS CG161P REV. 2.00。请选择零售版 ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS ROM (222744.rom) 以启用原生 J1 DP / DP++ / J5 和动态 PCIe Gen3，或选择旧版原始转储 / V19。%s\n\n切勿将此映像刷入 SPI。请准备备用显卡和恢复启动项。继续？"), gsp)) {
+	if !st.confirmDisplayImage(title, action) {
 		return nil
 	}
-	dialog := walk.FileDialog{Title: tr("Select RTX 2070 EVO V2 ROM (222744.rom) or legacy V19", "Выберите ROM RTX 2070 EVO V2 (222744.rom) или V19", "选择 RTX 2070 EVO V2 ROM (222744.rom) 或旧版 V19"), Filter: "VBIOS ROM (*.rom, *.bin)|*.rom;*.bin|All files (*.*)|*.*"}
+	dialog := walk.FileDialog{Title: tr("Select ASUS RTX 2070 EVO V2 (222744.rom)", "Выберите ASUS RTX 2070 EVO V2 (222744.rom)", "选择 ASUS RTX 2070 EVO V2 (222744.rom)"), Filter: "VBIOS ROM (*.rom, *.bin)|*.rom;*.bin|All files (*.*)|*.*"}
 	accepted, err := dialog.ShowOpen(st.mw)
 	if err != nil {
 		reportDisplay("", err)
@@ -214,6 +246,12 @@ func (st *guiState) selectDisplayImage(changeID bool, action string) []byte {
 	image, err := readDisplayProfile(dialog.FilePath, action)
 	if err != nil {
 		reportDisplay("", err)
+		return nil
+	}
+	if !display.ValidRTX2070Image(image) && !msgboxYesNo(title, tr(
+		"This file does not fit the RTX 2070 profile. The old V19 profile will be installed: it disables GSP and changes HDCP settings. Continue?",
+		"Этот файл не подходит для профиля RTX 2070. Будет установлен старый V19: он отключает GSP и меняет настройки HDCP. Продолжить?",
+		"此文件不适用于 RTX 2070 配置。将安装旧版 V19：它会关闭 GSP 并更改 HDCP 设置。是否继续？")) {
 		return nil
 	}
 	return image
@@ -241,7 +279,7 @@ func (st *guiState) displayAction(action string) {
 
 func (st *guiState) begin(what string) bool {
 	if st.busyBy != "" {
-		fmt.Println("[!] Busy:", st.busyBy, "— skipped", what)
+		fmt.Println(tr("[!] Wait for the current operation to finish.", "[!] Дождитесь окончания текущей операции.", "[!] 请等待当前操作完成。"))
 		return false
 	}
 	st.busyBy = what
@@ -254,7 +292,7 @@ func (st *guiState) end() {
 
 func (st *guiState) setActionsEnabled(on bool) {
 	st.sync(func() {
-		for _, b := range []*walk.PushButton{st.pbInstall, st.pbFull, st.pbGen3Now, st.pbGen3Status, st.pbGen3Disable, st.pbDisplayCheck, st.pbDisplayOff} {
+		for _, b := range []*walk.PushButton{st.pbInstall, st.pbFull, st.pbGen3Status, st.pbGen3Disable, st.pbDisplayCheck, st.pbDisplayOff} {
 			if b != nil {
 				b.SetEnabled(on)
 			}
@@ -277,21 +315,11 @@ func (st *guiState) summaryText(items []statusItem) string {
 	if it, ok := m[tr("Boot mode", "Режим загрузки", "引导模式")]; ok && !it.ok {
 		warns = append(warns, tr("Legacy+MBR (convert with mbr2gpt)", "Legacy+MBR (конвертируйте через mbr2gpt)", "Legacy+MBR (需 mbr2gpt)"))
 	}
-	if it, ok := m[tr("ESP unlock EFI", "EFI разблокировки на ESP", "ESP 解锁 EFI")]; ok && !it.ok {
+	if it, ok := m[tr("Unlock EFI file", "EFI-файл разблокировки", "解锁 EFI 文件")]; ok && !it.ok {
 		warns = append(warns, tr("EFI missing/outdated", "EFI отсутствует/устарел", "EFI 缺失/过期"))
 	}
-	if it, ok := m["RMPcieLinkSpeed"]; ok && !it.ok {
-		if m["Gen2 only"].ok {
-			warns = append(warns, tr("Gen2 task still has the Gen3 registry setting", "Для задачи Gen2 остался параметр Gen3 в реестре", "Gen2 任务仍有 Gen3 注册表设置"))
-		} else {
-			warns = append(warns, "RMPcieLinkSpeed != 0x5")
-		}
-	}
-	if it, ok := m[tr("PCIe login task", "Задача входа PCIe", "PCIe 登录任务")]; ok && !it.ok {
-		warns = append(warns, it.note)
-	}
 	if len(warns) == 0 {
-		return tr("Environment ready (no third-party kernel drivers required).", "Окружение готово (сторонние драйверы ядра не требуются).", "✓ 环境就绪（无需第三方内核驱动）。")
+		return tr("All good. No third-party drivers needed.", "Всё в порядке. Сторонние драйверы не нужны.", "✓ 一切正常，无需第三方驱动。")
 	}
 	return "⚠ " + strings.Join(warns, "; ")
 }
@@ -325,17 +353,14 @@ func (st *guiState) applySmartDefaults() {
 	}
 	if !flags[tr("40HX GPU", "Видеокарта 40HX", "40HX 显卡")] {
 		st.sync(func() {
-			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckGen3, st.ckDevid, st.ckRebar, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf, st.ckDisplay, st.ckGen2} {
+			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckDisplayGSP, st.ckDevid, st.ckRebar, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf, st.ckDisplay} {
 				ck.SetChecked(false)
 			}
-			st.ckGen2.SetChecked(flags["Gen2 only"])
-			st.refreshPCIeTarget()
 		})
 		return
 	}
 	needEfi := flags[tr("Boot mode", "Режим загрузки", "引导模式")] &&
-		(!flags[tr("ESP unlock EFI", "EFI разблокировки на ESP", "ESP 解锁 EFI")] || !flags[tr("Firmware boot entry", "Запись загрузки прошивки", "固件启动项")])
-	needGen3 := !flags["RMPcieLinkSpeed"] || !flags[tr("PCIe login task", "Задача входа PCIe", "PCIe 登录任务")]
+		(!flags[tr("Unlock EFI file", "EFI-файл разблокировки", "解锁 EFI 文件")] || !flags[tr("BIOS boot entry", "Пункт загрузки в BIOS", "BIOS 启动项")])
 	needFast := !flags[tr("Fast Startup", "Быстрый запуск", "快速启动")]
 	needAspm := false
 	if v, ok := flags["PCIe ASPM"]; ok {
@@ -344,9 +369,7 @@ func (st *guiState) applySmartDefaults() {
 	needPerf := !hxcore.HighPerfPlanActive()
 	st.sync(func() {
 		st.ckEfi.SetChecked(needEfi)
-		st.ckGen3.SetChecked(needGen3)
-		st.ckGen2.SetChecked(flags["Gen2 only"])
-		st.refreshPCIeTarget()
+		st.ckDisplayGSP.SetChecked(false)
 		st.ckDevid.SetChecked(false)
 		st.ckDisplay.SetChecked(false)
 		st.ckRebar.SetChecked(false)
@@ -357,10 +380,8 @@ func (st *guiState) applySmartDefaults() {
 	})
 }
 
-func runGUI() {
-	st := &guiState{log: &guiLog{}}
-
-	createErr := MainWindow{
+func (st *guiState) window() MainWindow {
+	return MainWindow{
 		AssignTo: &st.mw,
 		Title:    tr("CMP 40HX Unlock Manager "+hxcore.Version, "Менеджер разблокировки CMP 40HX "+hxcore.Version, "CMP 40HX 解锁管理器 "+hxcore.Version),
 		MinSize:  Size{Width: 760, Height: 600},
@@ -376,13 +397,19 @@ func runGUI() {
 							return
 						}
 						st.refreshTexts()
-						fmt.Println(tr("[i] Language changed.", "[i] Язык изменен.", "[i] 语言已切换。"))
+						if st.busyBy == "" && st.begin("rescan") {
+							go func() {
+								defer st.end()
+								st.scanOnce()
+							}()
+						}
+						fmt.Println(tr("[i] Language changed.", "[i] Язык изменён.", "[i] 语言已切换。"))
 					}},
 				},
 			},
 			GroupBox{
 				AssignTo: &st.gbInstall,
-				Title:    tr("1. Components and environment", "1. Компоненты и окружение", "① 组件安装与环境设置"),
+				Title:    tr("1. Install and set up", "1. Установка и настройка", "① 安装与设置"),
 				Layout:   VBox{Spacing: 4},
 				Children: []Widget{
 					Label{AssignTo: &st.tip, Text: tr("Scanning environment...", "Проверка окружения...", "正在扫描环境…")},
@@ -390,10 +417,13 @@ func runGUI() {
 						Layout: Grid{Columns: 2},
 						Children: []Widget{
 							CheckBox{AssignTo: &st.ckEfi},
-							CheckBox{AssignTo: &st.ckGen3},
-							CheckBox{AssignTo: &st.ckDevid, OnClicked: st.devidNotice},
 							CheckBox{AssignTo: &st.ckRebar},
-							CheckBox{AssignTo: &st.ckGsp},
+							CheckBox{AssignTo: &st.ckDevid, ColumnSpan: 2, OnClicked: st.devidNotice},
+							CheckBox{AssignTo: &st.ckGsp, OnClicked: func() {
+								if st.ckGsp.Checked() {
+									st.ckDisplayGSP.SetChecked(false)
+								}
+							}},
 							CheckBox{AssignTo: &st.ckFast},
 							CheckBox{AssignTo: &st.ckAspm},
 							CheckBox{AssignTo: &st.ckPerf},
@@ -402,8 +432,18 @@ func runGUI() {
 					Composite{
 						Layout: Grid{Columns: 2},
 						Children: []Widget{
-							CheckBox{AssignTo: &st.ckDisplay},
-							HSpacer{},
+							CheckBox{AssignTo: &st.ckDisplay, OnCheckedChanged: func() {
+								enabled := st.ckDisplay.Checked()
+								st.ckDisplayGSP.SetEnabled(enabled)
+								if !enabled {
+									st.ckDisplayGSP.SetChecked(false)
+								}
+							}},
+							CheckBox{AssignTo: &st.ckDisplayGSP, Enabled: false, OnClicked: func() {
+								if st.ckDisplayGSP.Checked() {
+									st.ckGsp.SetChecked(false)
+								}
+							}},
 							PushButton{AssignTo: &st.pbDisplayCheck, OnClicked: func() { st.displayAction(displayStatus) }},
 							PushButton{AssignTo: &st.pbDisplayOff, OnClicked: func() { st.displayAction(displayOff) }},
 						},
@@ -417,8 +457,6 @@ func runGUI() {
 								}
 								sel := map[string]bool{
 									"efi":   st.ckEfi.Checked(),
-									"gen3":  st.ckGen3.Checked(),
-									"gen2":  st.ckGen2.Checked(),
 									"devid": st.ckDevid.Checked(),
 									"rebar": st.ckRebar.Checked(),
 									"gsp":   st.ckGsp.Checked(),
@@ -429,7 +467,10 @@ func runGUI() {
 								var image []byte
 								var action string
 								if st.ckDisplay.Checked() {
-									action = displayChoice(st.ckGsp.Checked())
+									action = displayChoice(sel["gsp"])
+									if st.ckDisplayGSP.Checked() {
+										action = displayEnableGSP
+									}
 									image = st.selectDisplayImage(sel["devid"], action)
 									if image == nil {
 										st.end()
@@ -439,7 +480,6 @@ func runGUI() {
 								go st.installSelected(sel, action, image)
 							}},
 							PushButton{AssignTo: &st.pbFull, OnClicked: func() {
-								target := pcieTarget(st.ckGen2.Checked())
 								if !st.begin("install") {
 									return
 								}
@@ -447,7 +487,7 @@ func runGUI() {
 									defer st.end()
 									st.setActionsEnabled(false)
 									defer st.setActionsEnabled(true)
-									ok, partial := install(target)
+									ok, partial := install()
 									st.finishInstall(ok, partial)
 								}()
 							}},
@@ -457,30 +497,13 @@ func runGUI() {
 			},
 			GroupBox{
 				AssignTo: &st.gbGen3,
-				Title:    tr("2. PCIe activation", "2. Активация PCIe", "② PCIe 激活"),
+				Title:    pcieTitle(),
 				Layout:   VBox{Spacing: 4},
 				Children: []Widget{
-					Label{AssignTo: &st.lblGen3Info},
+					TextLabel{AssignTo: &st.lblGen3Info, MinSize: Size{Width: 440}},
 					Composite{
 						Layout: HBox{},
 						Children: []Widget{
-							CheckBox{AssignTo: &st.ckGen2, OnClicked: func() {
-								st.ckGen3.SetChecked(true)
-								st.refreshPCIeTarget()
-							}},
-							PushButton{AssignTo: &st.pbGen3Now, OnClicked: func() {
-								target := pcieTarget(st.ckGen2.Checked())
-								if !st.begin("gen3") {
-									return
-								}
-								go func() {
-									defer st.end()
-									st.setActionsEnabled(false)
-									defer st.setActionsEnabled(true)
-									pcieMain(target, hxcore.DefaultGen3Delay)
-									st.scanOnce()
-								}()
-							}},
 							PushButton{AssignTo: &st.pbGen3Status, OnClicked: func() {
 								if !st.begin("gen3-status") {
 									return
@@ -500,7 +523,10 @@ func runGUI() {
 									defer st.end()
 									st.setActionsEnabled(false)
 									defer st.setActionsEnabled(true)
-									configureWindowsPCIe(0)
+									if err := removeLegacyPCIe(); err != nil {
+										fmt.Println("[PCIe]", err)
+										st.sync(func() { msgbox("40HX Installer", err.Error(), mbIconWarn) })
+									}
 									st.scanOnce()
 									st.applySmartDefaults()
 								}()
@@ -511,16 +537,20 @@ func runGUI() {
 			},
 			GroupBox{
 				AssignTo: &st.gbLog,
-				Title:    tr("3. Operation log (live)", "3. Журнал операций (онлайн)", "③ 操作日志 (实时)"),
+				Title:    tr("3. Activity log", "3. Журнал действий", "③ 操作日志"),
 				Layout:   VBox{},
 				Children: []Widget{
 					TextEdit{AssignTo: &st.teLog, ReadOnly: true, VScroll: true, MinSize: Size{Height: 160}, StretchFactor: 2},
 				},
 			},
 		},
-	}.Create()
-	if createErr != nil {
-		msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), "GUI init failed: "+createErr.Error(), mbIconError)
+	}
+}
+
+func runGUI() {
+	st := &guiState{log: &guiLog{}}
+	if createErr := st.window().Create(); createErr != nil {
+		msgbox(tr("40HX Installer", "Установщик 40HX", "40HX 安装器"), tr("Could not open the window: ", "Не удалось открыть окно: ", "无法打开窗口：")+createErr.Error(), mbIconError)
 		return
 	}
 	st.log.mw = st.mw
@@ -528,7 +558,7 @@ func runGUI() {
 	AttachLogSink(st.log)
 	st.refreshTexts()
 
-	fmt.Println("CMP 40HX Unlock Manager " + hxcore.Version + " started (driverless mode).")
+	fmt.Println("CMP 40HX Unlock Manager " + hxcore.Version + tr(" started (no drivers needed).", " запущен (драйверы не нужны).", " 已启动（无需驱动）。"))
 	go func() {
 		st.setActionsEnabled(false)
 		defer st.setActionsEnabled(true)
@@ -543,17 +573,19 @@ func (st *guiState) installSelected(sel map[string]bool, action string, displayI
 	st.setActionsEnabled(false)
 	defer st.setActionsEnabled(true)
 
-	if displayImage == nil || sel["efi"] || sel["gen3"] {
+	if displayImage == nil || sel["efi"] {
 		removeLegacyGen2Artifacts()
+	}
+	cleanupErr := removeLegacyPCIe()
+	if cleanupErr != nil {
+		fmt.Println("[PCIe]", cleanupErr)
+		st.sync(func() { msgbox("40HX Installer", cleanupErr.Error(), mbIconWarn) })
 	}
 	efiOK := !sel["efi"] || installEFI()
 	ok := efiOK
-	partial := false
-	onlyDisplay := displayImage != nil && !sel["efi"] && !sel["gen3"] && !sel["rebar"] && !sel["fast"] && !sel["aspm"] && !sel["perf"]
+	partial := cleanupErr != nil
+	onlyDisplay := displayImage != nil && !sel["efi"] && !sel["rebar"] && !sel["fast"] && !sel["aspm"] && !sel["perf"]
 	if efiOK && sel["efi"] && !sel["rebar"] && !applyRebarLoadOption(false) {
-		ok = false
-	}
-	if sel["gen3"] && efiOK && !configureWindowsPCIe(pcieTarget(sel["gen2"])) {
 		ok = false
 	}
 	if sel["devid"] && efiOK && !applyDevidSwapOption(true) {
@@ -581,37 +613,37 @@ func (st *guiState) installSelected(sel map[string]bool, action string, displayI
 	} else if sel["gsp"] {
 		if err := setGspDisabled(); err != nil {
 			partial = true
-			fmt.Println("  [GSP] Failed:", err)
+			fmt.Println(tr("  [GSP] Could not disable:", "  [GSP] Не удалось отключить:", "  [GSP] 关闭失败："), err)
 		} else {
-			fmt.Println("  [GSP] EnableGpuFirmware=0 set (reboot required)")
+			fmt.Println(tr("  [GSP] Disabled (EnableGpuFirmware=0). Restart the computer.", "  [GSP] Отключён (EnableGpuFirmware=0). Перезагрузите компьютер.", "  [GSP] 已关闭 (EnableGpuFirmware=0)。请重启电脑。"))
 		}
 	}
 	if sel["fast"] && hxcore.FastStartupOn() {
 		if err := hxcore.SetFastStartupOff(); err != nil {
 			partial = true
-			fmt.Println("  [Power] Fast Startup:", err)
+			fmt.Println(tr("  [Power] Could not disable Fast Startup:", "  [Питание] Не удалось отключить быстрый запуск:", "  [电源] 无法关闭快速启动："), err)
 		} else {
-			fmt.Println("  [Power] Fast Startup disabled")
+			fmt.Println(tr("  [Power] Fast Startup disabled", "  [Питание] Быстрый запуск отключён", "  [电源] 已关闭快速启动"))
 		}
 	}
 	if sel["aspm"] {
 		if err := hxcore.SetASPMOff(); err != nil {
 			partial = true
-			fmt.Println("  [Power] ASPM:", err)
+			fmt.Println(tr("  [Power] Could not disable PCIe power saving:", "  [Питание] Не удалось отключить энергосбережение PCIe:", "  [电源] 无法关闭 PCIe 省电："), err)
 		} else {
-			fmt.Println("  [Power] PCIe ASPM disabled")
+			fmt.Println(tr("  [Power] PCIe power saving disabled", "  [Питание] Энергосбережение PCIe отключено", "  [电源] 已关闭 PCIe 省电"))
 		}
 	}
 	if sel["perf"] && !hxcore.HighPerfPlanActive() {
 		if err := hxcore.SetHighPerfPlan(); err != nil {
 			partial = true
-			fmt.Println("  [Power] High-performance plan:", err)
+			fmt.Println(tr("  [Power] Could not enable the high-performance plan:", "  [Питание] Не удалось включить план высокой производительности:", "  [电源] 无法启用高性能计划："), err)
 		} else {
-			fmt.Println("  [Power] High-performance power plan enabled")
+			fmt.Println(tr("  [Power] High-performance plan enabled", "  [Питание] Включён план высокой производительности", "  [电源] 已启用高性能计划"))
 		}
 	}
 	if !ok {
-		warning := tr("EFI or PCIe setup failed. Check the installation log before rebooting.", "Ошибка настройки EFI или PCIe. Перед перезагрузкой проверьте журнал установки.", "EFI 或 PCIe 设置失败。请在重启前检查安装日志。")
+		warning := tr("EFI setup failed. Check the installation log before rebooting.", "Ошибка настройки EFI. Перед перезагрузкой проверьте журнал установки.", "EFI 设置失败。请在重启前检查安装日志。")
 		fmt.Println(warning)
 		st.sync(func() { msgbox("40HX Installer", warning, mbIconError) })
 	}

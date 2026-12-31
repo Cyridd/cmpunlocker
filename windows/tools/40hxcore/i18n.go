@@ -169,11 +169,19 @@ func languageKeyReadable() bool {
 // LanguagePersistAvailable reports whether a language choice can be stored.
 func LanguagePersistAvailable() bool { return languageKeyReadable() }
 
-// Gen3PowerOffHint is shared by the RM task, the installer and the checker.
+func RTX2070PCIeHint() string {
+	return T(
+		"The ASUS RTX 2070 VBIOS sets PCIe speed by GPU power state, regardless of ASPM.",
+		"VBIOS ASUS RTX 2070 задаёт скорость PCIe по состоянию питания GPU независимо от ASPM.",
+		"ASUS RTX 2070 VBIOS 根据 GPU 电源状态调节 PCIe 速率，不受 ASPM 设置影响。",
+	) + "\nP8 (Gen1) <-> P5 (Gen2) <-> P3/P0 (Gen3)"
+}
+
+// Gen3PowerOffHint is shared by the installer and the checker.
 func Gen3PowerOffHint() string {
 	return T(
-		"RM does not report Gen3 support. Shut down the PC completely, then power on and boot through 40HX Unlock. If Gen3 is still missing, check RMPcieLinkSpeed=0x5 and the latest EFI log (gpu_tls, port_tls) and save the output of 40HXInstaller.exe -gen3-status.",
-		"RM не видит поддержку Gen3. Полностью выключите ПК, затем включите его и загрузитесь через 40HX Unlock. Если Gen3 по-прежнему недоступен, проверьте RMPcieLinkSpeed=0x5 и последний журнал EFI (gpu_tls, port_tls), сохраните вывод 40HXInstaller.exe -gen3-status.",
-		"RM 未报告 Gen3 支持。请完全关机，重新开机并通过 40HX Unlock 启动。如果仍无 Gen3，请检查 RMPcieLinkSpeed=0x5 和最新的 EFI 日志（gpu_tls、port_tls），并保存 40HXInstaller.exe -gen3-status 的输出。",
+		"RM does not report Gen3 support. Shut down the PC completely, then power on and boot through 40HX Unlock. If Gen3 is still missing, check the latest EFI log (gpu_tls, port_tls) and save the output of 40HXInstaller.exe -gen3-status.",
+		"RM не видит поддержку Gen3. Полностью выключите ПК, затем включите его и загрузитесь через 40HX Unlock. Если Gen3 по-прежнему недоступен, проверьте последний журнал EFI (gpu_tls, port_tls), сохраните вывод 40HXInstaller.exe -gen3-status.",
+		"RM 未报告 Gen3 支持。请完全关机，重新开机并通过 40HX Unlock 启动。如果仍无 Gen3，请检查最新的 EFI 日志（gpu_tls、port_tls），并保存 40HXInstaller.exe -gen3-status 的输出。",
 	)
 }

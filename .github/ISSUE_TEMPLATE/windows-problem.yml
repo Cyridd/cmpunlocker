@@ -8,11 +8,11 @@ body:
       value: |
         Use this for anything under `windows/` — `40HXInstaller.exe`,
         `40HXCheck.exe`, `40HXUninstaller.exe`, the `40HXUNLK.EFI` boot entry,
-        or the PCIe Gen3 logon task.
+        or PCIe speed and link width.
 
         If compute works but RM reports a maximum of Gen1 or Gen2, shut down
-        completely, power on and choose **40HX Unlock**. Wait for the logon
-        task, then check again with `40HXInstaller.exe -gen3-status`.
+        completely, power on and choose **40HX Unlock**. Check the link under
+        load and run `40HXInstaller.exe -gen3-status`.
 
         For the Linux kernel-module patches and `install.sh`, use the
         **Build problem** or **Unlock not working** templates instead.
@@ -139,7 +139,7 @@ body:
     id: security
     attributes:
       label: Which of these are active on the system?
-      description: Security features can interfere with installers and scheduled tasks. Check Core Isolation in Windows Security, and `msinfo32` for the blocklist state.
+      description: Check Core Isolation in Windows Security, and `msinfo32` for the blocklist state.
       multiple: true
       options:
         - "HVCI / Memory integrity (Core isolation)"

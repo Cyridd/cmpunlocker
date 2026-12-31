@@ -26,6 +26,7 @@ func displayPolicySupported(image []byte) bool {
 
 const (
 	displayStock     = "-display-enable"
+	displayEnableGSP = "-display-enable-gsp"
 	displayNoGSP     = "-display-enable-nogsp"
 	displaySwap      = "-display-enable-swap"
 	displayAuto      = "display-gui"
@@ -100,7 +101,7 @@ func readDisplayProfile(path, action string) ([]byte, error) {
 		fmt.Printf("[Display] Verified retail RTX 2070 EVO V2 Option ROM in memory, SHA-256=%x\n", sha256.Sum256(rtx))
 		return rtx, nil
 	}
-	if action == displayNoGSP {
+	if action == displayNoGSP || action == displayEnableGSP {
 		return nil, errors.New(tr("Invalid ASUS RTX 2070 EVO V2 ROM (expected 222744.rom or its 328,192-byte Option ROM).", "Неверный ROM ASUS RTX 2070 EVO V2 (требуется 222744.rom или его Option ROM 328 192 байт).", "ASUS RTX 2070 EVO V2 ROM 无效（需要 222744.rom 或其 328,192 字节 Option ROM）。"))
 	}
 	v19, err := display.PrepareV19(image)
@@ -112,25 +113,29 @@ func readDisplayProfile(path, action string) ([]byte, error) {
 }
 
 func displayModeForImage(action string, device display.Device, image []byte) (display.Mode, error) {
-	if display.ValidRTX2070Image(image) {
-		if device.Policy() == "" {
-			return 0, fmt.Errorf("unsupported device DEV_%s", device)
-		}
-		switch action {
-		case displayNoGSP:
-			return display.RTX2070Minimal, nil
-		case displayAuto, displayStock:
-			return display.RTX2070GSP, nil
-		case displaySwap, displayGSP:
-			if device == display.Stock {
-				return 0, fmt.Errorf(tr("DEV_%s does not match this command. Use -display-enable for 1F0B or -display-enable-swap after completing the swap and driver setup.", "DEV_%s не подходит для этой команды. Используйте -display-enable для 1F0B или -display-enable-swap после смены ID и установки драйвера.", "DEV_%s 与命令不匹配。1F0B 请用 -display-enable，完成 ID 切换和驱动安装后请用 -display-enable-swap。"), device)
-			}
-			return display.RTX2070GSP, nil
-		default:
-			return 0, fmt.Errorf("unsupported RTX 2070 display action %s", action)
-		}
+	if !display.ValidRTX2070Image(image) {
+		return displayMode(action, device)
 	}
-	return displayMode(action, device)
+	return retailMode(action, device)
+}
+
+func retailMode(action string, device display.Device) (display.Mode, error) {
+	if device.Policy() == "" {
+		return 0, fmt.Errorf("unsupported device DEV_%s", device)
+	}
+	if device == display.Stock && (action == displaySwap || action == displayGSP) {
+		return 0, errors.New(tr("Use -display-enable or -display-enable-gsp for 1F0B.", "Для 1F0B используйте -display-enable или -display-enable-gsp.", "1F0B 请使用 -display-enable 或 -display-enable-gsp。"))
+	}
+	switch action {
+	case displayAuto, displayStock, displaySwap:
+		return display.RTX2070VBIOSOnly, nil
+	case displayEnableGSP, displayGSP:
+		return display.RTX2070GSP, nil
+	case displayNoGSP:
+		return display.RTX2070Minimal, nil
+	default:
+		return 0, fmt.Errorf("unsupported RTX 2070 display action %s", action)
+	}
 }
 
 func displayMode(action string, device display.Device) (display.Mode, error) {
@@ -193,14 +198,16 @@ func displayOption(action string, image []byte) (string, error) {
 	fmt.Printf("[Display] ASUS DEV_%s, nvlddmkm / PnP OK\n", target.Device)
 	if action == displayStatus {
 		mode, regErr := target.CheckRegistry()
-		regName := tr("V19 / RM settings", "Настройки V19 / RM", "V19 / RM 设置")
+		regName := tr("Display / RM settings", "Настройки видеовыходов / RM", "显示 / RM 设置")
 		if regErr == nil {
 			if mode.IsRTX2070() {
 				regName = tr("RTX 2070 VBIOS (minimal)", "VBIOS RTX 2070 (минимальный)", "RTX 2070 VBIOS（精简）")
 			} else if mode.IsDPPlus() {
 				regName += " / J1 DP++"
 			}
-			if mode.GSPEnabled() {
+			if mode == display.RTX2070VBIOSOnly {
+				regName += tr(" (GSP unmanaged)", " (без управления GSP)", "（不管理 GSP）")
+			} else if mode.GSPEnabled() {
 				regName += tr(" (GSP on)", " (GSP вкл.)", " (GSP 开启)")
 			} else {
 				regName += tr(" (GSP off)", " (GSP выкл.)", " (GSP 关闭)")
@@ -270,15 +277,11 @@ func displayOption(action string, image []byte) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	if mode == display.RTX2070GSP {
-		return fmt.Sprintf(tr("Retail RTX 2070 VBIOS override (minimal, GSP on) enabled for DEV_%s. Shut down fully and boot through 40HX Unlock. Native J1 DP / DP++ / J5 and dynamic PCIe Gen3 are configured.",
-			"Программный VBIOS RTX 2070 (минимальный, GSP вкл.) включён для DEV_%s. Полностью выключите ПК и загрузитесь через 40HX Unlock. Настроены нативные J1 DP / DP++ / J5 и динамический PCIe Gen3.",
-			"已为 DEV_%s 启用 RTX 2070 VBIOS 精简配置（GSP 开启）。请完全关机并通过 40HX Unlock 启动，原生 J1 DP / DP++ / J5 和动态 PCIe Gen3 已就绪。"), target.Device), nil
-	}
-	if mode == display.RTX2070Minimal {
-		return fmt.Sprintf(tr("Retail RTX 2070 VBIOS override (minimal, GSP off) enabled for DEV_%s. Shut down fully and boot through 40HX Unlock.",
-			"Программный VBIOS RTX 2070 (минимальный, GSP выкл.) включён для DEV_%s. Полностью выключите ПК и загрузитесь через 40HX Unlock.",
-			"已为 DEV_%s 启用 RTX 2070 VBIOS 精简配置（GSP 关闭）。请完全关机并通过 40HX Unlock 启动。"), target.Device), nil
+	if mode.IsRTX2070() {
+		return fmt.Sprintf(tr(
+			"ASUS RTX 2070 software VBIOS installed for DEV_%s. %s\n\nShut down fully, connect a monitor to J1 or J5 and boot through 40HX Unlock. Check PCIe speed under load.",
+			"Для DEV_%s установлен программный VBIOS ASUS RTX 2070. %s\n\nПолностью выключите ПК, подключите монитор к J1 или J5 и загрузитесь через 40HX Unlock. Проверьте скорость PCIe под нагрузкой.",
+			"已为 DEV_%s 安装 ASUS RTX 2070 软件 VBIOS。%s\n\n请完全关机，将显示器连接至 J1 或 J5，然后通过 40HX Unlock 启动。在负载下检查 PCIe 速率。"), target.Device, displayGSPNotice(mode)), nil
 	}
 	if mode == display.DPPlusGSP {
 		return fmt.Sprintf(tr("J1 DP++ enabled for DEV_%s with GSP requested. Shut down, connect the passive DP to HDMI adapter and boot through 40HX Unlock. Check the picture and running GSP firmware.",
@@ -294,6 +297,17 @@ func displayOption(action string, image []byte) (string, error) {
 		return fmt.Sprintf(tr("V19 for DEV_%s requests GSP on. Cold-boot through 40HX Unlock and check the display and running GSP firmware.", "V19 для DEV_%s настроен с GSP. Выключите компьютер, загрузитесь через 40HX Unlock и проверьте изображение и запуск GSP.", "已为 DEV_%s 设置 V19 并请求启用 GSP。请关机后通过 40HX Unlock 启动，检查显示输出和 GSP 固件。"), target.Device), nil
 	}
 	return fmt.Sprintf(tr("Experimental V19 enabled for DEV_%s with GSP off. Cold-boot through 40HX Unlock, then run the display check.", "Экспериментальный V19 включён для DEV_%s, GSP отключён. Выключите компьютер, загрузитесь через 40HX Unlock и запустите проверку видеовыходов.", "已为 DEV_%s 启用实验性 V19 并关闭 GSP。请关机后通过 40HX Unlock 启动，然后检查显示输出。"), target.Device), nil
+}
+
+func displayGSPNotice(mode display.Mode) string {
+	switch mode {
+	case display.RTX2070GSP:
+		return tr("GSP fallback selected (EnableGpuFirmware=1).", "Выбран резервный режим GSP (EnableGpuFirmware=1).", "已选择 GSP 备用模式（EnableGpuFirmware=1）。")
+	case display.RTX2070Minimal:
+		return tr("CPU-RM selected (EnableGpuFirmware=0).", "Выбран режим CPU-RM (EnableGpuFirmware=0).", "已选择 CPU-RM 模式（EnableGpuFirmware=0）。")
+	default:
+		return tr("GSP settings stay unchanged.", "Настройки GSP останутся без изменений.", "保留现有 GSP 设置。")
+	}
 }
 
 func reportDisplay(message string, err error) bool {

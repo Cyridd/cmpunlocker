@@ -98,22 +98,24 @@ sudo ./install.sh --no-download
   **Secure Boot** and **CSM** disabled, because the EFI application is unsigned.
 - The EFI reapplies the volatile override at each boot. After a driver reset,
   check compute throughput and link speed separately.
-- The Windows Rust EFI also passed the [GSP-enabled test](results.md#gsp-enabled-on-linux-and-windows). The Go installer preserves the GSP setting by default. Its optional **Disable GSP** action writes `EnableGpuFirmware=0` after checking the deployed EFI. ZERO/FULL initialization, FULL
+- The Windows Rust EFI also passed the [GSP-enabled test](results.md#gsp-enabled-on-linux-and-windows).
+  CPU-RM is the default on Windows for the CMP 40HX. The Go installer
+  preserves existing GSP settings. **Disable GSP (off by default)** writes
+  `EnableGpuFirmware=0` after checking the deployed EFI. ZERO/FULL initialization, FULL
   unlock, and the installer's GSP-OFF upgrade were tested; results are recorded in
   [the report](research/CPU_RM_SMALL_WPR.md);
   the exact final Windows driver version was not recorded.
 - Earlier GSP-ON measurements reported about 8024 MB CUDA VRAM instead of
   8191 MB stock. Those are historical measurements, not a GSP requirement.
 - The mandatory Fuse stage in the Rust FULL EFI enables PCIe Gen3 support.
-  The negotiated link reached `8.0 GT/s x16` on NVIDIA `621.01`. The driver
-  must accept the RM speed request. See [the Gen3 report](research/PCIE_GEN3_CMP40HX_RESEARCH.md).
+  The negotiated link reached `8.0 GT/s x16` on NVIDIA `621.01`. The [ASUS RTX 2070 VBIOS](../windows/README.md#windows-pcie-gen3-settings)
+  sets the target speed by GPU power state independently of ASPM. See [the Gen3 report](research/PCIE_GEN3_CMP40HX_RESEARCH.md).
 - The 8 GiB ReBAR path needs a free 8 GiB-aligned 64-bit MMIO span in the
   root-complex topology. It fails closed and rolls back.
 - The installer and checker load no third-party kernel driver, so HVCI and the
   vulnerable-driver blocklist no longer affect them.
-- Fuse also enables [RT cores](rt-cores.md). Removing the Windows Gen3
-  logon task leaves the EFI configuration unchanged. The Windows installer
-  can [limit requests to Gen2](../windows/README.md#windows-pcie-gen3-settings).
+- Fuse also enables [RT cores](rt-cores.md). The Windows installer supports
+  [one-time speed requests](../windows/README.md#windows-pcie-gen3-settings).
   It pauses requests for a slot after an interrupted speed change, a GPU
   reset or a lost link. [Recovery steps](../windows/README.md#driver-reset-missing-gpu-or-interrupted-request)
   cover external power and OcuLink.
@@ -122,11 +124,12 @@ sudo ./install.sh --no-download
 
 - The [experimental Windows display profile](../windows/README.md#experimental-asus-display-output)
   requires a single ASUS CG161P REV. 2.00 (`10de:1f0b`, `SUBSYS_88041043`),
-  a matching stock VBIOS and populated J5 or J1. It requires the current FULL EFI
-  and disables GSP by default. For an active `1F06` or `1F07` swap with
-  `CC_0302` and a working NVIDIA driver, V19 can request GSP on.
-  [J1 DP++ for passive DP to HDMI adapters](../windows/README.md#passive-displayport-to-hdmi-on-j1)
-  follows the same GSP policy on all three IDs.
+  the current FULL EFI and a populated J5 or J1. The ASUS RTX 2070 VBIOS
+  (`222744.rom`) leaves GSP unchanged unless explicitly enabled or disabled.
+  Enable GSP only if CPU-RM causes errors.
+  Legacy V19 and DP++ profiles use a matching stock dump. They disable GSP
+  by default and can request GSP on for an active `1F06` or `1F07` swap
+  with `CC_0302` and a working NVIDIA driver.
   The [hardware reports](research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
   describe output on `1F07` (36 SMs). The `1F06` profile (34 SMs) and
   physical output on the second ROM from #51 still need confirmation.

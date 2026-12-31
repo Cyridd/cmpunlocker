@@ -5,8 +5,9 @@ the Windows half of [`cmpunlocker`](../README.md); the Linux kernel-module
 patches live at the repository root.
 
 The FULL EFI enables compute, Tensor and RT cores and PCIe Gen3 support.
-After sign-in, the Windows task requests Gen3 by default. The negotiated speed and
-width depend on the slot, platform and driver.
+The [ASUS RTX 2070 VBIOS](#experimental-asus-display-output) sets the target
+PCIe speed for each GPU power state. Check the negotiated speed and width
+under load. Both depend on the slot, platform and driver.
 
 This is a volatile boot-time unlock. It does not flash the VBIOS and must be
 applied again after a power cycle.
@@ -228,18 +229,13 @@ certificate's Common Name, which should be the key you enrolled.
 
 Run `40HXInstaller.exe` as Administrator. The GUI scans the current state and
 preselects missing or outdated components. A complete installation preserves
-the configured GSP policy. With the default Gen3 target it performs these steps.
+the configured GSP policy and leaves the optional display profile alone.
 
 - Deploys `40HXUNLK.EFI` and registers the **40HX Unlock** boot entry
   for PCIe Gen3 support, RT cores and compute.
-- Sets `RMPcieLinkSpeed = 0x5` (DWORD) on the CMP 40HX display class key so
-  `nvlddmkm` keeps its Gen3 link capability at driver load.
-- Registers the `40HX PCIe Gen3 Bring-up` SYSTEM logon task, which runs
-  `40HXInstaller.exe -gen3 -silent` 15 seconds after logon. Keep the installer
-  in a permanent folder writable only by administrators. If the path changes,
-  select **Configure PCIe logon task** again or run `-gen3-enable` from the new
-  folder. The GUI flags a missing or disabled task, a different executable
-  path or unexpected arguments.
+- Removes the old `40HX PCIe Gen3 Bring-up` logon task in either speed mode
+  and clears `RMPcieLinkSpeed` only if it is a DWORD equal to `0x5`. A fresh
+  installation creates neither the task nor the value.
 - Removes the old Gen2 tasks (`40HXGen2`, `40HX PCIe Gen2 Bring-up`,
   `40HXGen2Retry`), the obsolete `40HXGspEnsure` task, the old Run key and
   the `40hx_bridge`, `40hx_early` and `40hx_early-d` driver services and files.
@@ -250,19 +246,23 @@ Earlier installer builds were tested with an explicit GSP-OFF upgrade. With
 Gen2 login task left it at `0`.
 
 When upgrading, install the new EFI and the new installer together. The GUI
-recognizes an outdated ESP image and preselects **Install EFI and boot entry**. The **Disable GSP**
-checkbox writes `EnableGpuFirmware=0` on the CMP40HX adapter. A stale EFI
-blocks that change. The optional display profile saves the previous GSP setting for rollback. Ordinary uninstall preserves the GSP choice. If
-you use Secure Boot, sign the new EFI and select it with `-efi` or the signed
-sidecar described above.
+recognizes an outdated ESP image and preselects **Install EFI and boot entry**.
+If you use Secure Boot, sign the new EFI and select it with `-efi` or the
+signed sidecar described above.
+
+The CMP 40HX uses CPU-RM by default on Windows, with GSP off. Leave both
+GSP boxes unchecked to preserve the current setting. If an earlier installation
+enabled GSP, **Disable GSP (off by default)** writes `EnableGpuFirmware=0`.
+A stale EFI blocks that change. A standalone GSP choice survives uninstallation.
+The [display profile](#experimental-asus-display-output) saves GSP settings
+for rollback only when it manages them.
 
 In checker JSON, `gpu.gsp` describes the registry policy. Values are
 `enabled`, `disabled`, `default` (no override), and `unknown` (unreadable or
 unrecognized). To check the running firmware, use `nvidia-smi -q`.
 
 After installation, shut down fully, power on and select **40HX Unlock**. The EFI screen should appear briefly before
-Windows starts. About 15 seconds after login, the PCIe task asks the NVIDIA
-driver for the selected speed. It loads no helper driver.
+Windows starts. Run `40HXCheck.exe` after signing in.
 
 The installer UI and log support three languages:
 
@@ -291,10 +291,13 @@ from the retail ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS` VBIOS (same CG161P Rev.
 2.00 PCB). Download it manually from
 [TechPowerUp VGA BIOS #222744](https://www.techpowerup.com/vgabios/222744/222744)
 ([direct `.rom` download](https://www.techpowerup.com/vgabios/222744/222744.rom)).
-It provides native J1 DisplayPort, J1 DP++ (passive DP to HDMI), J5 output,
-0dB fan stop, and dynamic PCIe Gen1/Gen2/Gen3 scaling with a minimal registry
-profile (`vbios` + `EnableGpuFirmware=1`, without extra HDCP/IMP/display
-dwords). **Never flash this image to SPI.**
+The profile enables native J1 DisplayPort, J1 DP++ (passive DP to HDMI), J5
+output, 0dB fan stop and automatic PCIe Gen1/Gen2/Gen3 switching. It also
+unlocks **Temperature Limit**, voltage monitoring and control, and the
+voltage/frequency **Curve Editor** in MSI Afterburner. These controls work
+without [cmp-voltage](https://github.com/Cyridd/cmp-voltage).
+
+**Never flash this image to SPI.** The installer applies it in software.
 
 1. Install the current FULL EFI, disable Fast Startup and boot through
    **40HX Unlock**. Check that the NVIDIA driver starts without Code 43.
@@ -304,9 +307,10 @@ dwords). **Never flash this image to SPI.**
    `ad8495fd3b7589627e8a16d4308381ef3f9b045314cf6e2007db419ec1e24e3b`) and keep
    it outside the package folder.
 3. Run **40HXInstaller** as Administrator. Select **ASUS video outputs (RTX
-   2070 VBIOS)**. Leave the DEVID box clear, even after a swap. GSP is enabled
-   by default; select **Disable GSP (optional)** only if CPU-RM (`GSP off`) is
-   needed. Click **Install selected** and open `222744.rom`.
+   2070 VBIOS)**. Leave DEVID clear, even after a swap. Leave both GSP boxes
+   unchecked to keep the current setting. If the default CPU-RM mode fails,
+   select **Enable GSP only for CPU-RM errors** to the right of the ASUS option.
+   Click **Install selected**, then **Select ROM…** and choose `222744.rom`.
 4. Wait for the result and **Status rescan complete**. Resolve any errors
    before restarting. Shut down fully. Connect one monitor to J1 (native DP or
    passive DP to HDMI) or J5 (passive DVI-D to HDMI). Select that input on the
@@ -318,11 +322,11 @@ dwords). **Never flash this image to SPI.**
 The installer verifies `222744.rom` (1,047,040 bytes) or its extracted
 328,192-byte Option ROM in memory without Python. On hardware, this retail
 Option ROM override was verified on Linux with a 36-SM ASUS CMP 40HX swapped to
-`1F07` (cold boot, GSP on and off, J1 DP++ output, automatic Gen3 scaling);
-Windows, 34-SM (`1F06`), and stock `1F0B` testing with `222744.rom` remain
-pending. Legacy stock-ROM V19 and DP++ images are still accepted as a fallback
-(select an original ASUS CMP 40HX dump or V19 image, or use the legacy CLI
-flags below).
+`1F07` (cold boot, GSP on and off, J1 DP++ output, automatic Gen3 scaling).
+Hardware testing with `222744.rom` on `1F06` and stock `1F0B` remains pending.
+The GUI also accepts a supported original ASUS CMP 40HX dump or V19 image
+as a fallback. It asks for separate confirmation because legacy V19 disables
+GSP and changes HDCP settings. Use the CLI for other legacy modes.
 
 ### Command-line setup
 
@@ -332,8 +336,10 @@ From the extracted folder, use one command in elevated PowerShell. Replace
 
 | Desired profile | Command |
 | --- | --- |
-| Default: retail RTX 2070 VBIOS (minimal, GSP on, `1F0B`/`1F06`/`1F07`) | `.\40HXInstaller.exe -display-enable .\222744.rom` |
-| Retail RTX 2070 VBIOS (minimal, GSP off, `1F0B`/`1F06`/`1F07`) | `.\40HXInstaller.exe -display-enable-nogsp .\222744.rom` |
+| Retail RTX 2070 VBIOS, keep GSP unchanged (default for `1F0B`/`1F06`/`1F07`) | `.\40HXInstaller.exe -display-enable .\222744.rom` |
+| Retail RTX 2070 VBIOS, enable GSP only for CPU-RM errors | `.\40HXInstaller.exe -display-enable-gsp .\222744.rom` |
+| Retail RTX 2070 VBIOS, disable GSP | `.\40HXInstaller.exe -display-enable-nogsp .\222744.rom` |
+| Legacy V19 on `1F0B`, GSP off | `.\40HXInstaller.exe -display-enable .\original.rom` |
 | Legacy V19 on swapped `1F06`/`1F07`, GSP off | `.\40HXInstaller.exe -display-enable-swap .\original.rom` |
 | Legacy V19 on swapped `1F06`/`1F07`, GSP on | `.\40HXInstaller.exe -display-enable-swap-gsp .\original.rom` |
 | Legacy V19 J1 DP++ on `1F0B`/`1F06`/`1F07`, GSP off | `.\40HXInstaller.exe -display-enable-dpplus .\original.rom` |
@@ -344,12 +350,17 @@ A swapped card needs an enabled `DEVID.CFG` and 3D controller class
 copies must match the selected image. For a signed image, supply the same
 `-efi` argument or sidecar used at installation.
 
-For the default RTX 2070 profile, the installer saves only the previous GSP
-registry values (`EnableGpuFirmware`, `RmDisableGspLoad`), writes the verified
-328,192-byte software `vbios` override, sets `EnableGpuFirmware=1` (or `0` with
-`-display-enable-nogsp`), and writes `DISPLAY.CFG` last. Legacy V19/DP++
-profiles continue to save and apply the full set of display/HDCP registry
-dwords. Full installation and the PCIe task leave display output alone. The
+The default RTX 2070 profile saves a rollback record, writes the verified
+328,192-byte `vbios` override and writes `DISPLAY.CFG` last. Installation,
+display checks and rollback leave `EnableGpuFirmware` and `RmDisableGspLoad`
+untouched, even if either value is missing or changes later.
+
+The fallback option `-display-enable-gsp` sets `EnableGpuFirmware=1` and
+removes `RmDisableGspLoad`. To force CPU-RM, `-display-enable-nogsp` sets
+`EnableGpuFirmware=0` and `RmDisableGspLoad=1`.
+Both choices save the previous values for rollback. To switch modes or
+upgrade an existing profile, [restore it first](#roll-back-the-display-profile).
+Legacy V19 and DP++ profiles also manage display and HDCP settings. The
 optional standalone generator still works with Python 3.9+ and a new output
 filename outside the package.
 
@@ -364,7 +375,7 @@ python .\display\patch_vbios.py --profile dpplus --input ..\original.rom --outpu
 Cold-boot through **40HX Unlock**. Keep the desktop on a second GPU. Click
 **Check display setup** or run `.\40HXInstaller.exe -display-status` as
 Administrator. The check reads the PCI ID, driver status, EFI policies,
-registry settings, V19 hash and the latest EFI log. It accepts a complete
+registry settings, the software VBIOS hash and the latest EFI log. It accepts a complete
 FULL log only if the checksum, display initialization record, device ID,
 SM count and Windows handoff agree. A missing EDID is expected with no cable.
 
@@ -404,12 +415,14 @@ and check link stability. See the [board results and limits](../docs/research/CM
 ### Roll back the display profile
 
 Click **Restore display settings** or run `.\40HXInstaller.exe -display-disable`
-as Administrator before changing GSP, switching device IDs or
-replacing the driver. Cold-boot again. The command clears the ESP opt-in and restores the saved values, including an
-absent GSP setting. Removing the EFI component also attempts this cleanup.
-If a setting changed independently, the installer keeps the backup and
-reports the conflict. This includes manual edits to GSP settings on an older
-V19 installation. Resolve the reported conflict before retrying rollback.
+as Administrator before switching profiles, device IDs or drivers. Cold-boot
+again. The command clears the ESP opt-in and restores only settings managed
+by the profile. Removing the EFI component also attempts this cleanup.
+
+Earlier RTX 2070 profiles, explicit GSP choices and legacy V19/DP++ profiles
+restore the previous GSP values, including their absence. Restore those
+profiles before manually changing GSP. If a managed value has changed
+independently, the installer reports the conflict and retains the backup.
 Keep the backup intact until the restore succeeds.
 
 If EFI hangs, boot the original Windows entry or a recovery USB and rename
@@ -425,15 +438,9 @@ The optional swap changes the PCI Device ID (36 SM: `1f07`, RTX 2070; 34 SM: `1f
 1. Enable the swap in `40HXInstaller.exe`. Shut down completely, then power on and select **40HX Unlock**.
 2. Remove the NVIDIA driver with DDU.
 3. Install the official, unmodified NVIDIA driver. With the DEVID swap enabled, the card identifies itself as an RTX 2070 (`1f07`) or RTX 2060 SUPER (`1f06`), so the standard NVIDIA driver can recognize it. RainCandy/dartraiden-modified drivers, previously used for CMP 40HX (`1f0b`), are no longer required.
-4. Run `40HXInstaller.exe -gen3-enable` as Administrator to set
-   `RMPcieLinkSpeed=0x5` for the new device and register the logon task.
-   To keep Gen2 at logon, use `-gen2-enable` instead. In the GUI, select
-   **Configure PCIe logon task**, choose the target and click **Install selected**.
-5. Shut down completely. Power on, choose **40HX Unlock**, and run
-   `40HXCheck.exe` about 15 seconds after signing in.
-
-If the task adds a missing registry value at logon, the driver picks it up
-on the next boot. Reapply **Disable GSP** after installing the driver if needed.
+4. Shut down completely, boot through **40HX Unlock** and run `40HXCheck.exe`.
+   Once the new driver starts, you can [set up ASUS video outputs](#experimental-asus-display-output).
+   If a driver override enables GSP, use **Disable GSP (off by default)** to restore CPU-RM.
 
 ## Windows PCIe Gen3 settings
 
@@ -441,22 +448,27 @@ The FULL EFI always runs Fuse before Windows starts. It ignores old
 `GEN3.CFG` files and the boot options `nogen3`, `--no-gen3` and
 `--experimental-gen3`. Use the original Windows boot entry to skip the EFI.
 
-Choose **Configure PCIe logon task** and **Install selected** to save the
-target. **Gen2 only** limits the installer to Gen2 requests. It also changes
-the **Request Gen2 now** button. Neither mode forces a faster active link
-down. The driver can still negotiate a higher speed on its own.
+The [`LPWR_PCIE` table in the ASUS RTX 2070 VBIOS](../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#retail-asus-rtx-2070-evo-v2-software-vbios-override)
+defines the target speed for each GPU power state. The NVIDIA driver reads
+this mapping from the VBIOS. PCIe ASPM controls link power saving separately.
+Turning ASPM on or off leaves the speed mapping unchanged.
 
-| Goal | Elevated command | What changes |
-| --- | --- | --- |
-| Request Gen2 once | `40HXInstaller.exe -gen2-only` | Leaves the task and registry alone |
-| Use Gen2 at logon | `40HXInstaller.exe -gen2-enable` | Replaces the task and removes the installer value `RMPcieLinkSpeed=0x5` |
-| Use Gen3 at logon | `40HXInstaller.exe -gen3-enable` | Sets `0x5` and replaces the task |
-| Stop automatic requests | `40HXInstaller.exe -gen3-disable` | Removes either task and the `0x5` setting |
+`P8 (Gen1) <-> P5 (Gen2) <-> P3/P0 (Gen3)`
 
-The task keeps its historical name in both modes. Power off after changing
-the driver setting. The commands preserve custom values on removal, the
-display profile, EFI policies and any saved PCIe pauses. A full installation
-keeps a recognized Gen2 task in Gen2 mode unless the GUI selection changes.
+Gen1 at idle is normal. Check **Bus Interface** during the GPU-Z Render Test
+to see the negotiated speed under load. This profile needs no logon task or
+manual speed request.
+
+Full installation, **Install selected** and the display installation commands
+remove the old `40HX PCIe Gen3 Bring-up` task, including its Gen2-only variant.
+They delete only the old `RMPcieLinkSpeed=0x5` DWORD. To run just this cleanup,
+click **Clean up old PCIe settings** or run `40HXInstaller.exe -gen3-disable`
+as Administrator. Cleanup preserves custom values, EFI policies, display
+settings and saved PCIe pauses.
+
+For diagnostics, the CLI still accepts one-time `-gen2-only` and `-gen3`
+requests. Neither lowers a faster active link or changes the registry speed
+setting.
 
 ## Command Line
 
@@ -471,17 +483,16 @@ run `.\40HXInstaller.exe -gen3-status -log .\pcie-status.txt` and open
 
 ```text
 40HXInstaller.exe                 # open the management GUI
-40HXInstaller.exe -y              # full installation with the selected PCIe task
+40HXInstaller.exe -y              # full installation and legacy cleanup
 40HXInstaller.exe -gen2-only      # one request up to Gen2
-40HXInstaller.exe -gen2-enable    # use Gen2 at logon
 40HXInstaller.exe -gen3 -gen3-delay-ms 1000  # manual Gen2 settling delay
 40HXInstaller.exe -pcie-resume <dddd:bb:ss.0> # clear a pause after recovery
 40HXInstaller.exe -gen3           # ask the driver for Gen3 now
 40HXInstaller.exe -gen3-status    # print link speed, width and BAR1 size (read-only)
-40HXInstaller.exe -gen3-enable    # set RMPcieLinkSpeed and register the task
-40HXInstaller.exe -gen3-disable   # remove the Windows setting and task only
-40HXInstaller.exe -display-enable <222744.rom>          # default: RTX 2070 VBIOS (minimal, GSP on; also accepts legacy stock ROM/V19)
-40HXInstaller.exe -display-enable-nogsp <222744.rom>    # RTX 2070 VBIOS (minimal, GSP off)
+40HXInstaller.exe -gen3-disable   # remove the legacy task and RMPcieLinkSpeed=0x5
+40HXInstaller.exe -display-enable <222744.rom>          # RTX 2070 VBIOS, preserve GSP (legacy stock ROM/V19 disables GSP)
+40HXInstaller.exe -display-enable-gsp <222744.rom>      # RTX 2070 VBIOS, GSP fallback for CPU-RM errors
+40HXInstaller.exe -display-enable-nogsp <222744.rom>    # RTX 2070 VBIOS, GSP off
 40HXInstaller.exe -display-enable-swap <rom|v19>        # swapped ID (RTX 2070 VBIOS or legacy V19)
 40HXInstaller.exe -display-enable-swap-gsp <rom|v19>    # legacy V19 on swapped ID, GSP on
 40HXInstaller.exe -display-enable-dpplus <rom|v19>      # legacy V19 J1 DP++, 1F0B/1F06/1F07, GSP off
@@ -490,7 +501,6 @@ run `.\40HXInstaller.exe -gen3-status -log .\pcie-status.txt` and open
 40HXInstaller.exe -display-disable                      # restore saved display settings
 40HXInstaller.exe -devid-swap     # enable automatic PCI Device ID swap
 40HXInstaller.exe -nodevid-swap   # disable the swap
-40HXInstaller.exe -task           # set RMPcieLinkSpeed and register the Gen3 logon task
 40HXInstaller.exe -rebar          # opt in to experimental ReBAR
 40HXInstaller.exe -norebar        # clear the ReBAR opt-in
 40HXInstaller.exe -status         # print unlock, PCIe and CUDA compute status
@@ -504,11 +514,10 @@ for Gen2, waits 200 ms and verifies negotiated speed and link width before
 requesting Gen3. A link already at Gen2 skips the first step. At Gen3 or
 higher the installer skips both requests, even if the RM `gpu` field says
 Gen1. For a manual timing test, `-gen3 -gen3-delay-ms 1000` changes the wait
-after a Gen2 request. The range is 200–60,000 ms. The logon task uses
-`-silent` and always keeps the default delay.
+after a Gen2 request. The range is 200 to 60,000 ms.
 
 If `SET_PCIE_SPEED` returns `0x56` (`NV_ERR_NOT_SUPPORTED`), save the
-`40HXInstaller.exe -gen3-status` output and the Gen3 task log from
+`40HXInstaller.exe -gen3-status` output and the last PCIe request result from
 `40HXCheck.exe`. The `genInfo` fields show the capability, current generation
 and GPU generation reported by RM. A Gen3 capability alone does not guarantee
 that the driver will accept a speed change. When RM reports
@@ -550,9 +559,9 @@ FECS selector values alone cannot establish Windows throughput.
 values are `not_unlocked`, `driver_not_ready`, `legacy_boot_no_efi`,
 `secure_boot_blocks_unsigned_efi` and `inconclusive`. The per-GPU field
 `pcie.rm_cap_gen` gives the RM capability when available. The top-level
-`pcie.logon_target_gen` is 2 or 3 when the task is recognized. A Gen2-only
-system at Gen2 still reports `compute_only`. The `notes` array lists Gen2
-mode and saved PCIe pauses, including slots missing from the RM query. Like
+`pcie.logon_target_gen` appears only if an active legacy task is recognized.
+The `notes` array includes cleanup advice and saved PCIe pauses, including
+slots missing from the RM query. Like
 `-gen3-status`, it can also suggest a display check when the last Gen3
 attempt returned `0x56` at the same PCI address.
 
@@ -563,28 +572,26 @@ mounted ESP, including an interrupted run. If it finds no managed record, it
 looks for the C EFI's `40hx_log.txt` in the ESP root. When reporting a failure,
 include `diagnose.txt` and the EFI log named in that report.
 
-An idle GPU can report a lower link speed because of link power management.
-The maximum link speed and a measurement under sustained load are more useful
-than one idle snapshot.
+With the RTX 2070 VBIOS, an idle GPU in P8 can report Gen1 even when ASPM
+is off. Compare the maximum link speed with the speed under sustained load.
 
 If the link stays below Gen3, run `40HXInstaller.exe -gen3-status`.
 If a pause or a driver failure appears, follow the [recovery steps](#driver-reset-missing-gpu-or-interrupted-request)
 first. The suggestions below assume a stable card configured for Gen3.
 
 - If both `max` and `cap` are below Gen3, shut down completely. Power on,
-  select **40HX Unlock**, wait for the logon task and check again. A full
+  select **40HX Unlock** and check again under load. A full
   shutdown helped in [issue #45](https://github.com/Cyridd/cmpunlocker/issues/45).
   Repeating `-gen3` cannot add a capability missing from RM.
-- If the limit persists, check `RMPcieLinkSpeed=0x5` on the active driver
-  and the newest numbered EFI log. Include `FUSE_SHADOWS`, `gpu_tls` and
+- If the limit persists, check the newest numbered EFI log. Include `FUSE_SHADOWS`, `gpu_tls` and
   `port_tls` from the Fuse result, plus the `-gen3-status` output in a report.
   After a DEVID swap, check that the new ID matches the driver. Earlier EFI
   builds could miss the upstream port after a swap
   ([issue #47](https://github.com/Cyridd/cmpunlocker/issues/47#issuecomment-8064417144)).
-- If RM advertises Gen3 and the link stays slower under load without a
-  previous refusal, run `40HXInstaller.exe -gen3` as Administrator
-  to request a speed change. The `-gen3-status` command only reads the
-  current link and the saved result. Check the speed under load.
+- Without the ASUS RTX 2070 VBIOS, a manual speed request can help if RM
+  advertises Gen3 but the link stays slower under load. If RM has not
+  previously refused the request, run `40HXInstaller.exe -gen3` as Administrator.
+  The `-gen3-status` command only reads the current link and saved result.
 
 ### Driver reset, missing GPU or interrupted request
 
@@ -604,14 +611,13 @@ pauses further installer requests for that PCI address.
    `40HXInstaller.exe -gen3-disable` as Administrator. Save `-gen3-status`,
    `%ProgramData%\40HXUnlock\gen3_status.txt`, the EFI log and matching
    `nvlddmkm` and WHEA events. The original pause record survives cleanup
-   and later task runs in `HKLM\SOFTWARE\CMP40HX\PCIePaused`.
+   in `HKLM\SOFTWARE\CMP40HX\PCIePaused`.
 2. Shut down and remove power from the GPU, including any external PSU.
    Check that the card and driver are stable before enabling requests.
    A pause follows the slot address. Moving the card can change that address.
 3. If the card has recovered, copy the exact `-pcie-resume` command printed
    by `-gen3-status`. It clears only that slot's pause. It sends no speed
-   request. Leave the task disabled or choose **Gen2 only** for subsequent
-   logons. A one-time `-gen2-only` does not replace a Gen3 task.
+   request. Use `-gen2-only` for a one-time request up to Gen2 if needed.
 
 [Issue #46](https://github.com/Cyridd/cmpunlocker/issues/46) describes a
 driver failure after Gen2 succeeded. The cause remains open. A longer delay
@@ -634,8 +640,8 @@ Stop workloads and try `-gen3` at idle. The installer leaves the display on.
 
 [Issue #52](https://github.com/Cyridd/cmpunlocker/issues/52) describes
 Code 43 and a `0x113` crash on one driver and `0x56` on another. Resolve
-driver startup failures first. Disable the logon task and compare with
-the original Windows boot entry. Shut down the host and turn off the
+driver startup failures first. Remove any legacy task with `-gen3-disable`
+and compare with the original Windows boot entry. Shut down the host and turn off the
 external GPU supply before changing cables. Record the dock, cable, slot
 width, power sequence, active device ID, driver version and EFI log for
 each test. A driver refusal alone cannot identify a faulty cable.
@@ -643,6 +649,10 @@ each test. A driver refusal alone cannot identify a faulty cable.
 The issue reports and NVIDIA status definitions above were reviewed on 2026-12-27.
 
 ## Optional: power and voltage tuning
+
+With **ASUS video outputs (RTX 2070 VBIOS)**, MSI Afterburner provides
+**Temperature Limit**, voltage readout and adjustment, and the **Curve Editor**
+for the voltage/frequency curve. `cmp-voltage` is optional for this setup.
 
 [cmp-voltage](https://github.com/Cyridd/cmp-voltage) is a separate tool for the
 power limit, clock offsets and V/F lock of the CMP 40HX. It works through the

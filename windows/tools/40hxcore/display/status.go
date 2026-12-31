@@ -27,11 +27,7 @@ func (d Device) inspectRegistry(store Store) (Mode, string, error) {
 	if record == nil || record.device != d {
 		return 0, "", errors.New("no matching display backup for this driver")
 	}
-	expected := settings(record.gsp)
-	if record.rtx2070 {
-		expected = minimalSettings(record.gsp)
-	}
-	if err := checkSettingsMap(store, expected); err != nil {
+	if err := record.mode.checkSettings(store); err != nil {
 		return 0, "", err
 	}
 	image, err := store.Read("vbios")
@@ -39,31 +35,20 @@ func (d Device) inspectRegistry(store Store) (Mode, string, error) {
 		return 0, "", err
 	}
 	if !record.matchesImageBytes(image) {
-		if record.rtx2070 {
+		if record.mode.IsRTX2070() {
 			return 0, "", errors.New("missing or modified RTX 2070 software image")
 		}
 		return 0, "", errors.New("missing or modified V19 software image")
 	}
-	if record.rtx2070 {
-		mode := RTX2070Minimal
-		if record.gsp {
-			mode |= V19GSP
-		}
-		return mode, record.digest, nil
-	}
-	digest := imageDigest(image)
-	mode := V19
-	if digest != record.digest {
-		mode = DPPlus
-	}
-	if record.gsp {
-		mode |= V19GSP
+	mode := record.mode
+	if !mode.IsRTX2070() && imageDigest(image) != record.digest {
+		mode |= DPPlus
 	}
 	return mode, record.digest, nil
 }
 
-func checkSettingsMap(store Store, expected map[string][]byte) error {
-	for name, want := range expected {
+func (m Mode) checkSettings(store Store) error {
+	for name, want := range m.registrySettings() {
 		got, err := store.Read(name)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", name, err)
@@ -72,7 +57,7 @@ func checkSettingsMap(store Store, expected map[string][]byte) error {
 			return fmt.Errorf("unexpected display setting %s", name)
 		}
 	}
-	for _, name := range []string{"RmDisableGsp", "RmDisableDisplay", "EdidLock"} {
+	for _, name := range m.conflicts() {
 		value, err := store.Read(name)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", name, err)
