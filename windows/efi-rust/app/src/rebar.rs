@@ -11,7 +11,7 @@ use cmp40_efi_core::{
 };
 use uefi::Status;
 
-mod gcd;
+pub(crate) mod gcd;
 
 /// Fallible GetMemoryMap boundary matching C's two calls and four-descriptor
 /// allocation headroom. The high-level uefi-rs helper can panic on map growth.
@@ -91,6 +91,24 @@ pub fn check_memory_map() -> Result<(), Status> {
     })
 }
 
+pub(crate) fn memory_conflict(base: u64, bytes: u64) -> bool {
+    let mut conflict = false;
+    if inspect_memory_map(|start, pages| {
+        let end = pages
+            .checked_mul(4096)
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| start.checked_add(n));
+        // Preserve every memory type; malformed ranges refuse placement.
+        conflict |= end.is_none_or(|max| Range { min: start, max }.overlaps(base, bytes));
+        Ok(())
+    })
+    .is_err()
+    {
+        conflict = true;
+    }
+    conflict
+}
+
 struct Backend<'a> {
     pci: &'a mut Pci,
     mmio: &'a mut Mmio,
@@ -151,20 +169,7 @@ impl Io for Backend<'_> {
         top
     }
     fn memory_conflict(&mut self, base: u64, bytes: u64) -> bool {
-        let mut conflict = false;
-        if inspect_memory_map(|start, pages| {
-            let end = pages
-                .checked_mul(4096)
-                .and_then(|n| n.checked_sub(1))
-                .and_then(|n| start.checked_add(n));
-            // Preserve every memory type; malformed ranges refuse placement.
-            conflict |= end.is_none_or(|max| Range { min: start, max }.overlaps(base, bytes));
-            Ok(())
-        })
-        .is_err()
-        {
-            conflict = true;
-        }
+        let conflict = memory_conflict(base, bytes);
         self.trace.record(b'M', (base >> 32) as u32, base as u32);
         self.trace.record(b'I', (bytes >> 32) as u32, bytes as u32);
         self.trace.record(b'O', 0, u32::from(conflict));

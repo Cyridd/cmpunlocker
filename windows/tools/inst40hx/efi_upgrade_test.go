@@ -12,7 +12,7 @@ import (
 // Pin the entire installer image for the local Windows packaging script.
 // Rust CI independently compares the installer copy with a build from source.
 func TestEmbeddedRustEfiIsFull(t *testing.T) {
-	const fullSHA256 = "5f42e643c48303cc8d8e2a48f0c28d4e5fc8b9fdb536e0b3d2842adaf2922494"
+	const fullSHA256 = "ac99002d6274ddf68ec1515def5012a3a5fe4923f3b085cf89317339952d3fc6"
 	data, err := embedded.ReadFile("embed/" + efiFile)
 	if err != nil {
 		t.Fatal(err)

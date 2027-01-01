@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	hxcore "40hxcore"
 )
@@ -35,6 +36,24 @@ func verifyAudioImages(selected []byte, primary, fallback string) error {
 	return verifyFuseImages(selected, primary, fallback)
 }
 
+// Audio is independent of the installed display profile and device ID.
+// Disabling it must also work with an older or mismatched EFI.
+func setAudioPolicy(root string, enable bool) error {
+	dir := root + efiDir
+	policy := audioPolicyDisabled
+	if enable {
+		selected, _, err := resolveEFIPayload()
+		if err != nil {
+			return err
+		}
+		if err := verifyAudioImages(selected, filepath.Join(dir, efiFile), filepath.Join(root+efiStdDir, efiStdF)); err != nil {
+			return err
+		}
+		policy = audioPolicyEnabled
+	}
+	return writeVerified(filepath.Join(dir, audioPolicyFile), []byte(policy))
+}
+
 // applyAudioOption enables or disables the opt-in HDA audio step in
 // \EFI\40HX\AUDIO.CFG. When enabled, the FULL EFI writes BAR0+0x8A15C once
 // before the unlock, then exposes function 1 (10DE:10F9) and assigns its BAR0
@@ -56,28 +75,8 @@ func applyAudioOption(enable bool) bool {
 		return false
 	}
 	defer hxcore.UnmountESP(esp)
-	if displayBlocksChange(esp) {
-		return false
-	}
-
-	if enable {
-		selected, _, err := resolveEFIPayload()
-		if err == nil {
-			err = verifyAudioImages(selected, esp+":"+efiDir+"\\"+efiFile, esp+":"+efiStdDir+"\\"+efiStdF)
-		}
-		if err != nil {
-			fmt.Println("  [Audio]", err)
-			return false
-		}
-	}
-
-	policy := audioPolicyDisabled
-	if enable {
-		policy = audioPolicyEnabled
-	}
-	policyPath := esp + ":" + efiDir + "\\" + audioPolicyFile
-	if err := writeVerified(policyPath, []byte(policy)); err != nil {
-		fmt.Printf("  [Audio] EFI policy write/readback failed: %v\n", err)
+	if err := setAudioPolicy(esp+":", enable); err != nil {
+		fmt.Println("  [Audio]", err)
 		return false
 	}
 	fmt.Printf("  [Audio] EFI policy %s\\%s: write/readback verified\n", efiDir, audioPolicyFile)

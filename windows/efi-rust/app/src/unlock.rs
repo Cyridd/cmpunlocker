@@ -517,7 +517,7 @@ fn unlock_one(
         if state.targets == 1 {
             if matches!(state.phase1, "WROTE" | "ALREADY_VISIBLE") {
                 state.result =
-                    crate::hda::phase2_after_unlock(pci, state.pcfg1_id, &mut state.text);
+                    crate::hda::phase2_after_unlock(pci, state.pcfg1_id, &mut state.text)?;
             } else {
                 let _ = writeln!(
                     state.text,

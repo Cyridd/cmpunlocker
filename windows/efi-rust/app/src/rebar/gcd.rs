@@ -67,7 +67,7 @@ fn verify(describe: Describe, range: Range, image: usize) -> Result<(), Status> 
     Ok(())
 }
 
-pub(super) struct Reservation {
+pub(crate) struct Reservation {
     base: u64,
     length: u64,
     free: Free,
@@ -75,11 +75,20 @@ pub(super) struct Reservation {
 
 impl Reservation {
     pub(super) fn claim(range: Range, footprint: Range) -> Result<Self, Status> {
+        Self::claim_aligned(range, footprint.min, BAR1_BYTES)
+    }
+
+    pub(crate) fn claim_hda(range: Range) -> Result<Self, Status> {
+        let step = u64::from(cmp40_efi_core::hda::STEP);
+        if range.max > u64::from(u32::MAX) || range.min.checked_add(step - 1) != Some(range.max) {
+            return Err(Status::INVALID_PARAMETER);
+        }
+        Self::claim_aligned(range, range.max + 1, step)
+    }
+
+    fn claim_aligned(range: Range, ceiling: u64, alignment: u64) -> Result<Self, Status> {
         let (allocate, free, describe) = services().ok_or(Status::UNSUPPORTED)?;
-        if !range.min.is_multiple_of(BAR1_BYTES)
-            || range.max >= footprint.min
-            || range.min > range.max
-        {
+        if !range.min.is_multiple_of(alignment) || range.max >= ceiling || range.min > range.max {
             return Err(Status::INVALID_PARAMETER);
         }
         // Require one free descriptor reaching all the way to the root's
@@ -88,7 +97,7 @@ impl Reservation {
             describe,
             Range {
                 min: range.min,
-                max: footprint.min - 1,
+                max: ceiling - 1,
             },
             0,
         )?;
@@ -101,7 +110,7 @@ impl Reservation {
             allocate(
                 ALLOCATE_ADDRESS,
                 Descriptor::MMIO,
-                BAR1_BYTES.trailing_zeros() as usize,
+                alignment.trailing_zeros() as usize,
                 length,
                 &mut base,
                 owner,

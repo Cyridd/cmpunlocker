@@ -28,6 +28,7 @@ use crate::hardware::{Mmio, Pci};
 use crate::image::protocol;
 use alloc::format;
 use alloc::string::String;
+use cmp40_efi_core::hda::{self, Outcome, CLASS};
 use cmp40_efi_core::pci::{Bdf, Config};
 use core::fmt::Write as _;
 use uefi::boot;
@@ -49,11 +50,6 @@ const SOR_EXPOSED_WRITE_VALUE: u32 = 0x4000_000F;
 /// Poll budget after the write while waiting for function 1 to show up.
 const POLL_STEPS: u32 = 50;
 const POLL_STEP: core::time::Duration = core::time::Duration::from_millis(1);
-/// PCI-PCI bridge memory base/limit register granularity.
-const BRIDGE_STEP: u32 = 0x0010_0000;
-/// Lowest address we are willing to place the enlarged window at.
-const LOWEST_WINDOW_BASE: u32 = 0x4000_0000;
-
 #[repr(align(8))]
 struct EntryBuffer([u8; 4096]);
 
@@ -257,7 +253,7 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
     let pcfg_vendor = pcfg1_id & 0xFFFF;
     let pcfg_device = (pcfg1_id >> 16) & 0xFFFF;
     let c_distinct = pcfg_vendor == 0x10DE && pcfg_device != 0 && pcfg1_id != id;
-    let c_hda_class = (pcfg1_class >> 8) == 0x0403_00;
+    let c_hda_class = (pcfg1_class >> 8) == CLASS;
     let fn1_hidden = !visible0;
     let c_header = hdr != 0xFFFF_FFFF && (hdr & 0x00FF_0000) == 0;
     let c_xve_hdr = xve_hdr == hdr;
@@ -275,7 +271,7 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
     );
 
     // fn1 already exposed before we touched anything?
-    if visible0 && fn1_class0 >> 8 == 0x0403_00 && fn1_id0 == pcfg1_id {
+    if visible0 && fn1_class0 >> 8 == CLASS && fn1_id0 == pcfg1_id {
         let _ = writeln!(
             out,
             "ACTION: ALREADY_VISIBLE fn1 is already {pcfg1_id:08X} class 0x{:06X}; no write performed.",
@@ -307,7 +303,7 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
     let mut hdr_after = pci.read32(bdf, 0x0C);
     let mut full = fn1_visible(fn1.0)
         && fn1.0 == pcfg1_id
-        && (fn1.2 >> 8) == 0x0403_00
+        && (fn1.2 >> 8) == CLASS
         && (hdr_after & 0x0080_0000) != 0;
     let _ = writeln!(
         out,
@@ -332,7 +328,7 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
         hdr_after = pci.read32(bdf, 0x0C);
         full = fn1_visible(fn1.0)
             && fn1.0 == pcfg1_id
-            && (fn1.2 >> 8) == 0x0403_00
+            && (fn1.2 >> 8) == CLASS
             && (hdr_after & 0x0080_0000) != 0;
     }
     if polls > 0 {
@@ -359,258 +355,50 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
     ("WROTE", pcfg1_id)
 }
 
-/// Find the PCI-PCI bridge whose secondary bus is `child_bus` (the GPU's bus).
-fn find_parent_bridge(pci: &mut Pci, child_bus: u8) -> Option<Bdf> {
-    for bus in 0..=15u8 {
-        for device in 0..32u8 {
-            for function in 0..8u8 {
-                let b = Bdf {
-                    bus,
-                    device,
-                    function,
-                };
-                let id = pci.read32(b, 0x00);
-                let present =
-                    id != u32::MAX && id != 0 && (id & 0xFFFF) != 0xFFFF && (id & 0xFFFF) != 0;
-                if !present {
-                    if function == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                let hdr = (pci.read32(b, 0x0C) >> 16) & 0xFF;
-                if (hdr & 0x7F) == 1 {
-                    let buses = pci.read32(b, 0x18);
-                    let secondary = ((buses >> 8) & 0xFF) as u8;
-                    if secondary == child_bus {
-                        return Some(b);
-                    }
-                }
-                if function == 0 && (hdr & 0x80) == 0 {
-                    break;
-                }
-            }
-        }
+fn assign_resources(pci: &mut Pci, pcfg1_id: u32, out: &mut String) -> Outcome {
+    if !pci.single_root() {
+        let _ = writeln!(out, "RESOURCE: cannot isolate a single PCI root");
+        return Outcome::Skipped;
     }
-    None
-}
-
-/// True when any memory BAR base of any PCI function (buses 0..15) starts in
-/// [start, end]. BARs are naturally aligned to their size, so a base inside the
-/// candidate slot means the slot is not free.
-fn any_bar_in_range(pci: &mut Pci, start: u32, end: u32) -> bool {
-    for bus in 0..=15u8 {
-        for device in 0..32u8 {
-            for function in 0..8u8 {
-                let b = Bdf {
-                    bus,
-                    device,
-                    function,
-                };
-                let id = pci.read32(b, 0x00);
-                let present =
-                    id != u32::MAX && id != 0 && (id & 0xFFFF) != 0xFFFF && (id & 0xFFFF) != 0;
-                if !present {
-                    if function == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                let hdr = (pci.read32(b, 0x0C) >> 16) & 0xFF;
-                if (hdr & 0x7F) == 1 {
-                    // Bridges have windows, not memory BARs.
-                    if function == 0 && (hdr & 0x80) == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                let mut k = 0u32;
-                while k < 6 {
-                    let off = 0x10u8 + (k as u8) * 4;
-                    let v = pci.read32(b, off);
-                    if v == 0 || v == 0xFFFF_FFFF || v & 1 != 0 {
-                        k += 1;
-                        continue;
-                    }
-                    let ty = (v >> 1) & 3;
-                    if ty == 2 {
-                        let hi = pci.read32(b, off + 4);
-                        let base64 = ((hi as u64) << 32) | u64::from(v & !0xF);
-                        if base64 <= u64::from(u32::MAX) {
-                            let base = base64 as u32;
-                            if base >= start && base <= end {
-                                return true;
-                            }
-                        }
-                        k += 2;
-                        continue;
-                    }
-                    let base = v & !0xF;
-                    if base >= start && base <= end {
-                        return true;
-                    }
-                    k += 1;
-                }
-                if function == 0 && (hdr & 0x80) == 0 {
-                    break;
-                }
-            }
+    let plan = match hda::plan(pci, pci.bdf, pcfg1_id) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            let _ = writeln!(out, "RESOURCE: preflight {reason:?}");
+            return reason;
         }
-    }
-    false
-}
-
-/// Visible `10DE:10F9` function: give it a 1 MiB slot by extending the parent
-/// root port's non-prefetch memory window downward by one bridge step, assign
-/// fn1 BAR0 and enable memory decode + bus master.
-fn assign_resources(pci: &mut Pci, gpu: Bdf, pcfg1_id: u32, out: &mut String) -> &'static str {
-    let f1 = Bdf {
-        bus: gpu.bus,
-        device: gpu.device,
-        function: 1,
     };
-    let id = pci.read32(f1, 0x00);
-    let class = pci.read32(f1, 0x08);
-    if !fn1_visible(id) || (class >> 8) != 0x0403_00 || (pcfg1_id != 0 && id != pcfg1_id) {
-        let _ = writeln!(
-            out,
-            "RESOURCE: skip (fn1 id=0x{id:08x} class=0x{:06x} not the expected HDA)",
-            class >> 8
-        );
-        return "VISIBLE_UNEXPECTED";
+    let slot = plan.slot();
+    let _ = writeln!(out, "RESOURCE: {plan:08x?}");
+    if crate::rebar::memory_conflict(slot.min, u64::from(hda::STEP)) {
+        let _ = writeln!(out, "RESOURCE: EFI memory map conflict or unavailable");
+        return Outcome::NoRoom;
     }
-
-    // 1) size fn1 BAR0 (write all-ones, read mask, restore). Memory decode off while sizing.
-    let orig_bar = pci.read32(f1, 0x10);
-    if orig_bar & 1 != 0 {
-        let _ = writeln!(
-            out,
-            "RESOURCE: skip (fn1 BAR0 is an I/O BAR 0x{orig_bar:08x})"
-        );
-        return "VISIBLE_RESOURCE_SKIPPED";
-    }
-    let cmd_orig = pci.read32(f1, 0x04) & 0xFFFF;
-    pci.write32(f1, 0x04, cmd_orig & !0x2);
-    pci.write32(f1, 0x10, 0xFFFF_FFFF);
-    let mask = pci.read32(f1, 0x10);
-    pci.write32(f1, 0x10, orig_bar & !0xF);
-    let size = (!(mask & 0xFFFF_FFF0u32)).wrapping_add(1);
-    let _ = writeln!(
-        out,
-        "BAR_SIZE fn1_bar0 probe_mask=0x{mask:08x} size=0x{size:x}"
-    );
-    if !size.is_power_of_two() || !(0x100..=0x0100_0000).contains(&size) {
-        let _ = writeln!(out, "RESOURCE: skip (fn1 BAR0 size 0x{size:x} implausible)");
-        pci.write32(f1, 0x04, cmd_orig);
-        return "VISIBLE_RESOURCE_SKIPPED";
-    }
-
-    // 2) parent bridge + its non-prefetch memory window
-    let Some(br) = find_parent_bridge(pci, gpu.bus) else {
-        let _ = writeln!(
-            out,
-            "RESOURCE: skip (parent bridge for bus {} not found)",
-            gpu.bus
-        );
-        pci.write32(f1, 0x04, cmd_orig);
-        return "VISIBLE_RESOURCE_SKIPPED";
+    let reservation = match crate::rebar::gcd::Reservation::claim_hda(slot) {
+        Ok(reservation) => reservation,
+        Err(error) => {
+            let _ = writeln!(out, "RESOURCE: DXE reservation refused {error:?}");
+            return Outcome::NoRoom;
+        }
     };
-    let reg = pci.read32(br, 0x20);
-    let base = ((reg & 0xFFF0) << 16) as u32;
-    let limit = (((reg >> 16) & 0xFFF0) << 16) as u32 | 0x000F_FFFF;
+    let outcome = plan.assign(pci);
+    if matches!(outcome, Outcome::Assigned | Outcome::RollbackFailed) {
+        // A live or unverified decode must not be handed to another driver.
+        core::mem::forget(reservation);
+    }
+    let (_, cmd, _, bar, _) = fn1_state(pci, pci.bdf);
     let _ = writeln!(
         out,
-        "BRIDGE {:02x}:{:02x}.{} mem_base=0x{base:08x} mem_limit=0x{limit:08x}",
-        br.bus, br.device, br.function
+        "RESOURCE: {outcome:?} FN1_BAR0={bar:08x} FN1_CMD={cmd:08x}"
     );
-    if base == 0 || base > limit || base < LOWEST_WINDOW_BASE || size > BRIDGE_STEP {
-        let _ = writeln!(
-            out,
-            "RESOURCE: skip (bridge window 0x{base:08x}..0x{limit:08x} unusable)"
-        );
-        pci.write32(f1, 0x04, cmd_orig);
-        return "VISIBLE_RESOURCE_SKIPPED";
-    }
-
-    // 3) pick a slot: try the current base first, then each 1 MiB step below it.
-    let mut chosen: Option<u32> = None;
-    for step in 0..=32u32 {
-        let Some(cand) = step
-            .checked_mul(BRIDGE_STEP)
-            .and_then(|d| base.checked_sub(d))
-        else {
-            break;
-        };
-        if cand < LOWEST_WINDOW_BASE {
-            break;
-        }
-        let Some(end) = cand.checked_add(size - 1) else {
-            continue;
-        };
-        if end > limit {
-            continue;
-        }
-        if step > 0 && end >= base {
-            continue;
-        }
-        if any_bar_in_range(pci, cand, end) {
-            continue;
-        }
-        chosen = Some(cand);
-        break;
-    }
-    let Some(addr) = chosen else {
-        let _ = writeln!(
-            out,
-            "RESOURCE: skip (no free 1 MiB slot found below 0x{base:08x})"
-        );
-        pci.write32(f1, 0x04, cmd_orig);
-        return "VISIBLE_NO_ROOM";
-    };
-
-    // 4) extend the bridge window downward if the chosen slot lies below the old base.
-    if addr != base {
-        let new_low = ((addr >> 20) << 4) & 0xFFFF;
-        let new_reg = (reg & 0xFFFF_0000) | new_low;
-        pci.write32(br, 0x20, new_reg);
-        let rb = pci.read32(br, 0x20);
-        let ok = ((rb & 0xFFF0) as u32) == (new_low & 0xFFF0);
-        let _ = writeln!(
-            out,
-            "WINDOW_EXTEND bridge={:02x}:{:02x}.{} mem_base 0x{:08x} -> 0x{:08x} (mem_limit stays 0x{:08x}) readback=0x{:08x} ok={ok}",
-            br.bus, br.device, br.function, base, addr, limit, rb
-        );
-        if !ok {
-            pci.write32(br, 0x20, reg);
-            pci.write32(f1, 0x04, cmd_orig);
-            return "VISIBLE_NO_ROOM";
-        }
-    }
-
-    // 5) assign fn1 BAR0 + enable memory decode and bus master.
-    pci.write32(f1, 0x10, addr);
-    let rb_bar = pci.read32(f1, 0x10);
-    let final_cmd = (cmd_orig | 0x0006) & 0xFFFF;
-    pci.write32(f1, 0x04, final_cmd);
-    let rb_cmd = pci.read32(f1, 0x04) & 0xFFFF;
-    let ok = (rb_bar & !0xF) == addr && (rb_cmd & 0x6) == 0x6;
-    let _ = writeln!(
-        out,
-        "FN1_BAR0 assigned=0x{addr:08x} size=0x{size:x} readback=0x{rb_bar:08x}"
-    );
-    let _ = writeln!(
-        out,
-        "FN1_CMD old=0x{cmd_orig:04x} new=0x{final_cmd:04x} readback=0x{rb_cmd:04x}"
-    );
-    if ok {
-        "EXPOSED_AND_ASSIGNED"
-    } else {
-        "VISIBLE_ASSIGN_PARTIAL"
-    }
+    outcome
 }
 
 /// Phase 2: everything observed after the unlock EFI returned.
-pub fn phase2_after_unlock(pci: &mut Pci, pcfg1_id: u32, out: &mut String) -> &'static str {
+pub fn phase2_after_unlock(
+    pci: &mut Pci,
+    pcfg1_id: u32,
+    out: &mut String,
+) -> Result<&'static str, Status> {
     let bdf = pci.bdf;
     let hdr = pci.read32(bdf, 0x0C);
     let (id, cmd, class, bar0, bar1) = fn1_state(pci, bdf);
@@ -639,11 +427,23 @@ pub fn phase2_after_unlock(pci: &mut Pci, pcfg1_id: u32, out: &mut String) -> &'
     }
     if !fn1_visible(id) {
         let _ = writeln!(out, "RESULT: NOT_VISIBLE_AFTER_UNLOCK fn1=0x{id:08x}");
-        return "NOT_VISIBLE_AFTER_UNLOCK";
+        return Ok("NOT_VISIBLE_AFTER_UNLOCK");
     }
-    let tag = assign_resources(pci, bdf, pcfg1_id, out);
+    let tag = match assign_resources(pci, pcfg1_id, out) {
+        Outcome::Unexpected => "VISIBLE_UNEXPECTED",
+        Outcome::Skipped => "VISIBLE_RESOURCE_SKIPPED",
+        Outcome::NoRoom => "VISIBLE_NO_ROOM",
+        Outcome::Assigned => "EXPOSED_AND_ASSIGNED",
+        Outcome::RolledBack => "VISIBLE_ROLLED_BACK",
+        Outcome::RollbackFailed => {
+            let _ = writeln!(out, "RESULT: VISIBLE_ROLLBACK_FAILED");
+            commit_log(out);
+            crate::cprintln!("CMPUNLOCKER-AUDIO: RESULT VISIBLE_ROLLBACK_FAILED");
+            return Err(Status::DEVICE_ERROR);
+        }
+    };
     let _ = writeln!(out, "RESULT: {tag}");
-    tag
+    Ok(tag)
 }
 
 /// Header block for the merged FULL EFI (AUDIO.CFG=1) appended to HDAEXP.TXT.
