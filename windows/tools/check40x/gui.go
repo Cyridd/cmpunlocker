@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	hxcore "40hxcore"
 	"github.com/lxn/walk"
@@ -41,7 +43,10 @@ type metric struct {
 }
 
 func panel(title string, rows ...metric) Widget {
-	children := []Widget{Label{Text: title, Font: strong, TextColor: accent, MinSize: Size{Width: 240}}}
+	// walk sizes a plain label to its measured text inside a VBox and ignores
+	// MinSize.Width, so the last word could wrap out of sight. An ellipsis label
+	// is shrinkable and gets the full panel width instead.
+	children := []Widget{Label{Text: title, Font: strong, TextColor: accent, EllipsisMode: EllipsisEnd, MinSize: Size{Width: 240}}}
 	for _, row := range rows {
 		children = append(children, Composite{Layout: HBox{MarginsZero: true, Spacing: 6}, Children: []Widget{
 			Label{Text: row.name, TextColor: muted, Alignment: AlignHNearVCenter},
@@ -108,7 +113,9 @@ func (ui *dashboard) window() MainWindow {
 				PushButton{AssignTo: &ui.copy, Text: tr("Copy report", "Копировать отчёт", "复制报告"), MinSize: Size{Height: 34, Width: 150}, OnClicked: func() {
 					if err := walk.Clipboard().SetText(ui.report.Text()); err != nil {
 						msgbox(err.Error(), 0x30)
+						return
 					}
+					setValue(ui.hint, tr("Report copied to the clipboard.", "Отчёт скопирован в буфер обмена.", "报告已复制到剪贴板。"))
 				}},
 				PushButton{AssignTo: &ui.save, Text: tr("Export report…", "Сохранить отчёт…", "导出报告…"), MinSize: Size{Height: 34, Width: 150}, OnClicked: ui.export},
 			}},
@@ -182,16 +189,24 @@ func (ui *dashboard) start(benchmark bool) {
 			summary := data.summary
 			if !data.state.RmOK {
 				summary = tr("No CMP 40HX detected by the NVIDIA driver", "Драйвер NVIDIA не обнаружил CMP 40HX", "NVIDIA 驱动程序未检测到 CMP 40HX")
-			}
-			if benchmark && !benchmarkComplete(data.state.GPUs) {
+			} else if benchmark && !benchmarkComplete(data.state.GPUs) {
 				summary = tr("PCIe test incomplete. Check the full report.", "Тест PCIe не пройден. Откройте полный отчёт.", "PCIe 测试未完成。请查看完整报告。")
 			}
-			setValue(ui.status, summary)
+			setValue(ui.status, capitalize(summary))
 			for _, button := range []*walk.PushButton{ui.refresh, ui.bench, ui.copy, ui.save} {
 				button.SetEnabled(true)
 			}
 		})
 	}()
+}
+
+// capitalize adapts report phrases, which start in lower case, for standalone display.
+func capitalize(text string) string {
+	first, size := utf8.DecodeRuneInString(text)
+	if size == 0 {
+		return text
+	}
+	return string(unicode.ToUpper(first)) + text[size:]
 }
 
 func setValue(label *walk.Label, value string) {
@@ -232,7 +247,7 @@ func (ui *dashboard) selectGPU() {
 		setValue(ui.bar, state+" · "+rebarSizeStr(g.RebarSizeMB))
 	}
 	setValue(ui.rt, d.rtStatus(g))
-	setValue(ui.gsp, d.gsp)
+	setValue(ui.gsp, capitalize(d.gsp))
 	setValue(ui.profile, d.profile)
 	setValue(ui.desktop, desktopStatus(g))
 	setValue(ui.audio, d.audio)

@@ -379,12 +379,13 @@ func (st *guiState) scanOnce() {
 	}
 	st.sync(func() {
 		if st.tip != nil {
-			st.tip.SetText(tip)
 			color := walk.RGB(176, 82, 0) // amber: needs attention
 			if good {
 				color = walk.RGB(16, 124, 16)
 			}
 			st.tip.SetTextColor(color)
+			st.tip.SetText(tip)
+			st.tip.Invalidate()
 		}
 	})
 }
