@@ -46,7 +46,7 @@ This is not a universal compatibility guarantee or a one-click installer. The te
 
 On this Manjaro boot, `/sys/bus/pci/devices/0000:03:00.0/device` and `lspci` still showed the originally enumerated `0x1f0b`, while the pre-driver XVE log and NVIDIA NVML reflected `0x1f07`. This was observed on the tested host; verify the swap from the early `xve_id` marker and NVML rather than relying on the cached PCI identity alone.
 
-![Manjaro Linux after the volatile DEVID swap: NVIDIA-SMI identifies GeForce RTX 2070, NVIDIA Settings reports PCI Device ID 0x1f07 and the desktop is running at 1920x1080. The left terminal also shows that lspci still displays the original 10de:1f0b identity.](evidence/cmp40hx-linux-j5-devid-20270101/CMP40-RTX2070.png)
+![Manjaro Linux after the volatile DEVID swap: NVIDIA-SMI identifies GeForce RTX 2070, NVIDIA Settings reports PCI Device ID 0x1f07 and the desktop is running at 1920x1080. The left terminal also shows that lspci still displays the original 10de:1f0b identity.](../../docs/research/evidence/cmp40hx-linux-j5-devid-20270101/CMP40-RTX2070.png)
 
 The NVIDIA Settings screenshot shows a desktop mode of 1920x1080 at approximately 74.97 Hz. Its PCIe Generation and maximum link-width/speed fields describe the reported capability, not a live negotiated `LnkSta` measurement.
 
