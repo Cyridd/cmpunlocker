@@ -14,6 +14,8 @@ func TestInstallerCommand(t *testing.T) {
 		{[]string{"-gen3", "-silent"}, "-gen3", -1},
 		{[]string{"-y", "-uninstall"}, "-uninstall", -1},
 		{[]string{"-y"}, installAction, -1},
+		{[]string{"-audio"}, "-audio", -1},
+		{[]string{"-noaudio"}, "-noaudio", -1},
 		{[]string{"-efi", "signed.efi"}, installAction, -1},
 		{[]string{"-log", "test.log", "-lang", "en", displaySwap, "V19 image.bin", "-elevated"}, displaySwap, 5},
 	} {
@@ -24,7 +26,7 @@ func TestInstallerCommand(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"-gen2"}, {"-gen3-staus"}, {"-silent"}, {"-y", "-unknown"},
-		{"-lang", "-y"}, {"-efi"}, {"-log"}, {"-status", "-rebar"},
+		{"-lang", "-y"}, {"-efi"}, {"-log"}, {"-status", "-rebar"}, {"-audio", "-noaudio"},
 		{displayStock, "-y"}, {"-lang="}, {"-gen3", "extra"}, {"-efi", "a", "-efi", "b"},
 	} {
 		if _, _, err := installerCommand(args); err == nil {

@@ -275,6 +275,18 @@ The installer UI and log support three languages:
 `CMP40HX_LANG=en|ru|zh` can be used instead of the command-line option. The
 selection applies to the GUI and translated legacy log messages.
 
+## Experimental HDA audio output
+
+The CMP 40HX HDA function (`10DE:10F9`) is hidden at POST, so HDMI/DP audio has
+no output device. The FULL EFI contains an opt-in audio step that exposes
+function 1 and assigns its BAR0 inside a 1 MiB extension of the parent root
+port window. It is disabled by default and enabled only by
+`\EFI\40HX\AUDIO.CFG` (`CMP40HX_AUDIO_V1=1`). Use `40HXInstaller.exe -audio`
+or the **Experimental HDA audio output (10DE:10F9)** checkbox, and
+`-noaudio` to disable it. The change is volatile and handles a single card
+only. See [HDA_AUDIO.md](HDA_AUDIO.md) for the mechanism, limits and log
+format.
+
 ## Experimental ASUS display output
 
 The optional profile targets one ASUS CG161P REV. 2.00 with original ID

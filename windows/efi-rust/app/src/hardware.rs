@@ -435,3 +435,147 @@ impl Mmio {
         unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
     }
 }
+
+#[cfg(feature = "unlock")]
+fn find_all_nvidia_display(io: &mut impl Config, encoding: Encoding, out: &mut [Bdf]) -> usize {
+    let mut count = 0;
+    if out.is_empty() {
+        return 0;
+    }
+    let limit = if encoding == Encoding::Cf8 { 256 } else { 17 };
+    for bus in 0..limit {
+        for device in 0..32 {
+            let mut bdf = Bdf {
+                bus: bus as u8,
+                device,
+                function: 0,
+            };
+            let id = io.read32(bdf, 0);
+            if id == u32::MAX || id & 0xffff == 0xffff || id & 0xffff == 0 {
+                continue;
+            }
+            let header = io.read32(bdf, 0x0c);
+            if header == u32::MAX || (header >> 16) & 0x7f != 0 {
+                continue;
+            }
+            let functions = if header & 0x800000 != 0 { 8 } else { 1 };
+            for function in 0..functions {
+                bdf.function = function;
+                let identity = if function == 0 { id } else { io.read32(bdf, 0) };
+                if identity == u32::MAX || identity & 0xffff != 0x10de {
+                    continue;
+                }
+                let class = io.read32(bdf, 8);
+                if class == u32::MAX || (class >> 24) & 0xff != 0x03 {
+                    continue;
+                }
+                out[count] = bdf;
+                count += 1;
+                if count == out.len() {
+                    return count;
+                }
+            }
+        }
+    }
+    count
+}
+
+#[cfg(feature = "unlock")]
+impl Pci {
+    /// Read-only discovery for the HDA probe: NVIDIA display functions
+    /// (vendor 10DE, base class 03) regardless of the current device ID
+    /// (1F0B / 1F06 / 1F07 / ...). Never writes PCI config or GPU registers.
+    pub fn discover_nvidia_display() -> Result<Vec<Self>, Status> {
+        const MAX_GPUS: usize = 16;
+        let mut targets: Vec<Self> = Vec::new();
+        let mut seen: Vec<(u32, Bdf)> = Vec::new();
+        let mut buf = [Bdf {
+            bus: 0,
+            device: 0,
+            function: 0,
+        }; MAX_GPUS];
+
+        if let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&RootBridge::GUID)) {
+            for &handle in handles.iter() {
+                for encoding in [Encoding::Standard, Encoding::Compact] {
+                    let root = match protocol::<RootBridge>(handle) {
+                        Ok(root) => root,
+                        Err(_) => continue,
+                    };
+                    let segment = root.segment;
+                    let mut probe = Self {
+                        root: Some(root),
+                        encoding,
+                        segment,
+                        bdf: Bdf {
+                            bus: 0,
+                            device: 0,
+                            function: 0,
+                        },
+                    };
+                    let count = find_all_nvidia_display(&mut probe, encoding, &mut buf);
+                    if count == 0 {
+                        continue;
+                    }
+                    for &bdf in &buf[..count] {
+                        if targets.len() == MAX_GPUS
+                            || seen
+                                .iter()
+                                .any(|&(seg, prev)| seg == segment && prev == bdf)
+                        {
+                            continue;
+                        }
+                        if let Ok(target_root) = protocol::<RootBridge>(handle) {
+                            targets
+                                .try_reserve(1)
+                                .map_err(|_| Status::OUT_OF_RESOURCES)?;
+                            seen.try_reserve(1).map_err(|_| Status::OUT_OF_RESOURCES)?;
+                            seen.push((segment, bdf));
+                            targets.push(Self {
+                                root: Some(target_root),
+                                encoding,
+                                segment,
+                                bdf,
+                            });
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        if targets.is_empty() {
+            let mut probe = Self {
+                root: None,
+                encoding: Encoding::Cf8,
+                segment: 0,
+                bdf: Bdf {
+                    bus: 0,
+                    device: 0,
+                    function: 0,
+                },
+            };
+            let count = find_all_nvidia_display(&mut probe, Encoding::Cf8, &mut buf);
+            for &bdf in &buf[..count] {
+                if targets.len() == MAX_GPUS {
+                    break;
+                }
+                targets
+                    .try_reserve(1)
+                    .map_err(|_| Status::OUT_OF_RESOURCES)?;
+                targets.push(Self {
+                    root: None,
+                    encoding: Encoding::Cf8,
+                    segment: 0,
+                    bdf,
+                });
+            }
+        }
+
+        if targets.is_empty() {
+            return Err(Status::NOT_FOUND);
+        }
+        targets.sort_by_key(|pci| (pci.segment, pci.bdf.bus, pci.bdf.device, pci.bdf.function));
+        Ok(targets)
+    }
+}

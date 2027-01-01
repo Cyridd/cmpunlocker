@@ -55,7 +55,7 @@ func installerCommand(args []string) (string, int, error) {
 				cmd, image = arg, i
 			}
 		case "-gen2-only", "-gen3", "-gen3-status", "-gen3-disable", displayOff, displayStatus,
-			"-devid-swap", "-nodevid-swap", "-rebar", "-norebar", "-uninstall", "-status", "-h", "-help", "--help":
+			"-devid-swap", "-nodevid-swap", "-rebar", "-norebar", "-audio", "-noaudio", "-uninstall", "-status", "-h", "-help", "--help":
 			if cmd != "" {
 				return invalid(arg)
 			}

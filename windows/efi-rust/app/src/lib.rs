@@ -13,6 +13,8 @@ pub mod dma;
 pub mod fuse;
 pub mod handoff;
 pub mod hardware;
+#[cfg(feature = "unlock")]
+pub mod hda;
 pub mod image;
 #[cfg(feature = "unlock")]
 mod log_store;

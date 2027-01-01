@@ -8,6 +8,7 @@ use crate::{
     output::{Output, Trace},
     policy, rebar, terminal,
 };
+use alloc::string::String;
 use alloc::vec::Vec;
 use cmp40_efi_core::{
     allocation::HighSlots,
@@ -20,6 +21,7 @@ use cmp40_efi_core::{
     timer::{self, Rtc},
     transaction::{self, reg, Io, Transaction},
 };
+use core::fmt::Write as _;
 use uefi::{boot, Handle, Status};
 
 struct RunOptions {
@@ -27,6 +29,18 @@ struct RunOptions {
     rebar: bool,
     fuse: Option<Profile>,
     devid_swap: bool,
+    /// True when `\EFI\40HX\AUDIO.CFG` opts in to the merged HDA audio step.
+    audio: bool,
+}
+
+/// Audio section accumulated across the unlock steps and appended to
+/// `\EFI\40HX\HDAEXP.TXT` at the end of a successful run.
+struct AudioState {
+    targets: usize,
+    phase1: &'static str,
+    pcfg1_id: u32,
+    result: &'static str,
+    text: String,
 }
 
 #[derive(Clone, Copy)]
@@ -132,6 +146,7 @@ fn entry_variant(image: ComputeImage) -> Status {
     // when both binaries retain the same shared Fuse logging code.
     crate::cprintln!("{}", image.fuse_banner);
     let devid_swap = full && policy::devid_swap_requested();
+    let audio_unlock = full && policy::audio_requested();
     let display = if full {
         policy::display_requested(devid_swap)
     } else {
@@ -142,6 +157,7 @@ fn entry_variant(image: ComputeImage) -> Status {
         rebar: rebar_requested,
         fuse: full.then_some(Profile::Standard),
         devid_swap,
+        audio: audio_unlock,
     };
     // Resolve all targets without any writes. No-device QEMU exits here.
     let mut gpus = match Pci::discover_all() {
@@ -328,6 +344,17 @@ fn run(
     *gpu_attempted = true;
     let total = gpus.len();
     let mut slots = HighSlots::new();
+    let mut audio = options.audio.then(|| {
+        let mut text = crate::hda::merged_header();
+        let _ = writeln!(text, "NVIDIA_DISPLAY_TARGETS={total}");
+        AudioState {
+            targets: total,
+            phase1: "NOT_RUN",
+            pcfg1_id: 0,
+            result: "NOT_RUN",
+            text,
+        }
+    });
     for (index, (pci, iommu)) in gpus.iter_mut().zip(iommu_sessions).enumerate() {
         if total > 1 {
             output.checkpoint(format_args!(
@@ -340,7 +367,16 @@ fn run(
                 pci.bdf.function
             ))?;
         }
-        unlock_one(pci, iommu, &mut slots, output, &options, image)?;
+        unlock_one(pci, iommu, &mut slots, output, &options, image, &mut audio)?;
+    }
+    if let Some(mut state) = audio {
+        let _ = writeln!(
+            state.text,
+            "\nEXPOSE_SUMMARY targets={} unlock_state=ok result={}",
+            state.targets, state.result
+        );
+        output.write(format_args!("CMPUNLOCKER-AUDIO: RESULT {}\n", state.result))?;
+        crate::hda::commit_log(&state.text);
     }
     output.checkpoint(format_args!("CMPUNLOCKER: HANDOFF_READY {:?}\n", control))
 }
@@ -352,6 +388,7 @@ fn unlock_one(
     output: &mut Output,
     options: &RunOptions,
     image: ComputeImage,
+    audio: &mut Option<AudioState>,
 ) -> Result<(), Status> {
     let control = image.control;
     let trace = Trace::new()?;
@@ -376,6 +413,21 @@ fn unlock_one(
     let fuse_gates = options
         .fuse
         .map(|profile| fuse::capture_gates(&mut io.mmio, profile));
+    // Audio phase 1: 30HX-style gates + the single volatile write, before any
+    // unlock transaction.
+    if let Some(state) = audio.as_mut() {
+        if state.targets == 1 {
+            let (tag, id) = crate::hda::expose_phase1(pci, &mut state.text);
+            state.phase1 = tag;
+            state.pcfg1_id = id;
+        } else {
+            let _ = writeln!(
+                state.text,
+                "ACTION: SKIPPED_TARGETS need exactly one NVIDIA display target; no write performed."
+            );
+            state.phase1 = "SKIPPED_TARGETS";
+        }
+    }
     let mut txn = Transaction::new();
     // Retain even a preparation/checkpoint failure's captured observations.
     let native_result = (|| {
@@ -458,6 +510,26 @@ fn unlock_one(
         output.checkpoint(format_args!(
             "CMPUNLOCKER-REBAR: SKIPPED no effective opt-in; stock BARs retained\n"
         ))?;
+    }
+    // Audio phase 2: after the unlock (transaction + fuse + rebar) is done,
+    // re-check function 1 and assign its BAR inside an extended bridge window.
+    if let Some(state) = audio.as_mut() {
+        if state.targets == 1 {
+            if matches!(state.phase1, "WROTE" | "ALREADY_VISIBLE") {
+                state.result =
+                    crate::hda::phase2_after_unlock(pci, state.pcfg1_id, &mut state.text);
+            } else {
+                let _ = writeln!(
+                    state.text,
+                    "RESULT: {} (phase2 skipped: gates not met)",
+                    state.phase1
+                );
+                state.result = state.phase1;
+            }
+        } else {
+            let _ = writeln!(state.text, "RESULT: SKIPPED_TARGETS");
+            state.result = "SKIPPED_TARGETS";
+        }
     }
     Ok(())
 }
