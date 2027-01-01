@@ -339,13 +339,19 @@ access and a working recovery boot entry available.
 
 ### Get a picture on one monitor
 
-The default display path uses the unmodified Option ROM extracted in memory
-from the retail ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS` VBIOS (same CG161P Rev.
-2.00 PCB). Download it manually from
+The default display profile uses a software copy of the ASUS
+`DUAL-RTX2070-O8G-EVO-V2-D2IS` Option ROM (same CG161P Rev. 2.00 PCB).
+Download the original VBIOS from
 [TechPowerUp VGA BIOS #222744](https://www.techpowerup.com/vgabios/222744/222744)
 ([direct `.rom` download](https://www.techpowerup.com/vgabios/222744/222744.rom)).
-The profile enables native J1 DisplayPort, J1 DP++ (passive DP to HDMI), J5
-output, 0dB fan stop and automatic PCIe Gen1/Gen2/Gen3 switching. It also
+For native DisplayPort on J1, the installer selects DP level table 0, as in
+V19 and V19 DP++. The RTX 2070 DP++ entry for passive DP to HDMI adapters
+stays intact. J5 uses single-link HDMI-A signaling through the physical
+DVI-D socket. Use a passive DVI-D to HDMI adapter. Do not rely on dual-link
+DVI modes with this profile.
+
+The profile retains the RTX 2070 settings for 0dB fan stop and automatic
+PCIe Gen1/Gen2/Gen3 switching. It also
 unlocks **Temperature Limit**, voltage monitoring and control, and the
 voltage/frequency **Curve Editor** in MSI Afterburner. These controls work
 without [cmp-voltage](https://github.com/Cyridd/cmp-voltage).
@@ -359,8 +365,9 @@ without [cmp-voltage](https://github.com/Cyridd/cmp-voltage).
 2. Download `222744.rom` (ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS`, SHA-256
    `ad8495fd3b7589627e8a16d4308381ef3f9b045314cf6e2007db419ec1e24e3b`) and keep
    it outside the package folder.
-3. Run **40HXInstaller** as Administrator. Select **ASUS video outputs (RTX
-   2070 VBIOS)**. Leave DEVID clear, even after a swap. Leave both GSP boxes
+3. Run **40HXInstaller** as Administrator. To upgrade an existing display
+   profile, [restore it first](#roll-back-the-display-profile). Select
+   **ASUS RTX 2070 profile**. Leave DEVID clear, even after a swap. Leave both GSP boxes
    unchecked to keep the current setting. If the default CPU-RM mode fails,
    select **Enable GSP only for CPU-RM errors** to the right of the ASUS option.
    Click **Install selected**, then **Select ROM…** and choose `222744.rom`.
@@ -373,10 +380,14 @@ without [cmp-voltage](https://github.com/Cyridd/cmp-voltage).
    or [restore the previous settings](#roll-back-the-display-profile).
 
 The installer verifies `222744.rom` (1,047,040 bytes) or its extracted
-328,192-byte Option ROM in memory without Python. On hardware, this retail
-Option ROM override was verified on Linux with a 36-SM ASUS CMP 40HX swapped to
-`1F07` (cold boot, GSP on and off, J1 DP++ output, automatic Gen3 scaling).
-Hardware testing with `222744.rom` on `1F06` and stock `1F0B` remains pending.
+328,192-byte Option ROM, prepares the override in memory and checks the
+result against SHA-256
+`4be920583b1e8b65fb6221968c264bc7458341a24dd65b9a50bf0a561107ee74`.
+It also accepts this exact prepared image. The source file stays unchanged.
+The earlier Linux test on a 36-SM card swapped to `1F07` used the unmodified
+retail image. Physical output with the new J1 and J5 settings still needs
+testing.
+
 The GUI also accepts a supported original ASUS CMP 40HX dump or V19 image
 as a fallback. It asks for separate confirmation because legacy V19 disables
 GSP and changes HDCP settings. Use the CLI for other legacy modes.

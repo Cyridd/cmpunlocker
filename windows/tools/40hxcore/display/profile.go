@@ -68,7 +68,7 @@ func ValidImage(image []byte) bool {
 }
 
 func ValidRTX2070Image(image []byte) bool {
-	return rtx2070ImageDigest(image) == rtx2070SHA256
+	return rtx2070ImageDigest(image) == rtx2070DisplaySHA256
 }
 
 // The backup identifies the base V19, including when the standalone DP++
@@ -116,9 +116,9 @@ func (d Device) validateImage(image []byte, mode Mode) (string, error) {
 	}
 	if mode.IsRTX2070() {
 		if !ValidRTX2070Image(image) {
-			return "", errors.New("expected the verified 328192-byte ASUS RTX 2070 EVO V2 Option ROM")
+			return "", errors.New("expected the verified ASUS RTX 2070 J1 DP and J5 HDMI-A software image")
 		}
-		return rtx2070SHA256, nil
+		return rtx2070DisplaySHA256, nil
 	}
 	base, plus := baseV19(imageDigest(image))
 	if mode.IsDPPlus() && !plus {
@@ -307,7 +307,7 @@ func (d Device) applyMode(store Store, image []byte, mode Mode, setPolicy func(b
 		if mode == RTX2070VBIOSOnly {
 			previous["$profile"] = []byte("rtx2070-vbios-only")
 		}
-		previous["$vbios"] = []byte(rtx2070SHA256)
+		previous["$vbios"] = []byte(rtx2070DisplaySHA256)
 	} else if digest, _ := baseV19(imageDigest(image)); digest != "" && digest != v19SHA256 {
 		previous["$vbios"] = []byte(digest)
 	}
@@ -384,7 +384,9 @@ func readBackup(store Store) (*displayBackup, error) {
 	if value, ok := previous["$vbios"]; ok {
 		record.digest = string(value)
 		if record.mode.IsRTX2070() {
-			if record.digest != rtx2070SHA256 {
+			// Older installations recorded the retail image. Each backup must
+			// still match its own exact image during status checks and restore.
+			if record.digest != rtx2070SHA256 && record.digest != rtx2070DisplaySHA256 {
 				return nil, errors.New("invalid display backup image digest")
 			}
 		} else if !knownV19(record.digest) {

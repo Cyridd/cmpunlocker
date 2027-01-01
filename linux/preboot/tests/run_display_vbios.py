@@ -189,10 +189,24 @@ class DisplayVbiosTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             data = out_bin.read_bytes()
             self.assertEqual(len(data), 328192)
+            patcher = self.mod._load_patch_vbios()
+            original = patcher.extract_rtx2070_optrom(rtx_rom.read_bytes())
             self.assertEqual(
-                hashlib.sha256(data).hexdigest(),
+                hashlib.sha256(original).hexdigest(),
                 "a8285770f7596da6aa0aa517580e2ed4a563fa44024852f6d24dbe468741ca8a",
             )
+            self.assertEqual(
+                hashlib.sha256(data).hexdigest(),
+                "4be920583b1e8b65fb6221968c264bc7458341a24dd65b9a50bf0a561107ee74",
+            )
+            self.assertEqual(patcher.patch_vbios(original, "rtx2070"), data)
+            self.assertEqual(patcher.patch_vbios(data, "rtx2070"), data)
+            self.assertEqual(
+                [i for i, (a, b) in enumerate(zip(original, data)) if a != b],
+                [0x53DD, 0x53DF, 0x53E0, 0x55AC, 0x6128, 0xF3FF],
+            )
+            for _, start, end in patcher.RTX2070_SEGMENTS:
+                self.assertEqual(sum(data[start:end]) & 0xff, 0)
             conf = out_conf.read_text(encoding="utf-8")
             self.assertIn("options nvidia NVreg_EnableGpuFirmware=1\n", conf)
             self.assertIn(

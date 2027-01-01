@@ -519,13 +519,19 @@ downloaded separately from
   `ad8495fd3b7589627e8a16d4308381ef3f9b045314cf6e2007db419ec1e24e3b`
 - Extracted Option ROM SHA-256 (`328,192` bytes):
   `a8285770f7596da6aa0aa517580e2ed4a563fa44024852f6d24dbe468741ca8a`
+- Generated software override SHA-256 (`328,192` bytes):
+  `4be920583b1e8b65fb6221968c264bc7458341a24dd65b9a50bf0a561107ee74`
 
-Because this retail Option ROM already contains native J1 DisplayPort, J1 DP++
-TMDS, J5 connectors, calibrated PHY tables, 0dB fan policy, and the `LPWR_PCIE`
-Gen3 table (`byte8 = 0xf8`), the generated `/etc/modprobe.d/` configuration is
-minimal — GSP enabled (`NVreg_EnableGpuFirmware=1`), no extra display
-`RegistryDwords`, and no `NVreg_EnablePCIeGen3=1` / `RMPcieLinkSpeed=0x5` or
-manual `gen3.sh` retrain required. **Never flash this image to SPI.**
+The generator selects DP level table 0 for native J1 DisplayPort, as in V19
+and V19 DP++. It keeps J1 DP++ and configures J5 as single-link HDMI-A for
+a passive DVI-D to HDMI adapter. It recalculates the first segment checksum
+and verifies the software copy. The source file, 0dB fan policy and
+`LPWR_PCIE` Gen3 table (`byte8 = 0xf8`) stay unchanged.
+
+The default configuration enables GSP (`NVreg_EnableGpuFirmware=1`). It
+omits the extra display `RegistryDwords`, `NVreg_EnablePCIeGen3=1` and
+`RMPcieLinkSpeed=0x5`. The retail PCIe table handles link speed changes
+without a manual `gen3.sh` retrain. **Never flash this image to SPI.**
 
 ```bash
 python3 linux/preboot/display_vbios.py \
@@ -550,9 +556,10 @@ passive J1 DP++ using a stock CMP 40HX dump) remain available as a fallback.
 Note that kernel command line parameters override `/etc/modprobe.d/` for the
 same module parameter. Install the firmware file under
 `/lib/firmware/nvidia/cmp40hx/` and the modprobe file under `/etc/modprobe.d/`
-(rebuild the initramfs if `nvidia` is loaded from it). Verified on hardware
-with a 36-SM ASUS CMP 40HX (`0x1f07` swap); 34-SM (`0x1f06`) and stock `0x1f0b`
-boards share the CG161P PCB but remain untested with this retail ROM. See
+(rebuild the initramfs if `nvidia` is loaded from it). The earlier test
+with a 36-SM ASUS CMP 40HX (`0x1f07` swap) used the unmodified retail
+Option ROM. Physical output with the new J1 and J5 settings still needs
+testing. See
 [`docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md`](../../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md)
 for board details and measurements.
 

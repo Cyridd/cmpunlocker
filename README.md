@@ -172,11 +172,13 @@ the current FULL EFI and the ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS` VBIOS from
 [TechPowerUp #222744](https://www.techpowerup.com/vgabios/222744/222744).
 Keep a second GPU and a recovery boot entry available.
 
-In **40HXInstaller**, select **ASUS video outputs (RTX 2070 VBIOS)**, click
-**Install selected** and choose `222744.rom`. The installer verifies the file
-and applies the image in software. Never flash it. This profile supports
-native J1 DisplayPort, passive DP to HDMI on J1 and J5 output. The VBIOS
-defines the PCIe speed for each GPU power state independently of ASPM.
+In **40HXInstaller**, select **ASUS RTX 2070 profile**, click **Install
+selected** and choose `222744.rom`. The Windows and Linux tools prepare a
+software copy with V19 signal levels for native DisplayPort on J1. They keep
+J1 DP++ for passive DP to HDMI adapters and configure J5 as HDMI-A for a
+passive DVI-D to HDMI adapter. These changes still need hardware testing.
+Never flash the image. The RTX 2070 VBIOS defines the PCIe speed for each
+GPU power state independently of ASPM.
 
 `P8 (Gen1) <-> P5 (Gen2) <-> P3/P0 (Gen3)`
 

@@ -193,8 +193,8 @@ def main(argv: list[str] | None = None) -> int:
         choices=("rtx2070", "v19", "dpplus", "v17", "v16"),
         default="rtx2070",
         help=(
-            "VBIOS display profile: rtx2070 (default, unmodified ASUS RTX 2070 EVO V2 Option ROM "
-            "with minimal modprobe config), or legacy stock-ROM profiles v19/dpplus/v17/v16"
+            "VBIOS display profile: rtx2070 (default, ASUS RTX 2070 EVO V2 with J1 DP/DP++ "
+            "and J5 HDMI-A), or legacy stock-ROM profiles v19/dpplus/v17/v16"
         ),
     )
     ap.add_argument(

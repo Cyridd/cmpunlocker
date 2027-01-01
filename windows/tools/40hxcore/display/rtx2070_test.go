@@ -3,6 +3,7 @@ package display
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,6 +26,42 @@ func TestRTX2070MinimalProfileAndRollback(t *testing.T) {
 	if len(opt) != RTX2070Size || !ValidRTX2070Image(opt) {
 		t.Fatalf("unexpected Option ROM size=%d valid=%v", len(opt), ValidRTX2070Image(opt))
 	}
+	original := raw[0x28600 : 0x28600+RTX2070Size]
+	if rtx2070ImageDigest(original) != rtx2070SHA256 || ValidRTX2070Image(original) {
+		t.Fatal("retail input changed or passed as the prepared image")
+	}
+	fromOption, err := PrepareRTX2070(original)
+	if err != nil || !bytes.Equal(fromOption, opt) {
+		t.Fatal("full and extracted inputs differ", err)
+	}
+	expected := bytes.Clone(original)
+	expected[0x53dd], expected[0x53df], expected[0x53e0] = 0x10, 0x02, 0
+	expected[0x55ac], expected[0x6128], expected[0xf3ff] = 0x61, 0, 0xfc
+	if !bytes.Equal(opt, expected) {
+		t.Fatal("unexpected changes outside J5, J1 level selection and ROM[0] checksum")
+	}
+	t.Run("retail backup", func(t *testing.T) {
+		store := testStore()
+		backup, err := json.Marshal(map[string][]byte{
+			"$profile": []byte("rtx2070-vbios-only"),
+			"$vbios":   []byte(rtx2070SHA256),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.values[Backup] = backup
+		store.values["vbios"] = opt
+		if Stock.CheckRegistry(store) == nil || Stock.Restore(store) == nil || store.writes != 0 {
+			t.Fatal("old backup accepted the new override")
+		}
+		store.values["vbios"] = original
+		if err := Stock.CheckRegistry(store); err != nil {
+			t.Fatal(err)
+		}
+		if err := Stock.Restore(store); err != nil || store.values[Backup] != nil || store.values["vbios"] != nil {
+			t.Fatal("failed to restore the previous retail profile", err)
+		}
+	})
 	opt2, err := PrepareRTX2070(opt)
 	if err != nil || !bytes.Equal(opt, opt2) {
 		t.Fatalf("PrepareRTX2070 on already-extracted Option ROM failed: %v", err)
@@ -83,6 +120,12 @@ func TestRTX2070MinimalProfileAndRollback(t *testing.T) {
 			if err != nil || gotMode != tc.mode {
 				t.Fatalf("RegistryMode: got (%v, %v), want %v", gotMode, err, tc.mode)
 			}
+			store.values["vbios"] = original
+			before := store.writes
+			if tc.device.CheckRegistry(store) == nil || tc.device.Restore(store) == nil || store.writes != before {
+				t.Fatal("new backup accepted the previous retail image")
+			}
+			store.values["vbios"] = opt
 			if err := tc.device.Restore(store); err != nil {
 				t.Fatal(err)
 			}

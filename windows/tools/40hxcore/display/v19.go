@@ -21,9 +21,8 @@ var rtx2070Segments = [...]struct{ start, end int }{
 	{0x0F400, 0x20200},
 }
 
-// PrepareRTX2070 extracts and verifies the unmodified 328,192-byte Option ROM
-// from the retail ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS dump (222744.rom) or an
-// already-extracted Option ROM. Never modifies any bytes.
+// PrepareRTX2070 accepts the pinned ASUS dump, its Option ROM or the exact
+// prepared image. Only the software copy gets the J5 and J1 changes.
 func PrepareRTX2070(data []byte) ([]byte, error) {
 	var rom []byte
 	switch len(data) {
@@ -48,18 +47,27 @@ func PrepareRTX2070(data []byte) ([]byte, error) {
 		return nil, errors.New("expected PCI 10de:1f07 in RTX 2070 Option ROM")
 	}
 	for i, seg := range rtx2070Segments {
-		var sum byte
-		for _, b := range rom[seg.start:seg.end] {
-			sum += b
-		}
-		if sum != 0 {
+		if sum8(rom[seg.start:seg.end]) != 0 {
 			return nil, fmt.Errorf("RTX 2070 Option ROM segment %d checksum failed", i)
 		}
 	}
-	if rtx2070ImageDigest(rom) != rtx2070SHA256 {
+	switch rtx2070ImageDigest(rom) {
+	case rtx2070DisplaySHA256:
+		return bytes.Clone(rom), nil
+	case rtx2070SHA256:
+		image := bytes.Clone(rom)
+		if err := applyBlocks(image, rtx2070DisplayEdits[:]); err != nil {
+			return nil, err
+		}
+		first := rtx2070Segments[0]
+		image[first.end-1] = -sum8(image[first.start : first.end-1])
+		if !ValidRTX2070Image(image) {
+			return nil, errors.New("unexpected RTX 2070 display image SHA-256")
+		}
+		return image, nil
+	default:
 		return nil, errors.New("unexpected RTX 2070 Option ROM SHA-256")
 	}
-	return bytes.Clone(rom), nil
 }
 
 func stockROM(data []byte) ([]byte, error) {
@@ -138,7 +146,7 @@ func PrepareDPPlus(data []byte) ([]byte, error) {
 	return image, nil
 }
 
-func applyEdits(image []byte, edits []romEdit, firstOnly bool) error {
+func applyBlocks(image []byte, edits []romEdit) error {
 	for _, edit := range edits {
 		at := image[edit.offset:]
 		if !bytes.HasPrefix(at, []byte(edit.before)) {
@@ -146,12 +154,24 @@ func applyEdits(image []byte, edits []romEdit, firstOnly bool) error {
 		}
 		copy(at, edit.after)
 	}
+	return nil
+}
+
+func sum8(data []byte) byte {
+	var sum byte
+	for _, b := range data {
+		sum += b
+	}
+	return sum
+}
+
+func applyEdits(image []byte, edits []romEdit, firstOnly bool) error {
+	if err := applyBlocks(image, edits); err != nil {
+		return err
+	}
 	for i, segment := range v19Segments {
 		data := image[segment.start:segment.end]
-		var sum byte
-		for _, b := range data[:len(data)-1] {
-			sum += b
-		}
+		sum := sum8(data[:len(data)-1])
 		if i == 0 || !firstOnly && (i == 2 || i == 3) {
 			data[len(data)-1] = -sum
 		}

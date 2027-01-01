@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Generate the Windows installer's offline V19 edit table without reading any ROM."""
+"""Generate the Windows installer's display edit tables without reading any ROM."""
 from pathlib import Path
 
 import patch_vbios as vbios
@@ -41,6 +41,13 @@ def generate() -> str:
     lines.extend(["}", "", "var dpPlusByV19 = map[string]string{"])
     for base, digest in vbios.DPPLUS_BY_V19.items():
         lines.append(f'\t"{base}": "{digest}",')
+    lines.extend(["}", "", f'const rtx2070DisplaySHA256 = "{vbios.RTX2070_DISPLAY_SHA256}"',
+                  "", "var rtx2070DisplayEdits = [...]romEdit{"])
+    for offset, before, after, label in vbios.RTX2070_DISPLAY_EDITS:
+        old, new = bytes.fromhex(before), bytes.fromhex(after)
+        if not old or len(old) != len(new) or not 0 <= offset < vbios.RTX2070_SEGMENTS[0][2] - len(old):
+            raise ValueError(f"Invalid RTX 2070 edit at {offset:#x}")
+        lines.append(f'\t{{0x{offset:05x}, {go_bytes(old)}, {go_bytes(new)}, "{label}"}},')
     return "\n".join(lines + ["}", ""])
 
 

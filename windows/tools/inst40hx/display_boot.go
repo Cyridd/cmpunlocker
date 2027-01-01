@@ -98,7 +98,7 @@ func readDisplayProfile(path, action string) ([]byte, error) {
 		return v19, nil
 	}
 	if rtx, err := display.PrepareRTX2070(image); err == nil {
-		fmt.Printf("[Display] Verified retail RTX 2070 EVO V2 Option ROM in memory, SHA-256=%x\n", sha256.Sum256(rtx))
+		fmt.Printf("[Display] Verified RTX 2070 software image (J1 DP level table 0, DP++, J5 HDMI-A), SHA-256=%x\n", sha256.Sum256(rtx))
 		return rtx, nil
 	}
 	if action == displayNoGSP || action == displayEnableGSP {

@@ -54,8 +54,12 @@ REV. 2.00 (original `10de:1f0b`, `SUBSYS_88041043`) with J5 or J1 populated
 and the current FULL EFI. Keep a backup GPU and a working recovery boot
 entry in case of a black screen.
 
-The profile enables J1 DisplayPort, passive DP to HDMI on J1, J5 output,
-and 0dB fan stop. The ASUS RTX 2070 VBIOS defines the PCIe speed for each GPU
+The RTX 2070 software profile selects V19 signal levels for native J1
+DisplayPort and keeps J1 DP++ for passive DP to HDMI adapters. It configures
+J5 as HDMI-A for a passive DVI-D to HDMI adapter. The profile no longer
+advertises dual-link DVI on J5. Physical output with these settings still
+needs testing. The profile retains 0dB fan stop.
+The ASUS RTX 2070 VBIOS defines the PCIe speed for each GPU
 power state, with ASPM either on or off.
 
 `P8 (Gen1) <-> P5 (Gen2) <-> P3/P0 (Gen3)`
@@ -70,13 +74,14 @@ is optional with this profile.
 2. Download `222744.rom` for ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS` from
    [TechPowerUp VGA BIOS #222744](https://www.techpowerup.com/vgabios/222744/222744).
    Save it outside the package folder. **Never flash this image.**
-3. Select **ASUS video outputs (RTX 2070 VBIOS)** and leave DEVID clear.
+3. If a display profile is already active, click **Restore display settings**
+   before upgrading it. Select **ASUS RTX 2070 profile** and leave DEVID clear.
    CPU-RM is the default, with GSP off. Leave both boxes unchecked to keep
    the current policy. Select **Enable GSP only for CPU-RM errors** on the
    right if CPU-RM fails. **Disable GSP (off by default)** overrides a
    previous GSP setting.
    Click **Install selected**, then **Select ROM…** and choose `222744.rom`.
-   The installer verifies its SHA-256 and extracts the Option ROM in memory.
+   The installer verifies the source and the prepared J1/J5 image in memory.
 4. Wait for **Status rescan complete** and check the log for errors.
    Shut down fully. Connect one monitor to J1 (DisplayPort) or J5 (passive
    DVI-D to HDMI adapter), select that input and boot through **40HX Unlock**.

@@ -15,10 +15,18 @@ EXPECTED_LEN = 0x4FE00  # 327,168 bytes
 RTX2070_OPTROM_LEN = 0x50200  # 328,192 bytes
 RTX2070_FULL_SHA256 = "ad8495fd3b7589627e8a16d4308381ef3f9b045314cf6e2007db419ec1e24e3b"
 RTX2070_OPTROM_SHA256 = "a8285770f7596da6aa0aa517580e2ed4a563fa44024852f6d24dbe468741ca8a"
+RTX2070_DISPLAY_SHA256 = "4be920583b1e8b65fb6221968c264bc7458341a24dd65b9a50bf0a561107ee74"
 RTX2070_SEGMENTS = [
     ("ROM[0]", 0x00000, 0x0F400),
     ("ROM[1]", 0x0F400, 0x20200),
 ]
+# Keep the retail connector numbering and routing. J5 uses I2C3 and HPD_A.
+# J1 already has the V19 level tables and a separate DP++ TMDS entry.
+RTX2070_DISPLAY_EDITS = (
+    (0x53D9, "324f040130006204", "324f040110000200", "J5 DCB[7] single-link HDMI"),
+    (0x55AC, "31140000", "61140000", "J5 connector[4] HDMI-A"),
+    (0x6128, "01", "00", "J1 DP_INFO target[3] level table"),
+)
 EXPECTED_STOCK_SHA256 = "980b52f4220b63acab1f8d34ef018157c16a293402711a6a98cebf215ea9a7b4"
 EXPECTED_V17_SHA256 = "6cf7c283cc58fcd564076a9f3056d0814d0e6f75c3431ab71ff6cd76ff32643a"
 EXPECTED_V19_SHA256 = "dfe7ed94af32ba160c79ca43cbbfd66d9cb77dbb5741d1772b27299b0f838e84"
@@ -181,9 +189,23 @@ def extract_rtx2070_optrom(data: bytes) -> bytes:
     return bytes(data)
 
 
+def rtx2070_image(data: bytes) -> bytearray:
+    """Prepare the J5 HDMI-A and J1 DP software override for the verified ASUS ROM."""
+    if len(data) == RTX2070_OPTROM_LEN and hashlib.sha256(data).hexdigest() == RTX2070_DISPLAY_SHA256:
+        return bytearray(data)
+    image = bytearray(extract_rtx2070_optrom(data))
+    for offset, before, after, label in RTX2070_DISPLAY_EDITS:
+        patch_block(image, offset, before, after, label)
+    _, start, end = RTX2070_SEGMENTS[0]
+    fix_sum8(image, start, end)
+    if hashlib.sha256(image).hexdigest() != RTX2070_DISPLAY_SHA256:
+        raise ValueError("Unexpected RTX 2070 display image SHA-256")
+    return image
+
+
 def patch_vbios(stock_bytes: bytes, profile: str = "v19") -> bytearray:
     if profile == "rtx2070":
-        return bytearray(extract_rtx2070_optrom(stock_bytes))
+        return rtx2070_image(stock_bytes)
     if profile == "dpplus":
         return dpplus_image(patch_vbios(stock_bytes))
     if profile not in ("v16", "v17", "v19"):
@@ -409,7 +431,7 @@ def main() -> int:
         "--profile",
         choices=("rtx2070", "v19", "dpplus", "v17", "v16"),
         default="v19",
-        help="Use rtx2070 for ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS (222744.rom, recommended), v19 for stock dump J1 DP/J5 HDMI, dpplus for stock dump J1 DP++",
+        help="Use rtx2070 for ASUS 222744.rom (J1 DP/DP++ and J5 HDMI-A), v19 for stock dump J1 DP/J5 HDMI, dpplus for stock dump J1 DP++",
     )
     ap.add_argument(
         "--pure-dvid",

@@ -148,3 +148,11 @@ var dpPlusByV19 = map[string]string{
 	"dfe7ed94af32ba160c79ca43cbbfd66d9cb77dbb5741d1772b27299b0f838e84": "8664544fdca8c0f7212a1a8a8cbef1bbb3e93b5a46b99ae410ea3ca595e6e4d9",
 	"b295b4acd7bfca82d3da5f86e55f896d4733e609009b1d0aa371d856c5355aec": "468425115652b02dbedd3ffeee053b74351da4e2fd4f9ec3e709f058946e2ad7",
 }
+
+const rtx2070DisplaySHA256 = "4be920583b1e8b65fb6221968c264bc7458341a24dd65b9a50bf0a561107ee74"
+
+var rtx2070DisplayEdits = [...]romEdit{
+	{0x053d9, "\x32\x4f\x04\x01\x30\x00\x62\x04", "\x32\x4f\x04\x01\x10\x00\x02\x00", "J5 DCB[7] single-link HDMI"},
+	{0x055ac, "\x31\x14\x00\x00", "\x61\x14\x00\x00", "J5 connector[4] HDMI-A"},
+	{0x06128, "\x01", "\x00", "J1 DP_INFO target[3] level table"},
+}
