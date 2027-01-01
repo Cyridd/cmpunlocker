@@ -77,16 +77,26 @@ chmod +x ./nvflash
 sudo ./nvflash --list
 ```
 
-Check the adapter list and identify the CMP 40HX. If more than one NVIDIA adapter is listed, use the index shown by NVFlash for the CMP, for example:
+Check the adapter list and identify the CMP 40HX. Do not assume index 0 is the CMP. If more than one NVIDIA adapter is listed, record the index that NVFlash assigns to the CMP.
+
+NVFlash may require the NVIDIA kernel modules to be unloaded before it can read the ROM. Only do this while the CMP is **not** driving your active desktop, and keep the recovery GPU, text console or SSH session available. Close GPU workloads first. After noting the adapter index, unload the driver modules:
 
 ```bash
-sudo ./nvflash -i0 --save cmp40hx-stock.rom
+sudo rmmod nvidia_drm nvidia_modeset nvidia_uvm nvidia
 ```
 
-Replace `0` with the actual CMP adapter index from `--list`. If only one NVIDIA adapter is listed, use:
+If any module reports that it is in use, stop and identify the process or use a recovery boot; do not force-remove modules.
+
+For a system with one NVIDIA adapter:
 
 ```bash
 sudo ./nvflash --save cmp40hx-stock.rom
+```
+
+For a system with more than one adapter, replace `0` with the actual CMP index from `--list`:
+
+```bash
+sudo ./nvflash -i0 --save cmp40hx-stock.rom
 ```
 
 The save command is intended to read the current ROM into a file. Verify that the command succeeds and that the file is non-empty:
@@ -363,14 +373,20 @@ rd.driver.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau
 
 If NVIDIA kernel modules are explicitly included in the initramfs, remove them from that image as well. The pre-driver README specifically warns that blacklisting `nvidia` alone may be insufficient on GRID/vGPU hosts; include `nvidia_vgpu_vfio` where that component is installed, and keep the vGPU manager and guests stopped.
 
-Boot the temporary entry using the recovery GPU or text console. Confirm that the blacklist was applied and the CMP is not bound:
+Boot the temporary entry using the recovery GPU or text console. Re-identify the GPU and set its BDF for this shell; variables from the previous boot do not persist:
 
 ```bash
+lspci -Dnn -d 10de:1f0b
+export GPU=0000:03:00.0
+DEV="/sys/bus/pci/devices/$GPU"
+
 cat /proc/cmdline
 readlink "$DEV/driver"
 test ! -d /sys/module/nvidia && echo "NVIDIA module is not loaded"
 test ! -L "$DEV/driver" && echo "CMP is unbound"
 ```
+
+Replace the example BDF with the CMP address shown by your system. Both tests must pass.
 
 Both `test` checks must pass. If a driver path is printed, or NVIDIA is already loaded, stop. The helper does not detach or reset an initialized GPU.
 
