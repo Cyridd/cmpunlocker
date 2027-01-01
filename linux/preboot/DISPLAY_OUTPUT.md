@@ -347,6 +347,18 @@ The display hardware unlock must run **before the first proprietary NVIDIA probe
 
 The display path is opt-in and restricted to subsystem `1043:8804`. The unlock is not the same thing as loading the V19 software VBIOS; both steps are required.
 
+**Recommended first validation:** use a temporary boot entry that keeps the CMP unbound, perform the manual one-shot sequence in section 7, verify all four sysfs values, unload `cmp40_preboot`, and only then load NVIDIA. This reproduces the critical driver handoff order recorded in the hardware report.
+
+For a temporary boot entry, prevent NVIDIA and nouveau from binding to the CMP. On systems where initramfs module options are honoured, use:
+
+```text
+modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau
+```
+
+For dracut-based initramfs, the pre-driver README also calls out `rd.driver.blacklist=...`; if NVIDIA is explicitly bundled into the initramfs, remove it from that image as well. If the CMP is still driver-owned after boot, or `/sys/module/nvidia` exists, do not run the unlock helper. Keep a second GPU or text console for the host.
+
+**Important limitation of the current automatic hook:** the generic initramfs wrappers in this repository leave `cmp40_preboot` loaded after a successful return. The published end-to-end display test explicitly unloaded the one-shot helper before NVIDIA's first probe. Therefore the hook snippets below document the available early-initramfs integration mechanism, but the stock hook by itself is not a byte-for-byte reproduction of the tested driver handoff. Do not call automatic display activation universally validated. For the first hardware test, use the temporary driver blacklist and manual sequence so you can verify and unload the helper before loading NVIDIA.
+
 ### mkinitcpio
 
 This is the most directly documented path for Arch-family systems using mkinitcpio. The hook requires `base`, `systemd` and `modconf` in the `HOOKS` array.
