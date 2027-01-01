@@ -30,7 +30,8 @@ The guide does **not** claim Linux validation for J5 HDMI/DVI-D, passive J1 DP++
 
 - x86-64 Linux.
 - Matching kernel headers for every kernel you intend to boot.
-- `make`, a C compiler and the kernel's configured compiler toolchain.
+- `git`, `make`, a C compiler and the kernel's configured compiler toolchain.
+- `pciutils` (for `lspci` and `setpci`).
 - Python 3.11 or newer.
 - `zstd`.
 - The proprietary NVIDIA kernel driver and matching userspace stack. The tested version was `620.85.02`; the software binary registry override requires a driver supporting `NVreg_RegistryBinaryFilePerDevice` (620+).
@@ -39,10 +40,16 @@ The guide does **not** claim Linux validation for J5 HDMI/DVI-D, passive J1 DP++
 Package names vary by distribution. On Debian/Ubuntu, the base build tools and common dependencies are typically installed with:
 
 ```bash
-sudo apt install build-essential python3 zstd dkms "linux-headers-$(uname -r)"
+sudo apt install git build-essential python3 zstd pciutils dkms "linux-headers-$(uname -r)"
 ```
 
-Confirm that `python3 --version` reports 3.11 or newer. On Manjaro/Arch, install `base-devel`, `python` and `zstd` with pacman, plus the headers package that exactly matches the kernel selected for boot. DKMS is optional; do not install it if you plan to use the manual per-kernel module copy only.
+On Manjaro/Arch, install the common tools with pacman:
+
+```bash
+sudo pacman -S --needed git base-devel python zstd pciutils dkms
+```
+
+Also install the headers package that exactly matches the kernel selected for boot (for example, the matching `linux-headers` or `linux-lts-headers` package). DKMS is optional; omit it if you plan to use the manual per-kernel module copy only. Confirm that `python3 --version` reports 3.11 or newer.
 
 Check the environment:
 
@@ -76,7 +83,7 @@ The V19 path starts with a **stock VBIOS dump from the target CMP 40HX**. The pr
 
 ### Read-only backup with NVIDIA NVFlash on Linux
 
-The [TechPowerUp NVIDIA NVFlash page](https://www.techpowerup.com/download/nvidia-nvflash/) publishes a Linux build as well as Windows binaries. Use the x86-64 Linux binary on an x86-64 host. The download page documents the save operation as `nvflash --save backup.rom`. The Linux adapter-list, module-unload and save sequence is also described in this [community Linux NVFlash guide](https://github.com/cyclone-github/nvidia_vbios/blob/main/nvflash_how_to_linux.txt); this is community documentation, not an official NVIDIA procedure.
+The [TechPowerUp NVIDIA NVFlash page](https://www.techpowerup.com/download/nvidia-nvflash/) publishes a Linux build as well as Windows binaries. Use the x86-64 Linux binary on an x86-64 host. The save operation is `--save`; verify the available options in the `--help` output bundled with the exact release you download, because option syntax can vary between versions. The Linux adapter-list, module-unload and save sequence is also described in this [community Linux NVFlash guide](https://github.com/cyclone-github/nvidia_vbios/blob/main/nvflash_how_to_linux.txt); this is community documentation, not an official NVIDIA procedure.
 
 Extract the archive, enter the Linux x64 directory and make the executable runnable:
 
@@ -101,11 +108,13 @@ For a system with one NVIDIA adapter:
 sudo ./nvflash --save cmp40hx-stock.rom
 ```
 
-For a system with more than one adapter, replace `0` with the actual CMP index from `--list`:
+For a system with more than one adapter, replace `0` with the actual CMP index from `--list`. This commonly used Linux form is:
 
 ```bash
 sudo ./nvflash -i0 --save cmp40hx-stock.rom
 ```
+
+If the specific NVFlash build's help instead documents a long option, use the spelling shown by that build (for example, `--index=0`). Match the index to the CMP shown by `--list`; never assume adapter 0 is the card you intend to save.
 
 The save command is intended to read the current ROM into a file. Verify that the command succeeds and that the file is non-empty:
 
