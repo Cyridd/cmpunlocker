@@ -501,6 +501,9 @@ exports readiness via `/sys/module/cmp40_preboot/parameters/display_ready`.
 
 ### Software VBIOS override on Linux (NVIDIA 620+)
 
+For the full native J1 DisplayPort procedure, see the [Linux DisplayPort setup guide](DISPLAY_OUTPUT.md). It covers the stock `1F0B` V19 software-override test, the required pre-driver display flags, driver configuration, verification and rollback. The guide does not claim that the retail RTX 2070 ROM, DP++ or J5 output is validated on stock `1F0B`.
+
+
 Unlocking the display hardware alone leaves connectors unconfigured because the
 stock ASUS CMP 40HX VBIOS removes the display connector, GPIO, and DisplayPort
 tables. Proprietary NVIDIA Linux drivers with `NVreg_RegistryBinaryFilePerDevice`
