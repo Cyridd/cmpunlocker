@@ -193,6 +193,16 @@ reports HDMI through J5 with a passive DVI-D adapter and native DisplayPort
 through J1. The reported Windows modes include 4K at 60 Hz on both ports and
 4K at 95 Hz on J1. The DisplayPort tests at 120 and 144 Hz with DSC remain
 inconclusive.
+
+### Linux proprietary-driver result (2027-01-01)
+
+A separate Linux configuration has now produced a working desktop through the CMP 40HX's native J1 DisplayPort output on one ASUS CG161P REV. 2.00 board (`10de:1f0b`, `SUBSYS_88041043`). The confirmed mode was `1920x1080` in KDE Plasma Wayland on Manjaro `6.18.44-1-MANJARO`, using the proprietary NVIDIA `620.85.02` driver with GSP disabled.
+
+**This Linux test did not use the retail RTX 2070 VBIOS `222744` profile described above.** It used a V19 software Option-ROM override generated from the tested CMP 40HX stock dump and supplied through NVIDIA's per-device binary registry mechanism. No physical SPI VBIOS flash or OTP/fuse programming was performed.
+
+The same boot reached PCIe Gen3 **x8** (not x16) and passed a 256 MiB pinned CUDA DMA integrity test: H2D `5.802 GB/s`, D2H `6.329 GB/s`, with all `268435456` bytes verified. This is a one-board result; it does not establish 4K, high refresh, DSC, J5 output on Linux, compatibility with other PCB revisions, or a generic Linux installation procedure.
+
+See the [full Linux test report](docs/research/CMP40_LINUX_PROPRIETARY_DP.md) and the [redacted RM, PCIe and CUDA evidence](docs/research/evidence/cmp40hx-linux-dp-20270101/).
 See [issue #44](https://github.com/Cyridd/cmpunlocker/issues/44) and the
 [display notes](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md) for evidence and limits.
 
