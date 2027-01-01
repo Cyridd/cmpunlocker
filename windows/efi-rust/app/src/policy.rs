@@ -13,6 +13,28 @@ use uefi::{
 };
 
 #[cfg(feature = "unlock")]
+pub fn no_log_requested(options: UnlockOptions) -> bool {
+    if options.no_log {
+        return true;
+    }
+    let policy = protocol::<LoadedImage>(boot::image_handle()).and_then(|image| {
+        read_policy(
+            &image,
+            cstr16!("\\EFI\\40HX\\NOLOG.CFG"),
+            cmp40_efi_core::options::no_log_file_policy,
+        )
+    });
+    // A damaged policy or an I/O error must not silently resume ESP writes.
+    let disabled = !matches!(policy, Err(Status::NOT_FOUND) | Ok(Some(false)));
+    crate::cprintln!(
+        "CMPUNLOCKER-NOLOG: POLICY file={:?} disabled={}",
+        policy,
+        disabled
+    );
+    disabled
+}
+
+#[cfg(feature = "unlock")]
 pub fn rebar_requested() -> bool {
     let Ok(image) = protocol::<LoadedImage>(boot::image_handle()) else {
         return false;

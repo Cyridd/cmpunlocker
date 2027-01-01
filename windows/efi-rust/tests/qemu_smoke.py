@@ -24,6 +24,9 @@ FUSE_CASES = ["fuse-legacy-enabled", "fuse-legacy-disabled", "fuse-legacy-invali
               "fuse-display", "fuse-display-invalid", "fuse-display-optout",
               "fuse-display-2060s", "fuse-display-2070", "fuse-display-missing-swap",
               "fuse-display-swap-optout", "fuse-display-v1-swap"]
+ADAPTER_CASES = ["logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full", "no-log"]
+REBAR_CASES = ["rebar-enabled", "rebar-disabled", "rebar-invalid", "rebar-literal", "rebar-optout",
+               "rebar-other-volume", "rebar-trace", "rebar-no-log", "rebar-bad-nolog", "rebar-log-enabled"]
 
 
 def firmware(explicit, filename):
@@ -76,7 +79,7 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
     rebar_case = case.startswith("rebar-")
     fuse_case = case.startswith("fuse-")
     unlock = case in ("cpu-full-no-gpu", "cpu-zero-no-gpu") or rebar_case or fuse_case
-    adapter_case = case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full")
+    adapter_case = case in ADAPTER_CASES
     raw_case = case.startswith("raw-")
     entry_case = case.startswith("entrycheck")
     disk_image = None
@@ -85,7 +88,9 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
         fixture = next(path for path in binaries if path.name == "cmp40-fixture-rebar-policy.efi")
         copy(fixture, esp, "EFI/BOOT/BOOTX64.EFI")
         copy(binaries[3], esp, "EFI/CMP40/FULL.EFI")
-        (esp / "MODE.TXT").write_bytes(b"optout" if case == "rebar-optout" else b"literal" if case == "rebar-literal" else b"trace" if case == "rebar-trace" else b"")
+        mode = {"rebar-optout": b"optout", "rebar-literal": b"literal", "rebar-trace": b"trace",
+                "rebar-no-log": b"no-log"}.get(case, b"")
+        (esp / "MODE.TXT").write_bytes(mode)
         policies = {"rebar-enabled": b"CMP40HX_REBAR_V1=1\n",
                     "rebar-disabled": b"CMP40HX_REBAR_V1=0\n",
                     "rebar-invalid": b"CMP40HX_REBAR_V1=1\nextra",
@@ -106,7 +111,14 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
                     "START_REBAR_POLICY_CHILD", "CMPUNLOCKER: BEGIN",
                     f"requested={expected}", "GPU_NOT_FOUND NOT_FOUND GPU_WRITES=0",
                     "REBAR_POLICY_CHILD_RETURNED NOT_FOUND GPU_WRITES=0"]
-        required.insert(3, f"LOG_MODE trace={'true' if case == 'rebar-trace' else 'false'} GPU_WRITES=0")
+        if case in ("rebar-no-log", "rebar-bad-nolog", "rebar-log-enabled"):
+            (esp / "EFI/40HX").mkdir()
+            policy = b"CMP40HX_NOLOG_V1=0\n"
+            (esp / "EFI/40HX/NOLOG.CFG").write_bytes(policy + (b"extra" if case == "rebar-bad-nolog" else b""))
+        if case in ("rebar-no-log", "rebar-bad-nolog"):
+            required.insert(3, "LOG_MODE console-only GPU_WRITES=0")
+        else:
+            required.insert(3, f"LOG_MODE trace={'true' if case == 'rebar-trace' else 'false'} GPU_WRITES=0")
         forbidden = ["REBAR_POLICY_FAILED", "CMPUNLOCKER-REBAR: BEGIN", "TRANSACTION_BEGIN", "NATIVE_READY", "WINDOWS_PREPARED"]
     elif fuse_case:
         fixture = next(path for path in binaries if path.name == "cmp40-fixture-rebar-policy.efi")
@@ -240,6 +252,18 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
             forbidden += ["START_WINDOWS", "WINDOWS_CHAIN_REACHED"]
         else:
             required += ["WINDOWS_FROM_BUFFER", "WINDOWS_PREPARED own-volume", "START_WINDOWS GPU_WRITES=0", "WINDOWS_VOLUME_OK", "WINDOWS_CHAIN_REACHED", "RAW_CHILD_RETURNED SUCCESS SFS_CALLS=0"]
+    elif case == "no-log":
+        fat = Fat32()
+        fat.add("EFI/BOOT/BOOTX64.EFI", binaries[5].read_bytes())
+        fat.add("EFI/40HX/NOLOG.CFG", b"CMP40HX_NOLOG_V1=1\n")
+        fat.add("EFI/40HX/HDAEXP.TXT", b"previous audio report")
+        fat.add("EFI/40HX/LOGS/L0000001.LOG", b"CMPUNLOCKER_LOG_V3 generation=0000001 control=full\n")
+        disk_image = root / "esp.img"
+        fat.write_gpt(disk_image)
+        original = disk_image.read_bytes()
+        required = ["CMPUNLOCKER-NOLOG: POLICY file=Ok(Some(true)) disabled=true",
+                    "CONSOLE_ONLY full", "CONSOLE_ONLY zero", "LOG_TEST_READY GPU_WRITES=0"]
+        forbidden = ["LOG_TEST_FAILED", "LOG_VOLUME", "CMPUNLOCKER-AUDIO: LOG_"]
     elif adapter_case:
         if case == "logcheck":
             copy(binaries[7], esp, "EFI/BOOT/BOOTX64.EFI")
@@ -410,6 +434,9 @@ def run_case(case, artifacts, binaries, qemu, code, variables, timeout):
         if any(marker in text for marker in forbidden):
             raise RuntimeError(f"{case}: forbidden action recorded in early log")
         (root / "RE000001.LOG").write_bytes(actual)
+    elif case == "no-log":
+        if disk_image.read_bytes() != original:
+            raise RuntimeError("console-only logging changed the writable FAT32 disk")
     elif adapter_case:
         fat = Fat16(disk_image.read_bytes())
         if case == "volume-full":
@@ -509,9 +536,9 @@ def main():
     parser.add_argument("--image-dir", type=Path, default=WORKSPACE / "target/x86_64-unknown-uefi/release")
     parser.add_argument("--case", action="append", choices=["windows", "unique-windows", "parent",
                         "no-windows", "invalid-windows", "ambiguous-windows", "self-windows",
-                        "cpu-full-no-gpu", "cpu-zero-no-gpu", "logging", "failed-parent", "failed-start", "retention", "volume-full", "logcheck", "entrycheck", "entrycheck-invalid",
-                        "raw-windows", "raw-corrupt-chain", "raw-ambiguous", "raw-parent", "raw-gpt-windows", "raw-gpt-4k", "raw-gpt-bad-crc",
-                        "rebar-enabled", "rebar-disabled", "rebar-invalid", "rebar-literal", "rebar-optout", "rebar-other-volume", "rebar-trace"] + FUSE_CASES)
+                        "cpu-full-no-gpu", "cpu-zero-no-gpu", "entrycheck", "entrycheck-invalid",
+                        "raw-windows", "raw-corrupt-chain", "raw-ambiguous", "raw-parent", "raw-gpt-windows", "raw-gpt-4k", "raw-gpt-bad-crc"]
+                        + REBAR_CASES + ADAPTER_CASES + FUSE_CASES)
     parser.add_argument("--unlock", action="store_true", help="also boot FULL/ZERO no-GPU paths")
     parser.add_argument("--adapters", action="store_true", help="test persistent logs and parked failure")
     parser.add_argument("--raw", action="store_true", help="test BlockIo loading with failing SFS")
@@ -525,9 +552,9 @@ def main():
     variables = firmware(args.ovmf_vars, "OVMF_VARS.4m.fd")
     binaries = [args.image_dir / name for name in ("cmp40-readonly.efi", "cmp40-fixture-windows.efi",
                                                   "cmp40-fixture-parent.efi")]
-    if args.unlock or args.adapters or args.raw or args.rebar or args.fuse or any(case.startswith(("cpu-", "entrycheck", "rebar-", "fuse-")) or case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full") for case in (args.case or [])):
+    if args.unlock or args.adapters or args.raw or args.rebar or args.fuse or any(case.startswith(("cpu-", "entrycheck", "rebar-", "fuse-")) or case in ADAPTER_CASES for case in (args.case or [])):
         binaries += [args.image_dir / name for name in ("cmp40-unlock-full.efi", "cmp40-unlock-zero.efi")]
-    if args.adapters or any(case in ("logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full") for case in (args.case or [])):
+    if args.adapters or any(case in ADAPTER_CASES for case in (args.case or [])):
         binaries += [args.image_dir / name for name in ("cmp40-fixture-log.efi", "cmp40-fixture-failed-parent.efi")]
         binaries += [args.image_dir / "cmp40-logcheck.efi", args.image_dir / "cmp40-fixture-return-error.efi"]
     if args.raw or any(case.startswith("raw-") for case in (args.case or [])):
@@ -546,11 +573,11 @@ def main():
     if args.unlock and not args.case:
         cases += ["cpu-full-no-gpu", "cpu-zero-no-gpu"]
     if args.adapters and not args.case:
-        cases += ["logging", "failed-parent", "logcheck", "failed-start", "retention", "volume-full"]
+        cases += ADAPTER_CASES
     if args.raw and not args.case:
         cases += ["raw-windows", "raw-corrupt-chain", "raw-ambiguous", "raw-parent", "raw-gpt-windows", "raw-gpt-4k", "raw-gpt-bad-crc"]
     if args.rebar and not args.case:
-        cases += ["rebar-enabled", "rebar-disabled", "rebar-invalid", "rebar-literal", "rebar-optout", "rebar-other-volume", "rebar-trace"]
+        cases += REBAR_CASES
     if args.fuse and not args.case:
         cases += FUSE_CASES
     try:

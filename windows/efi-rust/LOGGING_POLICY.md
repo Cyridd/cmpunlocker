@@ -9,9 +9,26 @@ use existing reads. The logging-r1 sizes describe the frozen accepted images;
 optimization-r1 adds the managed storage envelope described below.
 The Windows installer on this branch embeds the Rust FULL image.
 
+## Console-only mode
+
+For [Windows hibernation](../README.md#hibernation-and-efi-logs), pass
+`--no-log` to FULL or ZERO, or use `\EFI\40HX\NOLOG.CFG` on the volume
+that loaded the EFI. The file contains one ASCII line ending in LF.
+`CMP40HX_NOLOG_V1=1` disables disk logging. The default applies when the
+file is absent or contains `CMP40HX_NOLOG_V1=0`. An invalid file or a
+read error other than `NOT_FOUND` suppresses disk writes as a precaution.
+
+`--no-log` wins over the file setting. Neither `--trace` nor an error can
+turn disk logging back on during a console-only boot. The EFI reports
+`LOG_MODE console-only` and prints checkpoints unless console output is
+disabled. It never opens the managed log store, rotates files or writes
+`HDAEXP.TXT` in this mode. Other policy reads and OS handoff still run.
+The standalone `logcheck` and `entrycheck` diagnostics always test file
+writes. Use them on a separate test volume.
+
 ## Summary and diagnostic modes
 
-The case-sensitive load-option token `--trace` requests all retained traces.
+With disk logging enabled, the case-sensitive load option `--trace` requests all retained traces.
 It is independent of `norebar`, `--experimental-rebar` and parent handoff.
 Handled errors before handoff automatically select full traces. A requested
 ReBAR operation that cannot become `Active`, including a best-effort rollback,
@@ -94,7 +111,8 @@ scan refuses more than 4096 entries or exhaustion of the numbering space.
 The existing directory must be readable, and required filesystem operations
 must succeed.
 
-On Windows, the checker exports the newest owned generation on the mounted
+On Windows, the checker skips export when `NOLOG.CFG` disables disk logging.
+Otherwise it exports the newest owned generation on the mounted
 ESP under its original name, even if the run ended before the footer. It
 checks the byte count and FNV-1a checksum before reporting a handoff marker.
 `HANDOFF_READY` records the EFI state just before handoff. Windows boot and

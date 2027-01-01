@@ -23,9 +23,10 @@
 //!      enable fn1 memory decode + bus master. No other BAR or window is touched.
 //!      If fn1 is already visible without a write (ALREADY_VISIBLE), the same
 //!      resource step runs.
-//!   4. Write the observation to `\EFI\40HX\HDAEXP.TXT` (overwritten each boot).
+//!   4. Replace HDAEXP.TXT only when EFI disk logging is enabled.
 use crate::hardware::{Mmio, Pci};
 use crate::image::protocol;
+use crate::output::Output;
 use alloc::format;
 use alloc::string::String;
 use cmp40_efi_core::hda::{self, Outcome, CLASS};
@@ -383,6 +384,7 @@ pub fn phase2_after_unlock(
     pci: &mut Pci,
     pcfg1_id: u32,
     out: &mut String,
+    output: &Output,
 ) -> Result<&'static str, Status> {
     let bdf = pci.bdf;
     let hdr = pci.read32(bdf, 0x0C);
@@ -422,7 +424,7 @@ pub fn phase2_after_unlock(
         Outcome::RolledBack => "VISIBLE_ROLLED_BACK",
         Outcome::RollbackFailed => {
             let _ = writeln!(out, "RESULT: VISIBLE_ROLLBACK_FAILED");
-            commit_log(out);
+            commit_log(output, out);
             crate::cprintln!("CMPUNLOCKER-AUDIO: RESULT VISIBLE_ROLLBACK_FAILED");
             return Err(Status::DEVICE_ERROR);
         }
@@ -450,7 +452,7 @@ pub fn merged_header() -> String {
     );
     let _ = writeln!(
         out,
-        "Log file: {EXPOSE_LOG_FILE}  (overwritten on every audio-enabled boot)"
+        "Log file: {EXPOSE_LOG_FILE}  (replaced when audio and disk logging are enabled)"
     );
     let _ = writeln!(
         out,
@@ -460,7 +462,10 @@ pub fn merged_header() -> String {
 }
 
 /// Write the audio section to \EFI\40HX\HDAEXP.TXT and report on console.
-pub fn commit_log(text: &str) {
+pub fn commit_log(output: &Output, text: &str) {
+    if !output.logs_to_disk() {
+        return;
+    }
     match boot_volume() {
         Ok(volume) => match write_log(volume, text) {
             Ok(()) => crate::cprintln!("CMPUNLOCKER-AUDIO: LOG_WRITTEN {EXPOSE_LOG_FILE}"),

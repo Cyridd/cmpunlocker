@@ -116,6 +116,8 @@ entry available for recovery. In firmware setup:
 
 The installer checks the boot mode and reports when an MBR/Legacy conversion
 is required. Do not flash the VBIOS as part of this project.
+If you use hibernation or Fast Startup, review the
+[EFI log setting](#hibernation-and-efi-logs) before the first boot.
 
 ## Secure Boot
 
@@ -275,6 +277,45 @@ The installer UI and log support three languages:
 `CMP40HX_LANG=en|ru|zh` can be used instead of the command-line option. The
 selection applies to the GUI and translated legacy log messages.
 
+## Hibernation and EFI logs
+
+EFI disk logging is on by default. If you use Windows hibernation (S4) or
+Fast Startup, select **Disable EFI logs (S4)** under **Power** in
+`40HXInstaller.exe` and click **Install selected**. On upgrade, keep
+**Install EFI and boot entry** selected too. Both EFI copies must match
+the selected FULL image and support `NOLOG.CFG`.
+
+The checkbox shows the saved setting when the installer can read the ESP.
+If the scan fails, the installer logs a warning and leaves the box clear.
+Leave it clear to preserve the existing setting, or select it to request
+console-only logging. Saving the change requires access to the ESP.
+
+The setting applies to every boot, including cold boots.
+FULL and ZERO still print console checkpoints and read the other
+policies. They leave `\EFI\40HX\LOGS` and `\EFI\40HX\HDAEXP.TXT` untouched,
+even on failure. The Windows installer keeps its own activity log.
+
+The installer writes `CMP40HX_NOLOG_V1=1` followed by a single LF to
+`\EFI\40HX\NOLOG.CFG` on the EFI System Partition (ESP). Clearing the box
+and clicking **Install selected** writes `CMP40HX_NOLOG_V1=0` with the same
+line ending. A boot manager can pass `--no-log` directly to the EFI.
+Either opt-out takes precedence over `--trace`. See the
+[logging policy](efi-rust/LOGGING_POLICY.md#console-only-mode) for details.
+
+[Issue #66](https://github.com/Cyridd/cmpunlocker/issues/66) (reviewed
+2027-01-01) reports cross-linked files and invalid FAT32 allocation records
+on the ESP after S4 resume with Fast Startup off. Windows may restore cached
+FAT metadata from before hibernation and later reuse clusters the EFI
+allocated during resume. Disabling EFI logs avoids those writes. It cannot
+repair existing filesystem damage.
+
+The same report describes a separate resume failure, `0xC0000411`
+(Kernel-Boot event 158, `BL_LOG_ERROR_RES_INVALID_HBBOOT_MEM_MAP`).
+The [DMA allocator](efi-rust/app/src/dma.rs) retains `MemoryType::RESERVED`
+pages because the GPU may still hold DMA pointers. Different page placement
+between boots is one possible cause of the memory map mismatch. The cause
+remains unconfirmed, and the log setting leaves DMA allocation unchanged.
+
 ## Experimental HDA audio output
 
 The CMP 40HX HDA function (`10DE:10F9`) is hidden at POST, so HDMI/DP audio has
@@ -384,6 +425,10 @@ python .\display\patch_vbios.py --profile dpplus --input ..\original.rom --outpu
 
 ### Check the setup without a monitor
 
+This check needs a fresh FULL log. Clear [Disable EFI logs (S4)](#hibernation-and-efi-logs),
+apply the change and remove any `--no-log` boot option before the diagnostic boot.
+Restore the opt-out before hibernating again.
+
 Cold-boot through **40HX Unlock**. Keep the desktop on a second GPU. Click
 **Check display setup** or run `.\40HXInstaller.exe -display-status` as
 Administrator. The check reads the PCI ID, driver status, EFI policies,
@@ -401,7 +446,7 @@ If PDISP initialized but J5 remains unconfirmed, check `FUSE_DISPLAY_J5_IO`
 in the EFI log. Older builds only recorded `ready=false`. To update the EFI
 with V19 already enabled, select **Install EFI and boot entry (PCIe Gen3, RT cores, Compute)**
 and keep **Experimental ReBAR relocation** checked if ReBAR is in use.
-Leave the other boxes clear. Click **Install selected**, then cold-boot
+Keep the log setting unchanged and leave the other boxes clear. Click **Install selected**, then cold-boot
 through **40HX Unlock**. The saved V19 settings and backup stay in place.
 
 A pass cannot establish that the driver used the override or that a
@@ -481,7 +526,8 @@ Gen1 at idle is normal. Check **Bus Interface** during the GPU-Z Render Test
 to see the negotiated speed under load. This profile needs no logon task or
 manual speed request.
 
-Full installation, **Install selected** and the display installation commands
+Full installation, **Install selected** (except a log setting change alone)
+and the display installation commands
 remove the old `40HX PCIe Gen3 Bring-up` task, including its Gen2-only variant.
 They delete only the old `RMPcieLinkSpeed=0x5` DWORD. To run just this cleanup,
 click **Clean up old PCIe settings** or run `40HXInstaller.exe -gen3-disable`
@@ -587,8 +633,11 @@ slots missing from the RM query. Like
 `-gen3-status`, it can also suggest a display check when the last Gen3
 attempt returned `0x56` at the same PCI address.
 
-The checker saves its report and EFI log in
-`%LOCALAPPDATA%\40HXUnlock\logs\`. When the unlock EFI is present, the checker copies the
+The checker saves its report and any available EFI log in
+`%LOCALAPPDATA%\40HXUnlock\logs\`. With `NOLOG.CFG` active, the checker
+skips export and explains why in `diagnose.txt`. A one-boot `--no-log`
+option leaves no policy record in Windows, so the newest file may be from
+an earlier boot. With logging enabled and the unlock EFI present, the checker copies the
 highest numbered record with a matching header from `EFI/40HX/LOGS/` on the
 mounted ESP, including an interrupted run. If it finds no managed record, it
 looks for the C EFI's `40hx_log.txt` in the ESP root. When reporting a failure,

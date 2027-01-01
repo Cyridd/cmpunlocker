@@ -120,6 +120,32 @@ fn trace_option_is_exact_and_independent_of_handoff_and_rebar() {
 }
 
 #[test]
+fn no_log_is_a_separate_exact_option_and_policy() {
+    use cmp40_efi_core::options::no_log_file_policy;
+    for (text, disabled) in [
+        ("", false),
+        ("--trace", false),
+        ("--no-log", true),
+        ("--trace --no-log --return-to-grub", true),
+        ("--no-log-extra", false),
+        ("--NO-LOG", false),
+        ("\0--no-log", false),
+    ] {
+        let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let options = UnlockOptions::parse(&bytes).unwrap();
+        assert_eq!(options.no_log, disabled);
+        assert_eq!(
+            options.return_to_bootloader,
+            text.contains("--return-to-grub")
+        );
+    }
+    assert_eq!(no_log_file_policy(b"CMP40HX_NOLOG_V1=1\n"), Some(true));
+    assert_eq!(no_log_file_policy(b"CMP40HX_NOLOG_V1=0\n"), Some(false));
+    assert_eq!(no_log_file_policy(b"CMP40HX_NOLOG_V1=1\nextra"), None);
+    assert_eq!(no_log_file_policy(b""), None);
+}
+
+#[test]
 fn phase_capacities_cover_the_conservative_topology_bounds() {
     use cmp40_efi_core::trace::{display_phase_capacity, phase_capacity, MAX_EVENTS};
     for roots in 0..=8 {

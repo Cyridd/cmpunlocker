@@ -142,6 +142,11 @@ func UninstallEspEfi() bool {
 	} else if !os.IsNotExist(err) {
 		fmt.Printf("  [Audio] could not remove ESP policy %s: %v\n", audioPolicy, err)
 	}
+	if err := os.Remove(esp + ":\\EFI\\40HX\\" + NoLogPolicyFile); err == nil {
+		removed = true
+	} else if !os.IsNotExist(err) {
+		fmt.Println("  [EFI] NOLOG.CFG", err)
+	}
 	if err := os.Remove(esp + ":\\EFI\\40HX\\" + display.Policy); err == nil {
 		removed = true
 	} else if !os.IsNotExist(err) {
@@ -293,6 +298,9 @@ func CheckLeftover() []string {
 		fmt.Println(T("  Driver files: clean", "  Файлы драйверов: очищено", "  驱动文件: 已清理"))
 	}
 	if esp := MountESP(); esp != "" {
+		if _, err := os.Stat(esp + ":\\EFI\\40HX\\" + NoLogPolicyFile); !os.IsNotExist(err) {
+			rem = append(rem, "- EFI/40HX/"+NoLogPolicyFile)
+		}
 		if _, err := os.Stat(esp + ":\\EFI\\40HX\\40HXUNLK.EFI"); err == nil {
 			rem = append(rem, T("- Unlock EFI file on the ESP", "- Файл разблокировочного EFI на ESP", "- ESP 解锁 EFI 文件"))
 			fmt.Println(T("  [!] Unlock EFI left over on the ESP", "  [!] На ESP остался разблокировочный EFI", "  [!] ESP 解锁 EFI 仍有残留"))

@@ -48,6 +48,7 @@ pub enum OptionsError {
 pub struct UnlockOptions {
     pub return_to_bootloader: bool,
     pub trace: bool,
+    pub no_log: bool,
 }
 
 impl UnlockOptions {
@@ -63,6 +64,7 @@ impl UnlockOptions {
         }
         Ok(Self {
             trace: has("--trace"),
+            no_log: has("--no-log"),
             return_to_bootloader: [
                 "--return-to-bootloader",
                 "--return-to-grub",
@@ -71,5 +73,13 @@ impl UnlockOptions {
             .into_iter()
             .any(has),
         })
+    }
+}
+
+pub fn no_log_file_policy(bytes: &[u8]) -> Option<bool> {
+    match bytes {
+        b"CMP40HX_NOLOG_V1=1\n" => Some(true),
+        b"CMP40HX_NOLOG_V1=0\n" => Some(false),
+        _ => None,
     }
 }

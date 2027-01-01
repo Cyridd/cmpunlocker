@@ -27,10 +27,11 @@ and NVIDIA driver intact.
    BAR0. Both writes must read back correctly before the EFI enables
    memory decode and bus mastering.
 
-The result is written to `\EFI\40HX\HDAEXP.TXT` on the ESP (overwritten on
-each audio-enabled boot) and reported on the console as
-`CMPUNLOCKER-AUDIO: RESULT <tag>`. `EXPOSED_AND_ASSIGNED` is the expected
-successful tag.
+The console reports `CMPUNLOCKER-AUDIO: RESULT <tag>`. The expected result
+is `EXPOSED_AND_ASSIGNED`. With EFI disk logging enabled, the EFI replaces
+`\EFI\40HX\HDAEXP.TXT` on the ESP with the new report.
+[Disabling EFI logs](README.md#hibernation-and-efi-logs) leaves any previous
+report untouched and keeps the audio step enabled if requested.
 
 If the unlock scan finds multiple CMP targets, the audio step writes
 nothing and reports `SKIPPED_TARGETS`. Failed preconditions skip the

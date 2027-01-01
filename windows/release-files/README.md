@@ -19,6 +19,12 @@ The installer GUI and logs support `-lang en`, `-lang ru`, and `-lang zh`.
 English is the default. The same choice can be made with
 `CMP40HX_LANG=en|ru|zh`.
 
+If you use Windows hibernation (S4) or Fast Startup, select **Disable EFI
+logs (S4)** under **Power** and click **Install selected**. This prevents
+EFI log writes to the system partition on every boot, including resume.
+Disk logging is on by default. See the
+[hibernation notes](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md#hibernation-and-efi-logs).
+
 The package includes the Rust FULL EFI with a 960 KiB Booter heap.
 Installation removes the old Gen2 and Gen3 logon tasks, the legacy
 `RMPcieLinkSpeed=0x5` DWORD and project-specific driver services. It keeps
@@ -149,7 +155,12 @@ run `.\verify_source.ps1` in PowerShell to check the files listed in the
 package's own `SHA256SUMS.txt`.
 
 Check the `dp4a` and WMMA FP16 measurements in `40HXCheck.exe`.
-The EFI reports `ss_or=0` and `ttu=1` in `FUSE_SHADOWS` on success. Rust EFI writes numbered logs under `EFI/40HX/LOGS/` on
+With `NOLOG.CFG` active, the checker skips EFI log export. For a display
+check or a fresh diagnostic log, clear **Disable EFI logs (S4)**, click
+**Install selected**, remove any `--no-log` EFI option and cold-boot through
+**40HX Unlock**. Restore the setting before hibernating again.
+
+The EFI reports `ss_or=0` and `ttu=1` in `FUSE_SHADOWS` on success. By default, the Rust EFI writes numbered logs under `EFI/40HX/LOGS/` on
 its boot volume. On the mounted ESP, the checker selects the newest matching
 record, even if that run was interrupted. It looks for the old C EFI log
 `40hx_log.txt` only when no matching Rust log exists. For a failure report,

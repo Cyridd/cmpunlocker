@@ -20,6 +20,37 @@ import (
 
 const efiLogBudget = 8 << 20
 
+const (
+	NoLogPolicyFile     = "NOLOG.CFG"
+	NoLogPolicyEnabled  = "CMP40HX_NOLOG_V1=1\n"
+	NoLogPolicyDisabled = "CMP40HX_NOLOG_V1=0\n"
+)
+
+// ReadNoLogPolicy reports the saved ESP setting. A boot manager can also
+// suppress logging for one boot with --no-log, independently of this file.
+func ReadNoLogPolicy(esp string) (bool, error) {
+	file, err := openLogNode(filepath.Join(esp, "EFI", "40HX", NoLogPolicyFile), false, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 65))
+	if err != nil {
+		return false, err
+	}
+	switch string(data) {
+	case NoLogPolicyEnabled:
+		return true, nil
+	case NoLogPolicyDisabled:
+		return false, nil
+	default:
+		return false, errors.New(T("Invalid NOLOG.CFG", "Неверный формат NOLOG.CFG", "NOLOG.CFG 格式无效"))
+	}
+}
+
 var (
 	logFilename  = regexp.MustCompile(`^L([0-9]{7})\.LOG$`)
 	logHeader    = regexp.MustCompile(`^(CMPUNLOCKER|CMP40)_LOG_V3[\t\r ]+generation=([0-9]{7})[\t\r ]+control=(full|zero|logcheck|entrycheck)[\t\r ]*$`)
@@ -173,6 +204,14 @@ func readEfiLogMode(esp string, mode logScanMode) (efiLog, error) {
 	}
 	if err != nil {
 		return log, err
+	}
+	if disabled, err := ReadNoLogPolicy(esp); err != nil {
+		return log, err
+	} else if disabled {
+		return log, errors.New(T(
+			"NOLOG.CFG disables EFI logging. For a fresh log, enable logging and cold-boot through 40HX Unlock.",
+			"Запись журналов EFI отключена в NOLOG.CFG. Чтобы получить свежий журнал, включите запись и выполните холодную загрузку через 40HX Unlock.",
+			"NOLOG.CFG 已禁用 EFI 日志。要获取新日志，请启用日志并通过 40HX Unlock 冷启动。"))
 	}
 	found, err := visitManagedLogs(esp, mode, func(record efiLog, file *os.File) error {
 		if mode == inspectDisplayLog {

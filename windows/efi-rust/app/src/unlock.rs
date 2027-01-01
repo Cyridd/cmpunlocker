@@ -33,8 +33,7 @@ struct RunOptions {
     audio: bool,
 }
 
-/// Audio section accumulated across the unlock steps and appended to
-/// `\EFI\40HX\HDAEXP.TXT` at the end of a successful run.
+/// Audio observations for the optional HDAEXP.TXT report.
 struct AudioState {
     targets: usize,
     phase1: &'static str,
@@ -138,7 +137,12 @@ fn entry_variant(image: ComputeImage) -> Status {
             return status;
         }
     };
-    crate::cprintln!("CMPUNLOCKER: LOG_MODE trace={} GPU_WRITES=0", options.trace);
+    let no_log = policy::no_log_requested(options);
+    if no_log {
+        crate::cprintln!("CMPUNLOCKER: LOG_MODE console-only GPU_WRITES=0");
+    } else {
+        crate::cprintln!("CMPUNLOCKER: LOG_MODE trace={} GPU_WRITES=0", options.trace);
+    }
     // Cache the policies on this image's volume before any GPU mutation.
     let rebar_requested = policy::rebar_requested();
     let full = control == Control::Full;
@@ -193,7 +197,7 @@ fn entry_variant(image: ComputeImage) -> Status {
             pci.encoding
         );
     }
-    let mut output = match Output::open(name) {
+    let mut output = match Output::for_unlock(name, no_log) {
         Ok(output) => output,
         Err(status) => {
             crate::cprintln!(
@@ -375,8 +379,9 @@ fn run(
             "\nEXPOSE_SUMMARY targets={} unlock_state=ok result={}",
             state.targets, state.result
         );
+        crate::cprintln!("CMPUNLOCKER-AUDIO: RESULT {}", state.result);
         output.write(format_args!("CMPUNLOCKER-AUDIO: RESULT {}\n", state.result))?;
-        crate::hda::commit_log(&state.text);
+        crate::hda::commit_log(output, &state.text);
     }
     output.checkpoint(format_args!("CMPUNLOCKER: HANDOFF_READY {:?}\n", control))
 }
@@ -517,7 +522,7 @@ fn unlock_one(
         if state.targets == 1 {
             if matches!(state.phase1, "WROTE" | "ALREADY_VISIBLE") {
                 state.result =
-                    crate::hda::phase2_after_unlock(pci, state.pcfg1_id, &mut state.text)?;
+                    crate::hda::phase2_after_unlock(pci, state.pcfg1_id, &mut state.text, output)?;
             } else {
                 let _ = writeln!(
                     state.text,

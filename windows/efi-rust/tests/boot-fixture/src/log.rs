@@ -3,9 +3,10 @@
 #![no_std]
 #![no_main]
 use cmp40_efi::{
+    hda,
     image::protocol,
     output::{Output, Trace},
-    terminal,
+    policy, terminal,
 };
 use cmp40_efi_core::options::has_load_option;
 use uefi::proto::media::{
@@ -60,6 +61,25 @@ fn main() -> Status {
     Status::SUCCESS
 }
 fn log_test() -> Result<(), Status> {
+    let no_log = policy::no_log_requested(policy::options()?);
+    if no_log {
+        for (control, failed) in [("full", false), ("zero", true)] {
+            let mut output = Output::for_unlock(control, no_log)?;
+            output.request_trace(true);
+            output.checkpoint(format_args!("CONSOLE_ONLY {control}\n"))?;
+            output.write(format_args!("ignored\n"))?;
+            output.hex_line(format_args!("META "), &[0; 32])?;
+            output.retain_trace("UNLOCK", Trace::new()?)?;
+            output.diagnostic();
+            output.finish_traces(failed)?;
+            hda::commit_log(&output, "must not replace the HDA report");
+            if output.physical_writes() != 0 {
+                return Err(Status::DEVICE_ERROR);
+            }
+            output.seal()?;
+        }
+        return Ok(());
+    }
     let mut first = Output::open("zero")?;
     first.checkpoint(format_args!("LOG_FIXTURE_FIRST\n"))?;
     // More than one readback chunk, exercising close/reopen and append offsets.

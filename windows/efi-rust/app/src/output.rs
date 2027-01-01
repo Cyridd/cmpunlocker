@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Preopened log on the image volume; transaction tracing never calls firmware.
+//! Console checkpoints with an optional preopened log on the image volume.
 use crate::{
     image::protocol,
     log_store::{self, Store},
@@ -18,6 +18,10 @@ use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 use uefi::{CString16, Handle, Status};
 
 pub struct Output {
+    disk: Option<DiskLog>,
+}
+
+struct DiskLog {
     file: Option<RegularFile>,
     volume: Handle,
     name: CString16,
@@ -35,7 +39,19 @@ pub struct Output {
     diagnostic: bool,
 }
 impl Output {
-    /// Preserve previous logs. A physical run requires a writable image volume.
+    /// Decide before opening the store: even its initial scan can rotate files.
+    pub fn for_unlock(control: &str, no_log: bool) -> Result<Self, Status> {
+        if no_log {
+            return Ok(Self { disk: None });
+        }
+        Self::open(control)
+    }
+
+    pub fn logs_to_disk(&self) -> bool {
+        self.disk.is_some()
+    }
+
+    /// Open a verified log for a normal boot or a filesystem diagnostic.
     pub fn open(control: &str) -> Result<Self, Status> {
         let volume = protocol::<LoadedImage>(boot::image_handle())?
             .device()
@@ -75,7 +91,7 @@ impl Output {
             }
         }
         let generation = store.generation;
-        let mut output = Self {
+        let mut output = DiskLog {
             file: Some(file),
             volume,
             name,
@@ -97,17 +113,15 @@ impl Output {
             generation, control
         ))?;
         output.verify_and_reopen()?;
-        Ok(output)
+        Ok(Self { disk: Some(output) })
     }
     pub fn write(&mut self, args: fmt::Arguments<'_>) -> Result<(), Status> {
-        let mut line = Line {
-            bytes: [0; 1024],
-            used: 0,
-        };
-        line.write_fmt(args).map_err(|_| Status::BAD_BUFFER_SIZE)?;
-        self.append(&line.bytes[..line.used])
+        self.disk.as_mut().map_or(Ok(()), |log| log.write(args))
     }
     pub fn hex_line(&mut self, prefix: fmt::Arguments<'_>, bytes: &[u8]) -> Result<(), Status> {
+        let Some(log) = &mut self.disk else {
+            return Ok(());
+        };
         let mut line = Line {
             bytes: [0; 1024],
             used: 0,
@@ -118,6 +132,78 @@ impl Output {
             write!(line, "{:02x}", byte).map_err(|_| Status::BAD_BUFFER_SIZE)?;
         }
         line.write_str("\n").map_err(|_| Status::BAD_BUFFER_SIZE)?;
+        log.append(&line.bytes[..line.used])
+    }
+    pub fn physical_writes(&self) -> u64 {
+        self.disk.as_ref().map_or(0, |log| log.writer.batches())
+    }
+    pub fn checkpoint(&mut self, args: fmt::Arguments<'_>) -> Result<(), Status> {
+        crate::cprint!("{}", args);
+        if let Some(log) = &mut self.disk {
+            log.write(args)?;
+            log.verify_and_reopen()?;
+        }
+        Ok(())
+    }
+    pub fn seal(self) -> Result<(), Status> {
+        self.disk.map_or(Ok(()), DiskLog::seal)
+    }
+
+    pub fn request_trace(&mut self, requested: bool) {
+        if let Some(log) = &mut self.disk {
+            log.trace_requested = requested;
+        }
+    }
+    pub fn diagnostic(&mut self) {
+        if let Some(log) = &mut self.disk {
+            log.diagnostic = true;
+        }
+    }
+    /// Retain every phase's trace until the overall result is known.
+    pub fn retain_trace(&mut self, phase: &'static str, trace: Trace) -> Result<(), Status> {
+        let Some(log) = &mut self.disk else {
+            return Ok(());
+        };
+        log.diagnostic |= trace.dropped != 0;
+        log.traces
+            .try_reserve(1)
+            .map_err(|_| Status::OUT_OF_RESOURCES)?;
+        log.traces.push((phase, trace));
+        Ok(())
+    }
+    pub fn finish_traces(&mut self, failed: bool) -> Result<(), Status> {
+        let Some(log) = &mut self.disk else {
+            return Ok(());
+        };
+        let (requested, diagnostic) = (log.trace_requested, log.diagnostic);
+        let full = trace::full_log(requested, failed, diagnostic);
+        log.full = full;
+        log.detail_decided = true;
+        log.write(format_args!(
+            "LOG_DETAIL mode={} requested={} failed={} diagnostic={}\n",
+            if full { "trace" } else { "summary" },
+            requested,
+            failed,
+            diagnostic
+        ))?;
+        for (phase, trace) in core::mem::take(&mut log.traces) {
+            if full {
+                trace.dump(self, phase)?;
+            } else {
+                trace.summary(self, phase)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl DiskLog {
+    fn write(&mut self, args: fmt::Arguments<'_>) -> Result<(), Status> {
+        let mut line = Line {
+            bytes: [0; 1024],
+            used: 0,
+        };
+        line.write_fmt(args).map_err(|_| Status::BAD_BUFFER_SIZE)?;
         self.append(&line.bytes[..line.used])
     }
     fn append(&mut self, mut bytes: &[u8]) -> Result<(), Status> {
@@ -168,15 +254,7 @@ impl Output {
         self.pending_used = 0;
         Ok(())
     }
-    pub fn physical_writes(&self) -> u64 {
-        self.writer.batches()
-    }
-    pub fn checkpoint(&mut self, args: fmt::Arguments<'_>) -> Result<(), Status> {
-        crate::cprint!("{}", args);
-        self.write(args)?;
-        self.verify_and_reopen()
-    }
-    pub fn seal(mut self) -> Result<(), Status> {
+    fn seal(mut self) -> Result<(), Status> {
         let (length, digest) = (self.length, self.checksum);
         let full = self.full || self.diagnostic || self.trace_requested;
         self.sealing = true;
@@ -190,44 +268,6 @@ impl Output {
         drop(self.file.take());
         self.store
             .finish(self.length, if full { Kind::Trace } else { Kind::Summary })
-    }
-
-    pub fn request_trace(&mut self, requested: bool) {
-        self.trace_requested = requested;
-    }
-    pub fn diagnostic(&mut self) {
-        self.diagnostic = true;
-    }
-    /// Retain every phase's trace until the overall result is known.
-    pub fn retain_trace(&mut self, phase: &'static str, trace: Trace) -> Result<(), Status> {
-        self.diagnostic |= trace.dropped != 0;
-        self.traces
-            .try_reserve(1)
-            .map_err(|_| Status::OUT_OF_RESOURCES)?;
-        self.traces.push((phase, trace));
-        Ok(())
-    }
-    pub fn finish_traces(&mut self, failed: bool) -> Result<(), Status> {
-        let (requested, diagnostic) = (self.trace_requested, self.diagnostic);
-        let full = trace::full_log(requested, failed, diagnostic);
-        self.full = full;
-        self.detail_decided = true;
-        self.write(format_args!(
-            "LOG_DETAIL mode={} requested={} failed={} diagnostic={}\n",
-            if full { "trace" } else { "summary" },
-            requested,
-            failed,
-            diagnostic
-        ))?;
-        let traces = core::mem::take(&mut self.traces);
-        for (phase, trace) in traces {
-            if full {
-                trace.dump(self, phase)?;
-            } else {
-                trace.summary(self, phase)?;
-            }
-        }
-        Ok(())
     }
 
     fn verify_and_reopen(&mut self) -> Result<(), Status> {

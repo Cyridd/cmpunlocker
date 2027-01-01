@@ -176,7 +176,7 @@ func main() {
 		printHelp()
 		return
 	case installAction:
-		if ok, _ := install(); !ok {
+		if ok, _ := install(nil); !ok {
 			os.Exit(1)
 		}
 	default:
@@ -444,7 +444,7 @@ func normalizeEFIArg() {
 	}
 }
 
-func deployEspEfi(esp string) (backedUp bool, err error) {
+func deployEspEfi(esp string, noLog *bool) (backedUp bool, err error) {
 	data, source, rerr := resolveEFIPayload()
 	if rerr != nil {
 		return false, rerr
@@ -457,6 +457,9 @@ func deployEspEfi(esp string) (backedUp bool, err error) {
 	}
 	if !fuseStageSupported(data) {
 		return false, fuseImageError()
+	}
+	if err := checkNoLogImage(data, esp+":", noLog); err != nil {
+		return false, err
 	}
 	fmt.Printf(tr("    payload: %s\n", "    образ: %s\n", "    使用的 EFI: %s\n"), source)
 	fmt.Printf("    sha256: %x\n", sha256.Sum256(data))
@@ -541,7 +544,7 @@ func applyPowerSettings() ([]string, bool) {
 	return notes, failed
 }
 
-func installEFI() bool {
+func installEFI(noLog *bool) bool {
 	unlock, err := hxcore.LockDisplayPolicy()
 	if err != nil {
 		fmt.Println("  [EFI]", err)
@@ -569,7 +572,7 @@ func installEFI() bool {
 		return false
 	}
 	fmt.Printf(tr("    ESP mounted at %s:\\\n", "    ESP смонтирован в %s:\\\n", "    ESP 挂载于 %s:\\\n"), esp)
-	fb, err := deployEspEfi(esp)
+	fb, err := deployEspEfi(esp, noLog)
 	hxcore.UnmountESP(esp)
 	if err != nil {
 		fmt.Println(tr("[!] Failed to copy the EFI:", "[!] Не удалось скопировать EFI:", "[!] 复制 EFI 失败:"), err)
@@ -705,7 +708,7 @@ func applyRebarLoadOption(enable bool) bool {
 	return true
 }
 
-func install() (ok, partial bool) {
+func install(noLog *bool) (ok, partial bool) {
 	fmt.Println("==============================================")
 	fmt.Println("  CMP 40HX Windows Unlock Installer " + hxcore.Version)
 	fmt.Println(tr("  Compute + RT cores + PCIe Gen3 x16 (EFI + nvlddmkm RM, no BYOVD drivers)",
@@ -780,11 +783,12 @@ func install() (ok, partial bool) {
 	}
 
 	fmt.Println(tr("[5/5] Deploying 40HXUNLK.EFI (Compute, RT cores, PCIe Gen3) and boot entry...", "[5/5] Развёртывание 40HXUNLK.EFI (вычисления, RT-ядра, PCIe Gen3) и записи загрузки...", "[5/5] 部署 40HXUNLK.EFI (算力、RT 核心、PCIe Gen3) 并注册启动项..."))
-	efiOK := installEFI()
+	efiOK := installEFI(noLog)
+	logOK := efiOK && applyNoLogOption(noLog)
 	rebarOK := efiOK && applyRebarLoadOption(false)
 
 	fmt.Println()
-	if !efiOK || !rebarOK {
+	if !efiOK || !logOK || !rebarOK {
 		warning := tr("EFI or ReBAR setup failed. Check the log at ", "Ошибка установки EFI или ReBAR. Проверьте журнал ", "EFI 或 ReBAR 配置失败。请查看日志 ") + os.Stdout.Name()
 		fmt.Println(warning)
 		msgbox("40HX Installer", warning, mbIconError)

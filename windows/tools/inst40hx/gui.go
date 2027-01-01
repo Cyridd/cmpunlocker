@@ -17,7 +17,7 @@ type statusItem struct {
 	note string
 }
 
-func scanStatus() []statusItem {
+func scanStatus() ([]statusItem, *bool) {
 	var items []statusItem
 	legacy := hxcore.FirmwareIsLegacy()
 	items = append(items, statusItem{tr("Boot mode", "Режим загрузки", "引导模式"), !legacy,
@@ -30,8 +30,14 @@ func scanStatus() []statusItem {
 		map[bool]string{true: tr("detected", "обнаружена", "已检测到"), false: tr("not detected", "не обнаружена", "未检测到")}[gpuOK]})
 
 	espEFI := false
+	var noLog *bool
 	if esp := hxcore.MountESP(); esp != "" {
 		espEFI = verifyInstalledFuse(esp) == nil
+		if disabled, err := hxcore.ReadNoLogPolicy(esp + ":\\"); err != nil {
+			fmt.Println("  [NOLOG.CFG]", err)
+		} else {
+			noLog = &disabled
+		}
 		hxcore.UnmountESP(esp)
 	}
 	items = append(items, statusItem{tr("Unlock EFI file", "EFI-файл разблокировки", "解锁 EFI 文件"), espEFI,
@@ -49,7 +55,7 @@ func scanStatus() []statusItem {
 		items = append(items, statusItem{"PCIe ASPM", off,
 			map[bool]string{true: tr("off (OK)", "выключен (OK)", "关闭 (OK)"), false: fmt.Sprintf(tr("on (AC=%d DC=%d)", "включён (AC=%d DC=%d)", "开启 (AC=%d DC=%d)"), ac, dc)}[off]})
 	}
-	return items
+	return items, noLog
 }
 
 type guiLog struct {
@@ -81,11 +87,13 @@ type guiState struct {
 	lblGen3Info                  *walk.TextLabel
 	busyBy                       string
 	lastScan                     []statusItem
+	lastNoLog                    *bool
+	savedNoLog                   bool
 	ckEfi, ckDisplayGSP, ckRebar *walk.CheckBox
 	ckDevid, ckDisplay           *walk.CheckBox
 	pbDisplayCheck, pbDisplayOff *walk.PushButton
 	ckGsp, ckFast, ckAspm        *walk.CheckBox
-	ckPerf, ckAudio              *walk.CheckBox
+	ckPerf, ckAudio, ckNoLog     *walk.CheckBox
 	pbInstall, pbFull            *walk.PushButton
 	pbGen3Status, pbGen3Disable  *walk.PushButton
 }
@@ -134,6 +142,11 @@ func (st *guiState) refreshTexts() {
 		st.pbDisplayCheck.SetText(tr("Check display setup", "Проверить видеовыходы", "检查显示配置"))
 		st.pbDisplayOff.SetText(tr("Restore display settings", "Вернуть настройки видеовыходов", "还原显示设置"))
 		st.ckFast.SetText(tr("Disable Fast Startup", "Отключить быстрый запуск", "关闭快速启动"))
+		st.ckNoLog.SetText(tr("Disable EFI logs (S4)", "Отключить журналы EFI (S4)", "禁用 EFI 日志 (S4)"))
+		st.ckNoLog.SetToolTipText(tr(
+			"Use with hibernation to prevent EFI log writes to the ESP. Display checks need a fresh log.",
+			"При гибернации предотвращает запись журналов EFI на ESP. Для проверки видеовыходов нужен свежий журнал.",
+			"使用休眠时，防止 EFI 将日志写入 ESP。检查显示配置需要新日志。"))
 		st.ckAspm.SetText(tr("Disable PCIe link power saving", "Отключить энергосбережение PCIe", "关闭 PCIe 链路省电"))
 		st.ckPerf.SetText(tr("High-performance plan", "План высокой производительности", "高性能电源计划"))
 	}
@@ -333,8 +346,9 @@ func (st *guiState) summaryText(items []statusItem) (string, bool) {
 }
 
 func (st *guiState) scanOnce() {
-	items := scanStatus()
+	items, noLog := scanStatus()
 	st.lastScan = items
+	st.lastNoLog = noLog
 	tip, good := st.summaryText(items)
 	if reasons := hxcore.PCIePauses(); len(reasons) > 0 {
 		good = false
@@ -358,9 +372,23 @@ func (st *guiState) scanOnce() {
 func (st *guiState) applySmartDefaults() {
 	items := st.lastScan
 	if len(items) == 0 {
-		items = scanStatus()
+		items, st.lastNoLog = scanStatus()
 		st.lastScan = items
 	}
+	noLog := st.lastNoLog
+	if noLog == nil {
+		fmt.Println(tr(
+			"[EFI] Could not read the log setting on the ESP. Leave the box clear to keep the existing setting.",
+			"[EFI] Не удалось прочитать настройку журналов на ESP. Чтобы сохранить прежнее значение, оставьте флажок снятым.",
+			"[EFI] 无法读取 ESP 上的日志设置。保持未勾选即可保留现有设置。"))
+	}
+	st.sync(func() {
+		// An unknown policy is an opt-in choice. Only an explicit check
+		// requests a change, and applying it still requires ESP access.
+		st.savedNoLog = noLog != nil && *noLog
+		st.ckNoLog.SetChecked(st.savedNoLog)
+		st.ckNoLog.SetEnabled(true)
+	})
 	flags := map[string]bool{}
 	for _, it := range items {
 		flags[it.name] = it.ok
@@ -393,6 +421,14 @@ func (st *guiState) applySmartDefaults() {
 		st.ckAspm.SetChecked(needAspm)
 		st.ckPerf.SetChecked(needPerf)
 	})
+}
+
+func (st *guiState) noLogChange() *bool {
+	checked := st.ckNoLog.Checked()
+	if !st.ckNoLog.Enabled() || checked == st.savedNoLog {
+		return nil
+	}
+	return &checked
 }
 
 func (st *guiState) window() MainWindow {
@@ -457,6 +493,7 @@ func (st *guiState) window() MainWindow {
 								Children: []Widget{
 									Label{AssignTo: &st.lblPower, Font: bold, Alignment: left},
 									CheckBox{AssignTo: &st.ckFast, Alignment: left},
+									CheckBox{AssignTo: &st.ckNoLog, Alignment: left, Enabled: false},
 									CheckBox{AssignTo: &st.ckAspm, Alignment: left},
 									CheckBox{AssignTo: &st.ckPerf, Alignment: left},
 								},
@@ -524,17 +561,18 @@ func (st *guiState) window() MainWindow {
 										return
 									}
 								}
-								go st.installSelected(sel, action, image)
+								go st.installSelected(sel, action, image, st.noLogChange())
 							}},
 							PushButton{AssignTo: &st.pbFull, MinSize: Size{Width: 190, Height: 32}, Font: bold, OnClicked: func() {
 								if !st.begin("install") {
 									return
 								}
+								noLog := st.noLogChange()
 								go func() {
 									defer st.end()
 									st.setActionsEnabled(false)
 									defer st.setActionsEnabled(true)
-									ok, partial := install()
+									ok, partial := install(noLog)
 									st.finishInstall(ok, partial)
 								}()
 							}},
@@ -616,11 +654,28 @@ func runGUI() {
 	st.mw.Run()
 }
 
-func (st *guiState) installSelected(sel map[string]bool, action string, displayImage []byte) {
+func onlyLogChange(sel map[string]bool, displayImage []byte, noLog *bool) bool {
+	if noLog == nil || displayImage != nil {
+		return false
+	}
+	for _, checked := range sel {
+		if checked {
+			return false
+		}
+	}
+	return true
+}
+
+func (st *guiState) installSelected(sel map[string]bool, action string, displayImage []byte, noLog *bool) {
 	defer st.end()
 	st.setActionsEnabled(false)
 	defer st.setActionsEnabled(true)
 
+	// Changing only the logging policy must leave PCIe tasks and drivers alone.
+	if onlyLogChange(sel, displayImage, noLog) {
+		st.finishInstall(applyNoLogOption(noLog), false)
+		return
+	}
 	if displayImage == nil || sel["efi"] {
 		removeLegacyGen2Artifacts()
 	}
@@ -629,8 +684,8 @@ func (st *guiState) installSelected(sel map[string]bool, action string, displayI
 		fmt.Println("[PCIe]", cleanupErr)
 		st.sync(func() { msgbox("40HX Installer", cleanupErr.Error(), mbIconWarn) })
 	}
-	efiOK := !sel["efi"] || installEFI()
-	ok := efiOK
+	efiOK := !sel["efi"] || installEFI(noLog)
+	ok := efiOK && applyNoLogOption(noLog)
 	partial := cleanupErr != nil
 	onlyDisplay := displayImage != nil && !sel["efi"] && !sel["rebar"] && !sel["audio"] && !sel["fast"] && !sel["aspm"] && !sel["perf"]
 	if efiOK && sel["efi"] && !sel["rebar"] && !applyRebarLoadOption(false) {

@@ -53,6 +53,7 @@ fn run() -> Result<(), Status> {
         b"fuse-legacy-literal" => cstr16!("--experimental-gen3"),
         b"fuse-legacy-optout" => cstr16!("--no-gen3 nogen3"),
         b"trace" => cstr16!("--trace norebar"),
+        b"no-log" => cstr16!("--trace --no-log norebar"),
         _ => cstr16!(""),
     };
     let child = load_from_volume(volume, cstr16!("\\EFI\\CMP40\\FULL.EFI"))?;

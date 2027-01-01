@@ -95,7 +95,12 @@ Both needed 99 ms of additional completion waiting. See the
 The Booter completion wait polls SEC2 CPUCTL and ends at HALT. The managed log
 records the poll count, first HALT time and total wait in `BOOTER_WAIT`.
 
-Each image requires a writable image volume. Optimization-r1 stores managed
+FULL and ZERO require a writable image volume by default. For
+[Windows hibernation](../README.md#hibernation-and-efi-logs), `--no-log`
+or `NOLOG.CFG` selects [console-only mode](LOGGING_POLICY.md#console-only-mode)
+and leaves existing files untouched, even on failure.
+
+With disk logging enabled, optimization-r1 stores managed
 8.3 logs at `EFI/40HX/LOGS/L0000001.LOG` and subsequent generations, retaining
 up to 32 summaries and four diagnostics within an 8 MiB file-byte budget.
 Legacy root `RF`/`RZ` logs and unrelated files are preserved. Each

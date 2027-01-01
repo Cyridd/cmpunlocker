@@ -56,6 +56,28 @@ func TestManagedLogDiagnosis(t *testing.T) {
 	}
 }
 
+func TestNoLogPolicyKeepsHistoricalLogsOutOfDiagnostics(t *testing.T) {
+	esp, out := t.TempDir(), t.TempDir()
+	putLogFile(t, esp, "EFI/40HX/40HXUNLK.EFI", "test fixture")
+	putLogFile(t, esp, "40hx_log.txt", "legacy log\n")
+	putLogFile(t, esp, "EFI/40HX/LOGS/L0000001.LOG", "CMPUNLOCKER_LOG_V3 generation=0000001 control=full\n")
+	putLogFile(t, esp, "EFI/40HX/NOLOG.CFG", "CMP40HX_NOLOG_V1=1\n")
+	if name, err := CollectEfiLog(esp, out); err == nil || name != "" || !strings.Contains(err.Error(), "NOLOG.CFG") {
+		t.Fatalf("exported stale log: %q, %v", name, err)
+	}
+	if _, err := readEfiLogMode(esp, inspectDisplayLog); err == nil || !strings.Contains(err.Error(), "NOLOG.CFG") {
+		t.Fatalf("accepted stale display evidence: %v", err)
+	}
+	putLogFile(t, esp, "EFI/40HX/NOLOG.CFG", "CMP40HX_NOLOG_V1=1\nextra")
+	if _, err := ReadNoLogPolicy(esp); err == nil {
+		t.Fatal("accepted malformed policy")
+	}
+	putLogFile(t, esp, "EFI/40HX/NOLOG.CFG", "CMP40HX_NOLOG_V1=0\n")
+	if name, err := CollectEfiLog(esp, out); err != nil || name != "L0000001.LOG" {
+		t.Fatalf("previous log not preserved: %q, %v", name, err)
+	}
+}
+
 func TestEFIExportAndCleanup(t *testing.T) {
 	esp, out := t.TempDir(), t.TempDir()
 	legacy := putLogFile(t, esp, "40hx_log.txt", "legacy log\n")
