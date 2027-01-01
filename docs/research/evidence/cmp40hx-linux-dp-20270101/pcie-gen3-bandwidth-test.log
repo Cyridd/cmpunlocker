@@ -1,0 +1,5 @@
+GPU: NVIDIA CMP 40HX, compute capability 7.5, PCI bus id: 0000:03:00.0
+CUDA driver/runtime: 13050/13030, transfer size: 256 MiB
+H2D pinned: 5.802 GB/s (1.110 s, 24 x 256 MiB)
+D2H pinned: 6.329 GB/s (1.018 s, 24 x 256 MiB)
+DMA integrity: PASS (268435456 bytes verified)

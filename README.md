@@ -193,6 +193,9 @@ reports HDMI through J5 with a passive DVI-D adapter and native DisplayPort
 through J1. The reported Windows modes include 4K at 60 Hz on both ports and
 4K at 95 Hz on J1. The DisplayPort tests at 120 and 144 Hz with DSC remain
 inconclusive.
+A separate [Linux proprietary-driver test](docs/research/CMP40_LINUX_PROPRIETARY_DP.md)
+confirmed a `1920x1080` desktop through the CMP 40HX DisplayPort output on one
+ASUS board; this remains a research result, not a generic Linux installer path.
 See [issue #44](https://github.com/Cyridd/cmpunlocker/issues/44) and the
 [display notes](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md) for evidence and limits.
 

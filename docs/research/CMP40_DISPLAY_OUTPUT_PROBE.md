@@ -359,6 +359,14 @@ ROM override (or legacy `v19`/`dpplus` from a stock CMP 40HX dump) and writes
 the corresponding `/etc/modprobe.d/` configuration for proprietary NVIDIA 620+
 drivers. See [`linux/preboot/README.md`](../../linux/preboot/README.md#software-vbios-override-on-linux-nvidia-620).
 
+#### Confirmed proprietary-driver DisplayPort desktop (2027-01-01)
+
+One ASUS `161P REV. 2.00` sample completed a Linux desktop session with the proprietary NVIDIA `620.85.02` driver on Manjaro `6.18.44-1-MANJARO`. The CMP 40HX itself drove the monitor: DRM reported `DP-4` connected, KWin reported `1920x1080`, and `nvidia-smi` reported display active. The RX 570 was not used for display output.
+
+The same test reached PCIe Gen3 x8 (not x16) and passed a 256 MiB pinned CUDA DMA integrity test. H2D/D2H throughput was `5.802/6.329 GB/s`; all `268435456` bytes passed readback comparison. One DRM flip-event timeout occurred during the greeter-to-session transition, with no later GPU/PCIe fault in the checked kernel log.
+
+This confirms a Linux desktop at `1920x1080` on one board. It does not confirm 4K, high refresh, DSC, Linux J5 DVI-D/HDMI output, other PCB revisions or a general installation procedure. The greeter's visible mode was not independently captured. See [the full Linux test report](CMP40_LINUX_PROPRIETARY_DP.md).
+
 ## Safety and limitations
 
 - The code never writes `FUSE_WDATA` and never issues the fuse controller's

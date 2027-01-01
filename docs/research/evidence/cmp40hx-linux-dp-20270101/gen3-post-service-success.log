@@ -1,0 +1,67 @@
+[   16.127906] cmp40hx-test systemd[1]: Starting CMP40HX post-driver PCIe Gen3 retraining...
+[   22.649441] cmp40hx-test cmp40-gen3-post.sh[835]: CMP40HX Gen3 post-driver: RM PCIe state before speed request:
+[   22.665590] cmp40hx-test cmp40-gen3-post.sh[1057]: RM root client handle=0xc1d00013
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: GPU 0000:03:00.0 RM gpu_id=0x300 device_instance=0 subdevice_instance=0
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: BUS_GET_INFO_V2 status=0x0 param_size=420 list_size=13
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x03 GPU_LINK_CAPS              data=0x00453d03 (4537603)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   link caps: speed_code=3 width=16 gen_field=3
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x04 ROOT_LINK_CAPS             data=0x007a7903 (8026371)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   link caps: speed_code=3 width=16 gen_field=7
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x05 UPSTREAM_LINK_CAPS         data=0x00453d03 (4537603)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   link caps: speed_code=3 width=16 gen_field=3
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x06 DOWNSTREAM_LINK_CAPS       data=0x007a7903 (8026371)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   link caps: speed_code=3 width=16 gen_field=7
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x07 GPU_LINK_CTRL_STATUS       data=0x10810140 (276889920)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   link status: speed_code=1 width=8
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x08 ROOT_LINK_CTRL_STATUS      data=0x30810c40 (813763648)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   link status: speed_code=1 width=8
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x09 UPSTREAM_LINK_CTRL_STATUS  data=0x10810140 (276889920)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   link status: speed_code=1 width=8
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x14 DEPRECATED_GEN2_INFO       data=0x00002000 (8192)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x19 WIDTH_SWITCH_ERRORS        data=0x00000000 (0)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x1a SPEED_SWITCH_ERRORS        data=0x00000000 (0)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x2d GPU_GEN_INFO               data=0x00002000 (8192)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   decoded: max-cap=Gen3 current=Gen1 gpu-cap=Gen1 speed-changes=ENABLED
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x2f UPSTREAM_GEN_INFO          data=0x00002000 (8192)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   decoded: max-cap=Gen3 current=Gen1 gpu-cap=Gen1 speed-changes=ENABLED
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]: index=0x30 BOARD_GEN_INFO             data=0x00002000 (8192)
+[   22.665933] cmp40hx-test cmp40-gen3-post.sh[1057]:   decoded: max-cap=Gen3 current=Gen1 gpu-cap=Gen1 speed-changes=ENABLED
+[   22.666802] cmp40hx-test cmp40-gen3-post.sh[835]: CMP40HX Gen3 post-driver: requesting Gen2 then Gen3 through the NVIDIA RM API
+[   22.772064] cmp40hx-test cmp40-gen3-post.sh[1066]: cmp40_pcie_speed: SET_PCIE_SPEED(2) transient status=0x56; retry 1/15 in 1000 ms
+[   23.829606] cmp40hx-test cmp40-gen3-post.sh[1066]: cmp40_pcie_speed: SET_PCIE_SPEED(2) transient status=0x56; retry 2/15 in 1000 ms
+[   24.830038] cmp40hx-test cmp40-gen3-post.sh[1066]: cmp40_pcie_speed: SET_PCIE_SPEED(2) transient status=0x56; retry 3/15 in 1000 ms
+[   25.830533] cmp40hx-test cmp40-gen3-post.sh[1066]: cmp40_pcie_speed: SET_PCIE_SPEED(2) transient status=0x56; retry 4/15 in 1000 ms
+[   27.035606] cmp40hx-test cmp40-gen3-post.sh[1066]: gpu=0000:03:00.0 gpu_id=0x300 speed=2 status=0x0
+[   27.035606] cmp40hx-test cmp40-gen3-post.sh[1066]: gpu=0000:03:00.0 gpu_id=0x300 speed=3 status=0x0
+[   27.065340] cmp40hx-test cmp40-gen3-post.sh[1058]: CMP40HX Gen3 trained successfully (LnkSta=0x1083). Verify a transfer and compute workload.
+[   27.065893] cmp40hx-test cmp40-gen3-post.sh[835]: CMP40HX Gen3 post-driver: RM speed request exit status=0
+[   27.066262] cmp40hx-test cmp40-gen3-post.sh[835]: CMP40HX Gen3 post-driver: RM PCIe state after speed request:
+[   27.066815] cmp40hx-test cmp40-gen3-post.sh[1088]: RM root client handle=0xc1d0001b
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: GPU 0000:03:00.0 RM gpu_id=0x300 device_instance=0 subdevice_instance=0
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: BUS_GET_INFO_V2 status=0x0 param_size=420 list_size=13
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x03 GPU_LINK_CAPS              data=0x00454d03 (4541699)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   link caps: speed_code=3 width=16 gen_field=4
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x04 ROOT_LINK_CAPS             data=0x007a7903 (8026371)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   link caps: speed_code=3 width=16 gen_field=7
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x05 UPSTREAM_LINK_CAPS         data=0x00454d03 (4541699)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   link caps: speed_code=3 width=16 gen_field=4
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x06 DOWNSTREAM_LINK_CAPS       data=0x007a7903 (8026371)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   link caps: speed_code=3 width=16 gen_field=7
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x07 GPU_LINK_CTRL_STATUS       data=0x10830140 (277020992)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   link status: speed_code=3 width=8
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x08 ROOT_LINK_CTRL_STATUS      data=0x30830c40 (813894720)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   link status: speed_code=3 width=8
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x09 UPSTREAM_LINK_CTRL_STATUS  data=0x10830140 (277020992)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   link status: speed_code=3 width=8
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x14 DEPRECATED_GEN2_INFO       data=0x00022000 (139264)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x19 WIDTH_SWITCH_ERRORS        data=0x00000000 (0)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x1a SPEED_SWITCH_ERRORS        data=0x00000000 (0)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x2d GPU_GEN_INFO               data=0x00022000 (139264)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   decoded: max-cap=Gen3 current=Gen3 gpu-cap=Gen1 speed-changes=ENABLED
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x2f UPSTREAM_GEN_INFO          data=0x00022000 (139264)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   decoded: max-cap=Gen3 current=Gen3 gpu-cap=Gen1 speed-changes=ENABLED
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]: index=0x30 BOARD_GEN_INFO             data=0x00022000 (139264)
+[   27.067241] cmp40hx-test cmp40-gen3-post.sh[1088]:   decoded: max-cap=Gen3 current=Gen3 gpu-cap=Gen1 speed-changes=ENABLED
+[   27.068660] cmp40hx-test systemd[1]: cmp40-gen3-post.service: Deactivated successfully.
+[   27.068996] cmp40hx-test systemd[1]: Finished CMP40HX post-driver PCIe Gen3 retraining.
+[   27.069263] cmp40hx-test systemd[1]: cmp40-gen3-post.service: Consumed 1.111s CPU time over 10.940s wall clock time, 1G memory peak.
