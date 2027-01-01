@@ -433,6 +433,13 @@ Replace the example BDF with the CMP address shown by your system. Both `test` c
 
 ### Optional automatic initramfs integration
 
+The repository includes early initramfs wrappers for mkinitcpio, dracut and initramfs-tools. They consume the `cmp40.gen3`, `cmp40.display` and optional `cmp40.devid_swap` kernel flags and run the unlock before the normal driver loading sequence.
+
+**Important limitation:** the current generic wrappers load `cmp40_preboot`, check its status and remove the temporary NVIDIA modprobe guard, but do not unload `cmp40_preboot` after a successful return. The published end-to-end display test used a one-shot sequence in which the helper was unloaded before NVIDIA's first probe. Therefore the stock hooks are not yet a complete drop-in reproduction of that exact driver handoff. Do not copy the manual test's “helper unloaded” marker as an expected result from these generic hooks, and do not treat automatic display activation as hardware-validated on every distribution.
+
+For the first hardware validation, use the manual one-shot procedure in section 7. Treat automatic initramfs integration as a separate, not-yet-equivalent path until its module-unload ordering is implemented and tested on the target distribution.
+
+
 The repository includes early initramfs wrappers for mkinitcpio, dracut and initramfs-tools. They consume the `cmp40.gen3` and `cmp40.display` kernel flags and run the unlock before the normal driver loading sequence.
 
 **Important limitation:** the current generic wrappers leave `cmp40_preboot` loaded after a successful return. The published end-to-end display test unloaded the one-shot helper before NVIDIA's first probe. Therefore the stock hooks document the early integration mechanism, but they are not yet a complete drop-in reproduction of that exact driver handoff. Do not treat automatic display activation as hardware-validated on every distribution.
@@ -647,6 +654,34 @@ Check that:
 
 Rebuild the correct initramfs after correcting any missing module or firmware file.
 
+### DEVID swap is missing or NVIDIA still identifies the card as CMP 40HX
+
+For the retail RTX 2070 profile, confirm that the early helper actually received `cmp40.devid_swap` together with `cmp40.gen3`. Inspect the early log for `devid_swap=1` and `xve_id=0x1f0710de` on a 36-SM card (or `0x1f0610de` on a 34-SM card), followed by `DISPLAY: READY`. Check the NVIDIA identity after probe with:
+
+```bash
+nvidia-smi --query-gpu=name,pci.device_id,pci.sub_device_id --format=csv
+```
+
+On the tested Manjaro boot, `lspci` and the PCI sysfs `device` attribute retained the original `0x1f0b`; that alone does not disprove the XVE/NVML swap. If the early marker is absent, check the selected initramfs, kernel command line and matching `cmp40_preboot` version. If the early marker is correct but NVIDIA initialization fails, inspect the driver log, generated retail Option-ROM hash, BDF in `NVreg_RegistryBinaryFilePerDevice`, CPU-RM setting and conflicting NVIDIA registry-binary files.
+
+### J5 reports disconnected or the monitor remains black
+
+Check the physical J5 DVI-D connection, passive DVI-D-to-HDMI adapter and selected monitor input. Inspect all DRM connector states:
+
+```bash
+for f in /sys/class/drm/card*-*/status; do
+    [ -r "$f" ] || continue
+    printf '%s: ' "$f"
+    cat "$f"
+done
+```
+
+The tested connector was reported as `card1-HDMI-A-2`; card numbering can differ. `display_ready=Y` is a pre-driver register/readiness result, not proof of EDID detection or a visible image. Do not switch between the V19 and retail profiles as a first troubleshooting step; they require different software Option-ROM files and NVIDIA configuration.
+
+### The initramfs hook reports success, but the one-shot helper is still loaded
+
+This is currently expected from the generic mkinitcpio, dracut and initramfs-tools wrappers: they do not unload `cmp40_preboot` after the unlock. Their success marker is not equivalent to the manual test's “helper unloaded before NVIDIA probe” sequence. Do not assume the automatic hook reproduces that tested handoff. Use the manual procedure in section 7 for the documented end-to-end sequence, or wait for a separately validated hook implementation that performs and verifies the unload before NVIDIA can probe.
+
 ### `unlock_error` is not zero or `resources_retained` is `Y`
 
 Do not load NVIDIA or nouveau during that boot. The helper may deliberately remain resident because firmware/DMA resources were not safely released. Read the kernel log, power the machine off completely, and use the recovery GPU/boot entry. Do not force-remove the module or remove the failure guard.
@@ -730,6 +765,20 @@ Do not uninstall or delete the proprietary NVIDIA driver as part of this rollbac
 - The initramfs integration scripts support mkinitcpio, dracut and initramfs-tools, but live boot validation on all distributions is not established.
 
 For measured configuration, raw logs and original evidence boundaries, see the [Linux proprietary-driver DisplayPort report](../../docs/research/CMP40_LINUX_PROPRIETARY_DP.md) and [display-output research notes](../../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md). The pre-driver build and boot-order reference is [linux/preboot/README.md](README.md).
+
+### Profile comparison: V19 versus retail RTX 2070
+
+| Property | Stock CMP V19 profile | Retail RTX 2070 profile |
+|---|---|---|
+| Software Option ROM source | Read-only dump from the target CMP 40HX | ASUS DUAL-RTX2070-O8G-EVO-V2-D2IS, TechPowerUp #222744 |
+| Active Device ID | Original `10de:1f0b` | Volatile XVE DEVID swap to `10de:1f07` on the tested 36-SM card |
+| NVIDIA software profile | Generated V19 override | Generated `rtx2070` override |
+| Tested connector | J1 native DisplayPort | J5 DVI-D through passive DVI-D-to-HDMI adapter |
+| Tested desktop result | 1920x1080 | 1920x1080 at approximately 74.97 Hz |
+| Tested host/driver | Manjaro `6.18.44-1-MANJARO`, NVIDIA `620.85.02`, GSP disabled | Same |
+| PCIe result in this display test | Gen3 x8 was measured in the separate V19 test | Negotiated speed/width not measured in the J5 test |
+
+These are separate, board-specific profiles. The J5 result does not show that the V19 profile supports J5, and the V19/J1 result does not show that the retail ROM works without DEVID swap. Do not mix their generated Option-ROM files or modprobe configuration. The retail path is documented for the tested 36-SM / `1f07` case; the 34-SM / `1f06` path has no corresponding J5 hardware result here.
 
 ## 13. Alternate tested profile: retail RTX 2070 Option ROM + DEVID swap + J5
 
