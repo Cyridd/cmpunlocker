@@ -501,7 +501,7 @@ exports readiness via `/sys/module/cmp40_preboot/parameters/display_ready`.
 
 ### Software VBIOS override on Linux (NVIDIA 620+)
 
-For the full native J1 DisplayPort procedure, see the [Linux DisplayPort setup guide](DISPLAY_OUTPUT.md). It covers the stock `1F0B` V19 software-override test, the required pre-driver display flags, driver configuration, verification and rollback. The guide does not claim that the retail RTX 2070 ROM, DP++ or J5 output is validated on stock `1F0B`.
+For the stock-ID V19/J1 procedure and the separate retail RTX 2070/`1F07`/J5 procedure, see the [Linux display-output guide](DISPLAY_OUTPUT.md). These are different profiles: V19 uses a stock CMP 40HX dump and keeps `10de:1f0b`; the retail RTX 2070 path uses the `222744` software Option ROM and requires the volatile `cmp40.devid_swap` path. The retail image is not validated on an unswapped `1F0B` device.
 
 
 Unlocking the display hardware alone leaves connectors unconfigured because the
@@ -559,10 +559,14 @@ passive J1 DP++ using a stock CMP 40HX dump) remain available as a fallback.
 Note that kernel command line parameters override `/etc/modprobe.d/` for the
 same module parameter. Install the firmware file under
 `/lib/firmware/nvidia/cmp40hx/` and the modprobe file under `/etc/modprobe.d/`
-(rebuild the initramfs if `nvidia` is loaded from it). The earlier test
-with a 36-SM ASUS CMP 40HX (`0x1f07` swap) used the unmodified retail
-Option ROM. Physical output with the new J1 and J5 settings still needs
-testing. See
+(rebuild the initramfs if `nvidia` is loaded from it). The retail Option ROM
+has now been tested on one 36-SM ASUS CG161P Rev. 2.00 with a volatile `0x1f07`
+swap: J1 DP++ was tested on CachyOS, and J5 DVI-D through a passive
+DVI-D-to-HDMI adapter was tested on Manjaro `6.18.44-1-MANJARO` with NVIDIA
+`620.85.02`. These are separate configurations; they do not establish
+unswapped `1F0B`, `1F06`, other PCB revisions or universal connector
+compatibility. The Manjaro J5 run used CPU-RM and
+`cmp40.gen3 cmp40.display cmp40.devid_swap`. See
 [`docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md`](../../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md)
 for board details and measurements.
 
