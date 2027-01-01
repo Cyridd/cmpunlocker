@@ -501,7 +501,14 @@ exports readiness via `/sys/module/cmp40_preboot/parameters/display_ready`.
 
 ### Software VBIOS override on Linux (NVIDIA 620+)
 
-For the stock-ID V19/J1 procedure and the separate retail RTX 2070/`1F07`/J5 procedure, see the [Linux display-output guide](DISPLAY_OUTPUT.md). These are different profiles: V19 uses a stock CMP 40HX dump and keeps `10de:1f0b`; the retail RTX 2070 path uses the `222744` software Option ROM and requires the volatile `cmp40.devid_swap` path. The retail image is not validated on an unswapped `1F0B` device.
+For complete, end-to-end Linux display setup and recovery steps, use the [Linux display-output guide](DISPLAY_OUTPUT.md). The two Manjaro hardware results are separate profiles:
+
+| Profile | Software Option ROM / Device ID | Physical output tested | Confirmed desktop | Driver mode |
+|---|---|---|---|---|
+| **V19 / J1** | V19 generated from a verified CMP 40HX stock dump; original `10de:1f0b` retained | Native J1 DisplayPort | 1920x1080 | CPU-RM / GSP disabled |
+| **Retail RTX 2070 / J5** | ASUS #222744 retail Option ROM plus volatile `10de:1f0b` → `10de:1f07` swap on a 36-SM board | J5 DVI-D through a passive DVI-D-to-HDMI adapter | 1920x1080 at approximately 74.97 Hz | CPU-RM / GSP disabled |
+
+Do not mix the generated Option ROMs or their NVIDIA modprobe configurations. The retail image is not validated on an unswapped `1F0B` device, and the J5 result does not establish J5 output for the V19 profile. For the retail/J5 boot sequence, the initramfs flags perform the early unlock, but the generic initramfs wrapper does not unload `cmp40_preboot`; the completed helper must be unloaded and verified absent before NVIDIA's first probe. The exact sequence is in [section 13 of the display guide](DISPLAY_OUTPUT.md#13-alternate-tested-profile-retail-rtx-2070-option-rom--devid-swap--j5).
 
 
 Unlocking the display hardware alone leaves connectors unconfigured because the
@@ -531,23 +538,28 @@ a passive DVI-D to HDMI adapter. It recalculates the first segment checksum
 and verifies the software copy. The source file, 0dB fan policy and
 `LPWR_PCIE` Gen3 table (`byte8 = 0xf8`) stay unchanged.
 
-The default configuration enables GSP (`NVreg_EnableGpuFirmware=1`). It
-omits the extra display `RegistryDwords`, `NVreg_EnablePCIeGen3=1` and
-`RMPcieLinkSpeed=0x5`. The retail PCIe table handles link speed changes
-without a manual `gen3.sh` retrain. **Never flash this image to SPI.**
+Without `--no-gsp`, the generated configuration enables GSP
+(`NVreg_EnableGpuFirmware=1`) and omits the extra display
+`RegistryDwords`, `NVreg_EnablePCIeGen3=1` and `RMPcieLinkSpeed=0x5`.
+The retail PCIe table handles link speed changes without a manual
+`gen3.sh` retrain. The confirmed Manjaro J5 test used CPU-RM, so the
+reproduction command below explicitly passes `--no-gsp`. **Never flash this
+image to SPI.**
 
 ```bash
 python3 linux/preboot/display_vbios.py \
   -i /path/to/222744.rom \
   -o linux/preboot/build/rtx2070-evo-v2-optrom.bin \
   --gpu 0000:10:00.0 \
+  --profile rtx2070 \
+  --no-gsp \
   --modprobe-out linux/preboot/build/99-cmp40hx-display.conf
 ```
 
 The resulting `/etc/modprobe.d/99-cmp40hx-display.conf` contains only:
 
 ```text
-options nvidia NVreg_EnableGpuFirmware=1
+options nvidia NVreg_EnableGpuFirmware=0
 options nvidia NVreg_RegistryBinaryFilePerDevice="pci=0000:10:00.0;vbios=cmp40hx/rtx2070-evo-v2-optrom.bin"
 options nvidia_drm modeset=1
 ```
