@@ -448,30 +448,32 @@ sudo grub-mkconfig -o /boot/grub/grub.cfg
 
 For systemd-boot, append them to the existing `options` line. The one-boot bypass is `cmp40.skip`.
 
-## 7. First boot and pre-driver checks
+## 7. Run the manual pre-driver unlock and hand off to NVIDIA
 
-Connect the monitor directly to native J1 DisplayPort. Keep the recovery GPU available. Start at 1920x1080/60; do not begin with 4K, high refresh or DSC.
+This is the recommended first-test procedure. Boot the temporary entry prepared in section 6, using the recovery GPU or a text console. Do not boot the automatic initramfs hook for this first manual validation.
 
-Perform a full cold boot, not a warm driver reload. The early initramfs hook should run before NVIDIA or nouveau binds to the CMP.
-
-Inspect the kernel log:
+After logging in, re-identify the GPU and set its BDF again. Shell variables from a previous login do not survive a reboot:
 
 ```bash
-journalctl -k -b | rg 'cmp40-unlock|CMPUNLOCKER|cmp40_preboot|NVRM|PDISP|DISPLAY|FUSE_WDATA'
+lspci -Dnn -d 10de:1f0b
+export GPU=0000:03:00.0
+DEV="/sys/bus/pci/devices/$GPU"
+
+cat /proc/cmdline
+readlink "$DEV/driver"
+test ! -d /sys/module/nvidia && echo "NVIDIA module is not loaded"
+test ! -L "$DEV/driver" && echo "CMP is unbound"
 ```
 
-The expected successful sequence includes these markers:
+Replace the example BDF with the CMP address shown by your system. Both tests must pass: the NVIDIA module must not be loaded and the CMP must have no driver link. If either check fails, stop and return to the recovery entry.
 
-```text
-PRE_DRIVER_UNLOCK_PASS
-CMPUNLOCKER: DISPLAY: READY devid=0x1f0b
+From the repository root, run the pre-driver unlock. Do **not** add `--load-nvidia`:
+
+```bash
+sudo bash linux/preboot/unlock.sh --gpu "$GPU" --gen3 --display
 ```
 
-The display marker confirms the unlock's PDISP/display-register readiness checks. It does **not** prove that the monitor has produced a visible image.
-
-The repository's generic early initramfs wrappers load `cmp40_preboot` and leave it resident after a successful return. The published end-to-end display test used a boot-specific early sequence that explicitly unloaded the one-shot helper before NVIDIA's first probe. Therefore the initramfs snippets in this guide document the available integration mechanism, but must not be presented as an independently hardware-validated automatic display setup on every distribution.
-
-If `cmp40_preboot` remains loaded, inspect its parameters:
+The helper refuses a driver-owned target and checks `unlock_error`, `resources_retained`, `gen3_ready` and `display_ready`. Inspect the values immediately:
 
 ```bash
 cat /sys/module/cmp40_preboot/parameters/{unlock_error,resources_retained,gen3_ready,display_ready}
@@ -486,38 +488,34 @@ Y
 Y
 ```
 
-If the module was intentionally unloaded before the NVIDIA probe, its sysfs parameter directory no longer exists; use the initramfs/kernel log markers instead.
-
-**Do not load or force-load NVIDIA if `unlock_error` is nonzero, `resources_retained` is `Y`, the display unlock failed, or the initramfs reports that it skipped the unlock.** Follow the recovery instructions below.
-
-Once the early unlock succeeds, the normal boot path can probe the proprietary NVIDIA driver using the installed modprobe configuration. Check driver health:
+Also inspect the kernel log for the completion markers:
 
 ```bash
+sudo dmesg | rg 'CMPUNLOCKER|PRE_DRIVER_UNLOCK_PASS|DISPLAY: READY|FUSE_WDATA'
+```
+
+The successful test recorded `PRE_DRIVER_UNLOCK_PASS` and `CMPUNLOCKER: DISPLAY: READY devid=0x1f0b`; `FUSE_WDATA` remained zero. These markers establish completion of the pre-driver operation and its readiness checks. They do **not** prove that the monitor has produced a visible image.
+
+**Do not continue unless all four sysfs values match exactly.** If `unlock_error` is nonzero, `resources_retained` is `Y`, either readiness value is not `Y`, or the helper returned an error, do not load NVIDIA. Read the log, power the machine off completely, and use the recovery entry. Do not force-remove the module or remove any failure guard.
+
+When all four values match, unload the completed one-shot helper before NVIDIA's first probe:
+
+```bash
+sudo modprobe -r cmp40_preboot
+test ! -d /sys/module/cmp40_preboot && echo "pre-driver helper unloaded"
+```
+
+Only after the helper has disappeared, load the proprietary driver:
+
+```bash
+sudo modprobe nvidia
 nvidia-smi
 nvidia-smi -q -d DISPLAY
 ```
 
-The published test reported `Display Active: Enabled`.
+The generated `/etc/modprobe.d/99-cmp40hx-display.conf` supplies the V19 software override, GSP-OFF policy, per-device display compatibility dwords and DRM modesetting. The published test reported `Display Active: Enabled`.
 
-### Manual one-shot alternative (explicit driver handoff)
-
-Use this from a cold boot where the CMP is unbound, the proprietary NVIDIA module is not loaded, and you have another GPU or text-console access. From the repository root, run the pre-driver unlock **without** `--load-nvidia`:
-
-```bash
-sudo bash linux/preboot/unlock.sh --gpu "$GPU" --gen3 --display
-cat /sys/module/cmp40_preboot/parameters/{unlock_error,resources_retained,gen3_ready,display_ready}
-```
-
-Do not continue unless the values are exactly `0`, `N`, `Y`, `Y`, in that order. Then remove the completed one-shot helper and load NVIDIA using the already-installed V19 configuration:
-
-```bash
-sudo modprobe -r cmp40_preboot
-sudo modprobe nvidia
-```
-
-This follows the important handoff order recorded in the published hardware report: the helper completes the pre-driver operation and is unloaded before the proprietary NVIDIA driver probes the GPU. The generated `/etc/modprobe.d/99-cmp40hx-display.conf` supplies V19 and GSP-OFF settings. The helper does not detach or reset an initialized GPU.
-
-The `unlock.sh --load-nvidia` option also exists, but it does not unload `cmp40_preboot` before calling `modprobe nvidia`. This guide therefore does not use that option for the exact report-style one-shot sequence.
+This ordering matches the important handoff in the published hardware report: the helper completes the pre-driver operation and is unloaded before the proprietary NVIDIA driver probes the GPU. The helper does not detach or reset an initialized GPU. Do not use `unlock.sh --load-nvidia` for this report-style sequence: that option loads the NVIDIA driver without first unloading `cmp40_preboot`.
 
 ## 8. Verify actual DisplayPort output
 
