@@ -257,7 +257,7 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
     let pcfg_vendor = pcfg1_id & 0xFFFF;
     let pcfg_device = (pcfg1_id >> 16) & 0xFFFF;
     let c_distinct = pcfg_vendor == 0x10DE && pcfg_device != 0 && pcfg1_id != id;
-    let c_hda_class = (pcfg1_class >> 8) == 0x0403_00;
+    let c_hda_class = (pcfg1_class >> 8) == 0x0004_0300;
     let fn1_hidden = !visible0;
     let c_header = hdr != 0xFFFF_FFFF && (hdr & 0x00FF_0000) == 0;
     let c_xve_hdr = xve_hdr == hdr;
@@ -275,7 +275,7 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
     );
 
     // fn1 already exposed before we touched anything?
-    if visible0 && fn1_class0 >> 8 == 0x0403_00 && fn1_id0 == pcfg1_id {
+    if visible0 && fn1_class0 >> 8 == 0x0004_0300 && fn1_id0 == pcfg1_id {
         let _ = writeln!(
             out,
             "ACTION: ALREADY_VISIBLE fn1 is already {pcfg1_id:08X} class 0x{:06X}; no write performed.",
@@ -307,7 +307,7 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
     let mut hdr_after = pci.read32(bdf, 0x0C);
     let mut full = fn1_visible(fn1.0)
         && fn1.0 == pcfg1_id
-        && (fn1.2 >> 8) == 0x0403_00
+        && (fn1.2 >> 8) == 0x0004_0300
         && (hdr_after & 0x0080_0000) != 0;
     let _ = writeln!(
         out,
@@ -332,7 +332,7 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
         hdr_after = pci.read32(bdf, 0x0C);
         full = fn1_visible(fn1.0)
             && fn1.0 == pcfg1_id
-            && (fn1.2 >> 8) == 0x0403_00
+            && (fn1.2 >> 8) == 0x0004_0300
             && (hdr_after & 0x0080_0000) != 0;
     }
     if polls > 0 {
@@ -471,7 +471,7 @@ fn assign_resources(pci: &mut Pci, gpu: Bdf, pcfg1_id: u32, out: &mut String) ->
     };
     let id = pci.read32(f1, 0x00);
     let class = pci.read32(f1, 0x08);
-    if !fn1_visible(id) || (class >> 8) != 0x0403_00 || (pcfg1_id != 0 && id != pcfg1_id) {
+    if !fn1_visible(id) || (class >> 8) != 0x0004_0300 || (pcfg1_id != 0 && id != pcfg1_id) {
         let _ = writeln!(
             out,
             "RESOURCE: skip (fn1 id=0x{id:08x} class=0x{:06x} not the expected HDA)",
@@ -516,8 +516,8 @@ fn assign_resources(pci: &mut Pci, gpu: Bdf, pcfg1_id: u32, out: &mut String) ->
         return "VISIBLE_RESOURCE_SKIPPED";
     };
     let reg = pci.read32(br, 0x20);
-    let base = ((reg & 0xFFF0) << 16) as u32;
-    let limit = (((reg >> 16) & 0xFFF0) << 16) as u32 | 0x000F_FFFF;
+    let base = (reg & 0xFFF0) << 16;
+    let limit = (((reg >> 16) & 0xFFF0) << 16) | 0x000F_FFFF;
     let _ = writeln!(
         out,
         "BRIDGE {:02x}:{:02x}.{} mem_base=0x{base:08x} mem_limit=0x{limit:08x}",
@@ -574,7 +574,7 @@ fn assign_resources(pci: &mut Pci, gpu: Bdf, pcfg1_id: u32, out: &mut String) ->
         let new_reg = (reg & 0xFFFF_0000) | new_low;
         pci.write32(br, 0x20, new_reg);
         let rb = pci.read32(br, 0x20);
-        let ok = ((rb & 0xFFF0) as u32) == (new_low & 0xFFF0);
+        let ok = (rb & 0xFFF0) == (new_low & 0xFFF0);
         let _ = writeln!(
             out,
             "WINDOW_EXTEND bridge={:02x}:{:02x}.{} mem_base 0x{:08x} -> 0x{:08x} (mem_limit stays 0x{:08x}) readback=0x{:08x} ok={ok}",
