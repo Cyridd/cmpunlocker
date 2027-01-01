@@ -193,6 +193,7 @@ reports HDMI through J5 with a passive DVI-D adapter and native DisplayPort
 through J1. The reported Windows modes include 4K at 60 Hz on both ports and
 4K at 95 Hz on J1. The DisplayPort tests at 120 and 144 Hz with DSC remain
 inconclusive.
+
 ### Linux proprietary-driver result (2027-01-01)
 
 A separate Linux configuration has now produced a working desktop through the CMP 40HX's native J1 DisplayPort output on one ASUS CG161P REV. 2.00 board (`10de:1f0b`, `SUBSYS_88041043`). The confirmed mode was `1920x1080` in KDE Plasma Wayland on Manjaro `6.18.44-1-MANJARO`, using the proprietary NVIDIA `620.85.02` driver with GSP disabled.
