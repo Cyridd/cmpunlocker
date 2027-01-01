@@ -17,7 +17,21 @@ type statusItem struct {
 	note string
 }
 
-func scanStatus() ([]statusItem, *bool) {
+// A nil field means unknown while scanning, or keep the existing policy when applying.
+type efiSwitches struct {
+	noLog, rebar, audio *bool
+}
+
+func readSwitch(root, name, on, off string) *bool {
+	v, err := hxcore.ReadEFISwitch(root, name, on, off)
+	if err != nil {
+		fmt.Printf("[%s] %v\n", name, err)
+		return nil
+	}
+	return &v
+}
+
+func scanStatus() ([]statusItem, efiSwitches) {
 	var items []statusItem
 	legacy := hxcore.FirmwareIsLegacy()
 	items = append(items, statusItem{tr("Boot mode", "Режим загрузки", "引导模式"), !legacy,
@@ -30,20 +44,23 @@ func scanStatus() ([]statusItem, *bool) {
 		map[bool]string{true: tr("detected", "обнаружена", "已检测到"), false: tr("not detected", "не обнаружена", "未检测到")}[gpuOK]})
 
 	espEFI := false
-	var noLog *bool
+	var saved efiSwitches
 	if esp := hxcore.MountESP(); esp != "" {
 		espEFI = verifyInstalledFuse(esp) == nil
-		if disabled, err := hxcore.ReadNoLogPolicy(esp + ":\\"); err != nil {
-			fmt.Println("  [NOLOG.CFG]", err)
-		} else {
-			noLog = &disabled
-		}
+		root := esp + ":\\"
+		saved.noLog = readSwitch(root, hxcore.NoLogPolicyFile, hxcore.NoLogPolicyEnabled, hxcore.NoLogPolicyDisabled)
+		saved.audio = readSwitch(root, audioPolicyFile, audioPolicyEnabled, audioPolicyDisabled)
+		saved.rebar = readSwitch(root, rebarPolicyFile, rebarPolicyEnabled, rebarPolicyDisabled)
 		hxcore.UnmountESP(esp)
 	}
 	items = append(items, statusItem{tr("Unlock EFI file", "EFI-файл разблокировки", "解锁 EFI 文件"), espEFI,
 		map[bool]string{true: tr("current EFI deployed", "актуальный EFI установлен", "已部署当前 EFI"), false: tr("missing or outdated", "отсутствует или устарел", "缺失或已过期")}[espEFI]})
 
-	bootOK := find40HXBootGUID() != ""
+	firmware, err := hxcore.RunOut("bcdedit.exe", "/enum", "firmware")
+	bootOK := err == nil && find40HXBootGUIDInOutput(firmware) != ""
+	if bootOK {
+		saved.rebar = rebarBootSetting(firmware, saved.rebar)
+	}
 	items = append(items, statusItem{tr("BIOS boot entry", "Пункт загрузки в BIOS", "BIOS 启动项"), bootOK,
 		map[bool]string{true: tr("present", "присутствует", "已创建"), false: tr("not created", "не создана", "未创建")}[bootOK]})
 
@@ -55,7 +72,7 @@ func scanStatus() ([]statusItem, *bool) {
 		items = append(items, statusItem{"PCIe ASPM", off,
 			map[bool]string{true: tr("off (OK)", "выключен (OK)", "关闭 (OK)"), false: fmt.Sprintf(tr("on (AC=%d DC=%d)", "включён (AC=%d DC=%d)", "开启 (AC=%d DC=%d)"), ac, dc)}[off]})
 	}
-	return items, noLog
+	return items, saved
 }
 
 type guiLog struct {
@@ -87,8 +104,7 @@ type guiState struct {
 	lblGen3Info                  *walk.TextLabel
 	busyBy                       string
 	lastScan                     []statusItem
-	lastNoLog                    *bool
-	savedNoLog                   bool
+	lastPolicies, savedPolicies  efiSwitches
 	ckEfi, ckDisplayGSP, ckRebar *walk.CheckBox
 	ckDevid, ckDisplay           *walk.CheckBox
 	pbDisplayCheck, pbDisplayOff *walk.PushButton
@@ -135,7 +151,7 @@ func (st *guiState) refreshTexts() {
 		st.ckEfi.SetText(tr("Install EFI and boot entry (unlock PCIe Gen3, RT cores, Compute)", "Установить EFI и запись загрузки (разблокировка PCIe Gen3, RT-ядер, вычислений)", "安装 EFI 和启动项（解锁 PCIe Gen3、RT 核心、算力）"))
 		st.ckDisplayGSP.SetText(tr("Enable GSP (only if issues without it)", "Включить GSP (если без него проблемы)", "开启 GSP（仅当关闭时有问题）"))
 		st.ckDevid.SetText(tr("Change DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "Сменить DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "更改 DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)"))
-		st.ckRebar.SetText(tr("Unlock ReBAR (8 GB BAR1)", "Разблокировать ReBAR (BAR1 8 ГБ)", "解锁 ReBAR (8 GB BAR1)"))
+		st.ckRebar.SetText(tr("Experimental ReBAR relocation (8 GB BAR1)", "Экспериментальный ReBAR (BAR1 8 ГБ)", "实验性 ReBAR 重定位 (8 GB BAR1)"))
 		st.ckAudio.SetText(tr("Experimental HDA audio output (10DE:10F9)", "Экспериментальный HDA-аудиовыход (10DE:10F9)", "实验性 HDA 音频输出 (10DE:10F9)"))
 		st.ckGsp.SetText(tr("Disable GSP (restore standard mode)", "Отключить GSP (вернуть стандартный режим)", "关闭 GSP（恢复标准模式）"))
 		st.ckDisplay.SetText(tr("ASUS RTX 2070 profile: PCIe Gen3, video outputs, 0 dB, tuning", "Профиль ASUS RTX 2070: PCIe Gen3, видеовыходы, 0 dB, разгон", "ASUS RTX 2070 配置：PCIe Gen3、显示输出、0 dB、超频"))
@@ -218,6 +234,10 @@ func displayImagePrompt(title string, mode display.Mode) Dialog {
 				"Select the downloaded file. The installer checks its SHA-256 and uses a software override. Never flash this ROM to the card.",
 				"Выберите скачанный файл. Установщик проверит SHA-256 и применит VBIOS программно. Никогда не прошивайте этот ROM в видеокарту.",
 				"请选择已下载的文件。安装器将验证 SHA-256 并使用软件覆盖。切勿将此 ROM 刷入显卡。")},
+			TextLabel{MinSize: Size{Width: 490}, Text: tr(
+				"The installer backs up and applies 13 display settings, including HDCP and I²C options.",
+				"Установщик сохранит прежние значения и применит 13 настроек видеовыходов, включая HDCP и I²C.",
+				"安装器会备份并应用 13 项显示设置，包括 HDCP 和 I²C 选项。")},
 			Label{Text: displayGSPNotice(mode)},
 			Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{
 				HSpacer{},
@@ -346,9 +366,9 @@ func (st *guiState) summaryText(items []statusItem) (string, bool) {
 }
 
 func (st *guiState) scanOnce() {
-	items, noLog := scanStatus()
+	items, saved := scanStatus()
 	st.lastScan = items
-	st.lastNoLog = noLog
+	st.lastPolicies = saved
 	tip, good := st.summaryText(items)
 	if reasons := hxcore.PCIePauses(); len(reasons) > 0 {
 		good = false
@@ -372,22 +392,22 @@ func (st *guiState) scanOnce() {
 func (st *guiState) applySmartDefaults() {
 	items := st.lastScan
 	if len(items) == 0 {
-		items, st.lastNoLog = scanStatus()
+		items, st.lastPolicies = scanStatus()
 		st.lastScan = items
 	}
-	noLog := st.lastNoLog
-	if noLog == nil {
+	saved := st.lastPolicies
+	if saved.noLog == nil || saved.audio == nil || saved.rebar == nil {
 		fmt.Println(tr(
-			"[EFI] Could not read the log setting on the ESP. Leave the box clear to keep the existing setting.",
-			"[EFI] Не удалось прочитать настройку журналов на ESP. Чтобы сохранить прежнее значение, оставьте флажок снятым.",
-			"[EFI] 无法读取 ESP 上的日志设置。保持未勾选即可保留现有设置。"))
+			"[EFI] Some settings could not be read. Leave unchecked to keep unknown settings.",
+			"[EFI] Часть настроек недоступна. Оставьте флажки снятыми, чтобы сохранить неизвестные значения.",
+			"[EFI] 部分设置无法读取。请勿勾选以保留未知设置。"))
 	}
 	st.sync(func() {
-		// An unknown policy is an opt-in choice. Only an explicit check
-		// requests a change, and applying it still requires ESP access.
-		st.savedNoLog = noLog != nil && *noLog
-		st.ckNoLog.SetChecked(st.savedNoLog)
+		st.savedPolicies = saved
+		st.ckNoLog.SetChecked(saved.noLog != nil && *saved.noLog)
 		st.ckNoLog.SetEnabled(true)
+		st.ckAudio.SetChecked(saved.audio != nil && *saved.audio)
+		st.ckRebar.SetChecked(saved.rebar != nil && *saved.rebar)
 	})
 	flags := map[string]bool{}
 	for _, it := range items {
@@ -395,7 +415,7 @@ func (st *guiState) applySmartDefaults() {
 	}
 	if !flags[tr("40HX GPU", "Видеокарта 40HX", "40HX 显卡")] {
 		st.sync(func() {
-			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckDisplayGSP, st.ckDevid, st.ckRebar, st.ckAudio, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf, st.ckDisplay} {
+			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckDisplayGSP, st.ckDevid, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf, st.ckDisplay} {
 				ck.SetChecked(false)
 			}
 		})
@@ -408,27 +428,42 @@ func (st *guiState) applySmartDefaults() {
 	if v, ok := flags["PCIe ASPM"]; ok {
 		needAspm = !v
 	}
-	needPerf := !hxcore.HighPerfPlanActive()
 	st.sync(func() {
 		st.ckEfi.SetChecked(needEfi)
 		st.ckDisplayGSP.SetChecked(false)
 		st.ckDevid.SetChecked(false)
 		st.ckDisplay.SetChecked(false)
-		st.ckRebar.SetChecked(false)
-		st.ckAudio.SetChecked(false)
 		st.ckGsp.SetChecked(false)
 		st.ckFast.SetChecked(needFast)
 		st.ckAspm.SetChecked(needAspm)
-		st.ckPerf.SetChecked(needPerf)
+		st.ckPerf.SetChecked(false)
 	})
 }
 
-func (st *guiState) noLogChange() *bool {
-	checked := st.ckNoLog.Checked()
-	if !st.ckNoLog.Enabled() || checked == st.savedNoLog {
+func switchChange(saved *bool, checked bool) *bool {
+	if checked == (saved != nil && *saved) {
 		return nil
 	}
 	return &checked
+}
+
+func (st *guiState) policyChanges() efiSwitches {
+	return efiSwitches{
+		noLog: switchChange(st.savedPolicies.noLog, st.ckNoLog.Checked()),
+		rebar: switchChange(st.savedPolicies.rebar, st.ckRebar.Checked()),
+		audio: switchChange(st.savedPolicies.audio, st.ckAudio.Checked()),
+	}
+}
+
+func (changes efiSwitches) apply() bool {
+	ok := applyNoLogOption(changes.noLog)
+	if changes.rebar != nil && !applyRebarLoadOption(*changes.rebar) {
+		ok = false
+	}
+	if changes.audio != nil && !applyAudioOption(*changes.audio) {
+		ok = false
+	}
+	return ok
 }
 
 func (st *guiState) window() MainWindow {
@@ -541,8 +576,6 @@ func (st *guiState) window() MainWindow {
 								sel := map[string]bool{
 									"efi":   st.ckEfi.Checked(),
 									"devid": st.ckDevid.Checked(),
-									"rebar": st.ckRebar.Checked(),
-									"audio": st.ckAudio.Checked(),
 									"gsp":   st.ckGsp.Checked(),
 									"fast":  st.ckFast.Checked(),
 									"aspm":  st.ckAspm.Checked(),
@@ -561,18 +594,18 @@ func (st *guiState) window() MainWindow {
 										return
 									}
 								}
-								go st.installSelected(sel, action, image, st.noLogChange())
+								go st.installSelected(sel, action, image, st.policyChanges())
 							}},
 							PushButton{AssignTo: &st.pbFull, MinSize: Size{Width: 190, Height: 32}, Font: bold, OnClicked: func() {
 								if !st.begin("install") {
 									return
 								}
-								noLog := st.noLogChange()
+								changes := st.policyChanges()
 								go func() {
 									defer st.end()
 									st.setActionsEnabled(false)
 									defer st.setActionsEnabled(true)
-									ok, partial := install(noLog)
+									ok, partial := install(changes)
 									st.finishInstall(ok, partial)
 								}()
 							}},
@@ -654,8 +687,8 @@ func runGUI() {
 	st.mw.Run()
 }
 
-func onlyLogChange(sel map[string]bool, displayImage []byte, noLog *bool) bool {
-	if noLog == nil || displayImage != nil {
+func (changes efiSwitches) onlyPolicies(sel map[string]bool, displayImage []byte) bool {
+	if changes == (efiSwitches{}) || displayImage != nil {
 		return false
 	}
 	for _, checked := range sel {
@@ -666,14 +699,14 @@ func onlyLogChange(sel map[string]bool, displayImage []byte, noLog *bool) bool {
 	return true
 }
 
-func (st *guiState) installSelected(sel map[string]bool, action string, displayImage []byte, noLog *bool) {
+func (st *guiState) installSelected(sel map[string]bool, action string, displayImage []byte, changes efiSwitches) {
 	defer st.end()
 	st.setActionsEnabled(false)
 	defer st.setActionsEnabled(true)
 
-	// Changing only the logging policy must leave PCIe tasks and drivers alone.
-	if onlyLogChange(sel, displayImage, noLog) {
-		st.finishInstall(applyNoLogOption(noLog), false)
+	// A policy-only edit must leave PCIe tasks and drivers alone.
+	if changes.onlyPolicies(sel, displayImage) {
+		st.finishInstall(changes.apply(), false)
 		return
 	}
 	if displayImage == nil || sel["efi"] {
@@ -684,20 +717,11 @@ func (st *guiState) installSelected(sel map[string]bool, action string, displayI
 		fmt.Println("[PCIe]", cleanupErr)
 		st.sync(func() { msgbox("40HX Installer", cleanupErr.Error(), mbIconWarn) })
 	}
-	efiOK := !sel["efi"] || installEFI(noLog)
-	ok := efiOK && applyNoLogOption(noLog)
+	efiOK := !sel["efi"] || installEFI(changes.noLog)
+	ok := efiOK && changes.apply()
 	partial := cleanupErr != nil
-	onlyDisplay := displayImage != nil && !sel["efi"] && !sel["rebar"] && !sel["audio"] && !sel["fast"] && !sel["aspm"] && !sel["perf"]
-	if efiOK && sel["efi"] && !sel["rebar"] && !applyRebarLoadOption(false) {
-		ok = false
-	}
+	onlyDisplay := displayImage != nil && !sel["efi"] && changes.rebar == nil && changes.audio == nil && !sel["fast"] && !sel["aspm"] && !sel["perf"]
 	if sel["devid"] && efiOK && !applyDevidSwapOption(true) {
-		ok = false
-	}
-	if sel["rebar"] && efiOK && !applyRebarLoadOption(true) {
-		ok = false
-	}
-	if sel["audio"] && efiOK && !applyAudioOption(true) {
 		ok = false
 	}
 	if displayImage != nil {

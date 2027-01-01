@@ -128,11 +128,11 @@ func retailMode(action string, device display.Device) (display.Mode, error) {
 	}
 	switch action {
 	case displayAuto, displayStock, displaySwap:
-		return display.RTX2070VBIOSOnly, nil
+		return display.RTX2070Default, nil
 	case displayEnableGSP, displayGSP:
-		return display.RTX2070GSP, nil
+		return display.RTX2070DisplayGSP, nil
 	case displayNoGSP:
-		return display.RTX2070Minimal, nil
+		return display.RTX2070DisplayNoGSP, nil
 	default:
 		return 0, fmt.Errorf("unsupported RTX 2070 display action %s", action)
 	}
@@ -200,12 +200,14 @@ func displayOption(action string, image []byte) (string, error) {
 		mode, regErr := target.CheckRegistry()
 		regName := tr("Display / RM settings", "Настройки видеовыходов / RM", "显示 / RM 设置")
 		if regErr == nil {
-			if mode.IsRTX2070() {
+			if mode.HasRTXDisplaySettings() {
+				regName = tr("RTX 2070 VBIOS and display settings", "VBIOS RTX 2070 и настройки видеовыходов", "RTX 2070 VBIOS 和显示设置")
+			} else if mode.IsRTX2070() {
 				regName = tr("RTX 2070 VBIOS (minimal)", "VBIOS RTX 2070 (минимальный)", "RTX 2070 VBIOS（精简）")
 			} else if mode.IsDPPlus() {
 				regName += " / J1 DP++"
 			}
-			if mode == display.RTX2070VBIOSOnly {
+			if !mode.ManagesGSP() {
 				regName += tr(" (GSP unmanaged)", " (без управления GSP)", "（不管理 GSP）")
 			} else if mode.GSPEnabled() {
 				regName += tr(" (GSP on)", " (GSP вкл.)", " (GSP 开启)")
@@ -300,10 +302,10 @@ func displayOption(action string, image []byte) (string, error) {
 }
 
 func displayGSPNotice(mode display.Mode) string {
-	switch mode {
-	case display.RTX2070GSP:
+	switch {
+	case mode.GSPEnabled():
 		return tr("GSP fallback selected (EnableGpuFirmware=1).", "Выбран резервный режим GSP (EnableGpuFirmware=1).", "已选择 GSP 备用模式（EnableGpuFirmware=1）。")
-	case display.RTX2070Minimal:
+	case mode.ManagesGSP():
 		return tr("CPU-RM selected (EnableGpuFirmware=0).", "Выбран режим CPU-RM (EnableGpuFirmware=0).", "已选择 CPU-RM 模式（EnableGpuFirmware=0）。")
 	default:
 		return tr("GSP settings stay unchanged.", "Настройки GSP останутся без изменений.", "保留现有 GSP 设置。")

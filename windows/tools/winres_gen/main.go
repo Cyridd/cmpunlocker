@@ -1,4 +1,4 @@
-// winres_gen writes the Windows version resources and the installer's UI manifest.
+// winres_gen writes the Windows version resources and the GUI manifests.
 package main
 
 import (
@@ -10,7 +10,7 @@ import (
 	"github.com/tc-hib/winres/version"
 )
 
-const windowsVersion = "3.2.1.0"
+const windowsVersion = "3.3.0.0"
 
 func main() {
 	tool := flag.String("tool", "inst40hx", "Go module name of the Windows tool")
@@ -37,6 +37,13 @@ func main() {
 		})
 	case "check40x":
 		filename, description = "40HXCheck.exe", "40HX Diagnostics"
+		rs.SetManifest(winres.AppManifest{
+			Identity:            winres.AssemblyIdentity{Name: "40HX.Check", Version: vi.FileVersion},
+			Description:         description,
+			UseCommonControlsV6: true,
+			DPIAwareness:        winres.DPIPerMonitorV2,
+			ExecutionLevel:      winres.AsInvoker,
+		})
 	case "uninstall40x":
 		filename, description = "40HXUninstaller.exe", "40HX Uninstaller"
 	case "winres_gen":

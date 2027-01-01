@@ -74,6 +74,7 @@ jobs:
           cp windows/tools/inst40hx/embed/40HXUNLK.EFI "$OUT/files/40HXUNLK.EFI"
           mkdir -p "$OUT/display"
           cp windows/display/{LICENSE,patch_vbios.py,verify_display_state.py} "$OUT/display/"
+          cp windows/HDA_AUDIO.md "$OUT/"
           cp windows/FORK_CHANGES.md "$OUT/FORK_CHANGES.md"
           cp windows/release-files/README.md "$OUT/README.md"
           cp windows/release-files/EFI_RECOVERY.md "$OUT/"

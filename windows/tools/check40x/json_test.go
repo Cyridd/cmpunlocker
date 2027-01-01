@@ -36,3 +36,45 @@ func TestJSONGPUsFromState(t *testing.T) {
 		t.Fatalf("unexpected GPU 1: %+v", gpus[1])
 	}
 }
+
+func TestEFISignatureState(t *testing.T) {
+	for _, tc := range []struct {
+		facts efiFacts
+		want  string
+	}{
+		{efiFacts{Deployed: true, Line: "unsigned"}, "unsigned"},
+		{efiFacts{Deployed: true, Line: "未签名"}, "unsigned"},
+		{efiFacts{Deployed: true, Signed: true}, "signed"},
+		{efiFacts{Unreadable: true}, "unreadable"},
+		{efiFacts{Unreadable: true, Deployed: true}, "unreadable"},
+		{efiFacts{}, "not_deployed"},
+	} {
+		if got := tc.facts.state(); got != tc.want {
+			t.Errorf("%v: got %s, want %s", tc.facts, got, tc.want)
+		}
+	}
+}
+
+func TestBenchmarkReport(t *testing.T) {
+	cards := []hxcore.GPUUnlockState{
+		{BDF: 0x100, Speed: 3, Width: 8, BeforeLoad: hxcore.RmLinkInfo{CurSpeed: 1, CurWidth: 8},
+			UnderLoad: hxcore.RmLinkInfo{CurSpeed: 3, CurWidth: 8},
+			Benchmark: &hxcore.PCIeBenchmark{VerifiedBytes: 128 << 20, HostToDevice: 5.8, DeviceToHost: 6.3}},
+		{BDF: 0x200, Speed: 1, Width: 16},
+	}
+	report := jsonGPUsFromState(cards)
+	first, second := report[0].PCIe, report[1].PCIe
+	if first.Before.Gen != 1 || first.Loaded.Gen != 3 || first.Loaded.Width != 8 || first.Benchmark.DeviceToHost != 6.3 {
+		t.Fatal(first)
+	}
+	if second.Loaded != nil || second.Benchmark != nil {
+		t.Fatal("copied another GPU's measurements")
+	}
+	if benchmarkComplete(nil) || benchmarkComplete(cards) || !benchmarkComplete(cards[:1]) {
+		t.Fatal("incomplete tests must not pass")
+	}
+	cards[0].Benchmark.Error = "data mismatch"
+	if benchmarkComplete(cards[:1]) {
+		t.Fatal("damaged transfer passed")
+	}
+}

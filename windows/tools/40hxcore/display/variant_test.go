@@ -42,7 +42,7 @@ func TestBackupImageIdentity(t *testing.T) {
 	before := m.writes
 	setDigest(v19Issue51SHA256)
 	record, err := readBackup(m)
-	if err != nil || record.digest != v19Issue51SHA256 || record.device != RTX2070 || len(record.previous) != len(profile) {
+	if err != nil || record.digest != v19Issue51SHA256 || record.device != RTX2070 || len(record.previous) != len(V19.registrySettings()) {
 		t.Fatal("wrong image or device identity", err)
 	}
 	if RTX2070.CheckRegistry(m) == nil || RTX2070.Restore(m) == nil || m.writes != before {

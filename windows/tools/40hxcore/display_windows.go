@@ -181,6 +181,11 @@ func findDisplayTarget(rollbackSlot string) (DisplayTarget, error) {
 
 func CurrentDisplayTarget() (DisplayTarget, error) { return findDisplayTarget("") }
 
+// DriverKey identifies this display adapter in EnumDisplayDevicesW.
+func (target DisplayTarget) DriverKey() string {
+	return GpuClassGUID + "\\" + target.slot
+}
+
 func (target DisplayTarget) open(access uint32) (registry.Key, error) {
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE, GpuClassPath+"\\"+target.slot, registry.QUERY_VALUE|access)
 	if err != nil {
@@ -372,4 +377,44 @@ func RestoreDisplayRegistry() error {
 		return fmt.Errorf(T("display rollback incomplete, backup retained: %w", "откат не завершён, резервная копия сохранена. %w", "还原未完成，已保留备份。%w"), err)
 	}
 	return nil
+}
+
+// RTEnabledAtBoot reports the TTU flag recorded at boot. This is not a
+// ray-tracing benchmark. Ignore stale, disabled, ambiguous or partial logs.
+func RTEnabledAtBoot(root string) bool {
+	log, err := readEfiLogMode(root, inspectDisplayLog)
+	if err != nil || log.control != "full" || log.prefix != "CMPUNLOCKER" {
+		return false
+	}
+	utc, err := utcHardwareClock()
+	if err != nil {
+		return false
+	}
+	boot := time.Now().Add(-windows.DurationSinceBoot())
+	if !display.RecentBoot(display.FirmwareLogTime(log.modified.Local(), utc), time.Time{}, boot) {
+		return false
+	}
+	body, ok := log.verifiedBody()
+	return ok && rtBootEvidence(string(body))
+}
+
+func rtBootEvidence(body string) bool {
+	var enabled, success bool
+	for line := range strings.SplitSeq(body, "\n") {
+		switch {
+		case strings.HasPrefix(line, "FUSE_SHADOWS "):
+			if enabled || !strings.Contains(" "+line+" ", " ttu=1 ") {
+				return false
+			}
+			enabled = true
+		case strings.HasPrefix(line, "CMPUNLOCKER-FUSE: RESULT "):
+			if !enabled || success || !strings.HasPrefix(line, "CMPUNLOCKER-FUSE: RESULT Ok(()) ") {
+				return false
+			}
+			success = true
+		case line == "CMPUNLOCKER: HANDOFF_READY Full":
+			return success
+		}
+	}
+	return false
 }

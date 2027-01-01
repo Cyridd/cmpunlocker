@@ -29,10 +29,14 @@ The Fuse stage enables RT cores (see
 The default EFI path keeps the firmware-assigned BARs and bridge windows.
 Compute unlock does not require ReBAR relocation.
 
-The **Experimental ReBAR relocation (8 GB BAR1)** checkbox is unchecked by
-default; full installation also leaves it disabled. To opt in after testing
-your platform, deploy the current FULL EFI and select Experimental ReBAR
-together. Later, `40HXInstaller.exe -rebar` can enable it as Administrator.
+ReBAR starts off on a clean installation. The installer reads the saved
+ESP policy and the 40HX boot entry. An EFI upgrade or full installation
+preserves those settings unless you change **Experimental ReBAR relocation
+(8 GB BAR1)**. Select the box to enable relocation or clear it to disable
+it, then click **Install selected**. Deploy the current FULL EFI before
+enabling ReBAR or select both together. The equivalent commands are
+`40HXInstaller.exe -rebar` and `40HXInstaller.exe -norebar`.
+
 The installer verifies the BCD loadoptions and writes an explicit policy to
 `\EFI\40HX\REBAR.CFG` on the ESP. Firmware may pass binary Windows
 OptionalData to a copied boot entry, so BCD readback alone is insufficient.
@@ -84,8 +88,7 @@ assembles a package into `release-fork/` from the following inputs:
 - [`release-files/`](release-files/) - documents and helpers that ship alongside
   the binaries, including `make_usb_efi.bat` for a FAT32 unlock USB,
   [EFI_RECOVERY.md](release-files/EFI_RECOVERY.md) and the package README.
-  No benchmark is bundled; for an independent compute
-  check use a third-party tool such as
+  For an independent compute check, use a third-party tool such as
   [clpeak](https://github.com/krrishnarraj/clpeak) (CUDA backend) or
   [OpenCL-Benchmark](https://github.com/ProjectPhysX/OpenCL-Benchmark).
 
@@ -160,7 +163,7 @@ sudo ./sign_efi.sh                           # signs Rust FULL -> 40HXUNLK.signe
 ```
 
 To rebuild the unsigned Rust FULL image from source before signing, run
-`RUSTUP_TOOLCHAIN=1.100.1 bash build_installer_efi.sh` in `windows/efi-rust/`
+`RUSTUP_TOOLCHAIN=1.101.0 bash build_installer_efi.sh` in `windows/efi-rust/`
 first (see [EFI Build](#efi-build) below).
 
 `sign_efi.sh` never overwrites the unsigned build, refuses an already-signed
@@ -232,6 +235,8 @@ certificate's Common Name, which should be the key you enrolled.
 Run `40HXInstaller.exe` as Administrator. The GUI scans the current state and
 preselects missing or outdated components. A complete installation preserves
 the configured GSP policy and leaves the optional display profile alone.
+**High-performance plan** starts unchecked. To switch power plans, select
+it and click **Install selected**.
 
 - Deploys `40HXUNLK.EFI` and registers the **40HX Unlock** boot entry
   for PCIe Gen3 support, RT cores and compute.
@@ -266,7 +271,7 @@ unrecognized). To check the running firmware, use `nvidia-smi -q`.
 After installation, shut down fully, power on and select **40HX Unlock**. The EFI screen should appear briefly before
 Windows starts. Run `40HXCheck.exe` after signing in.
 
-The installer UI and log support three languages:
+The installer and checker support English, Russian and Chinese. The checker uses the installer’s saved language unless you pass `-lang`.
 
 ```text
 40HXInstaller.exe -lang en   # English (default)
@@ -323,9 +328,10 @@ no output device. The FULL EFI contains an opt-in audio step that exposes
 function 1 and assigns its BAR0 inside a 1 MiB extension of the parent root
 port window. It is disabled by default and enabled only by
 `\EFI\40HX\AUDIO.CFG` (`CMP40HX_AUDIO_V1=1`). Use `40HXInstaller.exe -audio`
-or the **Experimental HDA audio output (10DE:10F9)** checkbox, and
-`-noaudio` to disable it. The change is volatile and handles a single card
-only. See [HDA_AUDIO.md](HDA_AUDIO.md) for the mechanism, limits and log
+or select **Experimental HDA audio output (10DE:10F9)**. Clear the box
+or use `-noaudio` to disable it. Click **Install selected** after changing
+the checkbox. The installer preserves the setting across upgrades. The
+EFI applies it on each boot with a single card. See [HDA_AUDIO.md](HDA_AUDIO.md) for the mechanism, limits and log
 format.
 
 ## Experimental ASUS display output
@@ -414,10 +420,22 @@ A swapped card needs an enabled `DEVID.CFG` and 3D controller class
 copies must match the selected image. For a signed image, supply the same
 `-efi` argument or sidecar used at installation.
 
-The default RTX 2070 profile saves a rollback record, writes the verified
-328,192-byte `vbios` override and writes `DISPLAY.CFG` last. Installation,
-display checks and rollback leave `EnableGpuFirmware` and `RmDisableGspLoad`
-untouched, even if either value is missing or changes later.
+The RTX 2070 profile backs up the previous values, applies the 13 display
+DWORDs below, writes the verified 328,192-byte RTX 2070 `vbios` override
+and writes `DISPLAY.CFG` last. These display settings also apply when
+you select a GSP mode explicitly.
+
+| DWORD value | Registry entries |
+| --- | --- |
+| `1` | `AdapterType`, `RmDisableHdcp22`, `RMDisableDispNotifyCfgCmd`, `RMDisableOptimalPowerForPadlinkPll`, `RMDisableDispClkDisablement`, `RMI2cRevalidateDdcPortWAR` |
+| `0` | `RmDpuHdcpOffload`, `RMHdcpOffload`, `RMEnableIMP`, `RmDispLowPowerFeatures`, `RmDispInitLatencyDispclkOptimization` |
+| `17` | `RmDisableDisplayMux` |
+| `0x3ff` | `RMI2cValidatedPortMask` |
+
+The RTX 2070 profile leaves `EnableMsHybrid` and `DevicesConnected` alone.
+By default, installation, display checks and rollback also leave
+`EnableGpuFirmware` and `RmDisableGspLoad` untouched, even if either value
+is missing or changes later.
 
 The fallback option `-display-enable-gsp` sets `EnableGpuFirmware=1` and
 removes `RmDisableGspLoad`. To force CPU-RM, `-display-enable-nogsp` sets
@@ -456,8 +474,7 @@ what happened during an earlier boot. It cannot pass the current boot check.
 If PDISP initialized but J5 remains unconfirmed, check `FUSE_DISPLAY_J5_IO`
 in the EFI log. Older builds only recorded `ready=false`. To update the EFI
 with V19 already enabled, select **Install EFI and boot entry (PCIe Gen3, RT cores, Compute)**
-and keep **Experimental ReBAR relocation** checked if ReBAR is in use.
-Keep the log setting unchanged and leave the other boxes clear. Click **Install selected**, then cold-boot
+and leave the ReBAR, audio and log settings unchanged. Click **Install selected**, then cold-boot
 through **40HX Unlock**. The saved V19 settings and backup stay in place.
 
 A pass cannot establish that the driver used the override or that a
@@ -487,8 +504,9 @@ as Administrator before switching profiles, device IDs or drivers. Cold-boot
 again. The command clears the ESP opt-in and restores only settings managed
 by the profile. Removing the EFI component also attempts this cleanup.
 
-Earlier RTX 2070 profiles, explicit GSP choices and legacy V19/DP++ profiles
-restore the previous GSP values, including their absence. Restore those
+An older RTX 2070 backup restores only the entries that version managed.
+Profiles with explicit GSP choices and legacy V19/DP++ profiles restore the
+previous GSP values, including their absence. Restore those
 profiles before manually changing GSP. If a managed value has changed
 independently, the installer reports the conflict and retains the backup.
 Keep the backup intact until the restore succeeds.
@@ -554,7 +572,7 @@ setting.
 Use one action per invocation. Unknown switches, missing arguments and
 multiple actions return exit code 2 before elevation. `-lang ru` alone opens
 the GUI. With no other action, `-y` or `-efi <path>` starts a full install
-with ReBAR off. Run from an elevated shell when scripting so the exit code
+that preserves the existing ReBAR, audio and logging settings. Run from an elevated shell when scripting so the exit code
 comes from the installer process that performs the work. The GUI executable
 writes command output to `%TEMP%\40HX_installer.log`. For a separate log,
 run `.\40HXInstaller.exe -gen3-status -log .\pcie-status.txt` and open
@@ -611,15 +629,35 @@ anything. The uninstaller removes that key.
 
 ## Verify the Unlock
 
-After Windows login, run `40HXCheck.exe` as Administrator. A healthy result
-shows:
+After signing in, run `40HXCheck.exe` as Administrator. **Overview** shows
+the selected GPU. The summary describes all detected cards. **Refresh**
+repeats the compute and link checks. **Full report** includes per-card
+measurements, driver errors and recovery advice. **Copy report** and
+**Export report** copy or save that text on request. Review it before
+sharing it.
 
-- INT8 `dp4a` and Tensor Core FP16 WMMA measurements above their thresholds;
-- the negotiated speed under load and the expected width for the slot;
-- GSP and ReBAR status without Code 43;
-- an `Unlock EFI:` line reporting whether the image deployed on the ESP is
-  signed, and by which certificate. With Secure Boot on and an unsigned image,
-  the verdict says so directly rather than reporting a generic "not unlocked".
+**Desktop** shows the first active Windows desktop on the selected GPU.
+The checker matches the CUDA adapter LUID to an active Windows display
+path. If that fails, it asks NVAPI which physical GPU owns each active
+display. The full report includes the source of the mode. On a single
+ASUS card the checker also verifies the display profile against the
+registry backup and software image. Test audio playback separately.
+
+**RT cores** shows the count reported by
+[`NvAPI_GPU_GetGPUInfo`](https://github.com/NVIDIA/nvapi/blob/51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e/nvapi.h#L4468-L4508),
+including zero. This works with EFI logging disabled. If NVAPI returns
+an error or a count above the TU106 limit, the report includes the reason.
+With one card, a complete FULL log from the current boot can still confirm
+that EFI enabled TTU. The checker never derives a core count from that flag
+or the number of active SMs. Test ray tracing with a
+[separate workload](../docs/rt-cores.md#verifying).
+
+Check the following results after a cold boot.
+
+- INT8 `dp4a` and Tensor Core FP16 WMMA exceed their thresholds.
+- The negotiated speed and width under load match the slot.
+- GSP and BAR1 match the expected settings.
+- The full report identifies the EFI signature state and the signer when available.
 
 The checker uses the installed NVIDIA driver. It runs two small PTX 6.5 (`sm_75`) kernels
 through the system `nvcuda.dll`. The INT8 `dp4a` test passes at `5.0 TOPS` or
@@ -632,12 +670,43 @@ NVIDIA RM through `NV2080_CTRL_CMD_BUS_GET_INFO_V2` and
 in `FUSE_SHADOWS` and a successful `CMPUNLOCKER-FUSE: RESULT`. The native
 FECS selector values alone cannot establish Windows throughput.
 
+### PCIe benchmark
+
+The checker samples the link before the CUDA probes and again during GPU
+work. The first sample may already reflect other activity. The reported
+speed and width come from the same sample at the highest observed
+generation under load. If that read fails, the summary uses the initial
+link and **Under load** stays unavailable.
+
+Click **Run benchmarks** or start `40HXCheck.exe -benchmark` to include
+pinned-memory transfers on each detected card. Close other GPU workloads
+for comparable results. The test uses 64 MiB of pinned host memory and
+32 MiB of GPU memory per card, one card at a time. It never requests a
+link speed change.
+
+After one warm-up, each direction runs three timed batches of eight 32 MiB
+copies. The checker reports median throughput in decimal GB/s. It compares
+the final 32 MiB buffer after every round trip, including the warm-up,
+for 128 MiB checked in total. A mismatch or CUDA error invalidates both
+rates. A 60-second timeout on the GPU worker lets the checker report a
+stalled driver.
+
+### JSON and logs
+
+`40HXCheck.exe -json -benchmark` runs the same test without opening the
+dashboard. Each `gpus[].pcie` record can include `before_load` and
+`under_load` with `gen` and `width`. The optional `benchmark` object
+contains `h2d_gb_per_s`, `d2h_gb_per_s` and `verified_bytes` on success
+or `error` on failure. A requested benchmark that cannot complete on all
+cards returns exit code 2. Run from an elevated shell to capture stdout.
+
 `40HXCheck.exe -json` prints schema `40hxcheck/v2`. `verdict.status` is
 `unlock_ok` when compute is unlocked and the link reached Gen3, and
 `compute_only` when compute is unlocked but the link is below Gen3. The other
 values are `not_unlocked`, `driver_not_ready`, `legacy_boot_no_efi`,
-`secure_boot_blocks_unsigned_efi` and `inconclusive`. The per-GPU field
-`pcie.rm_cap_gen` gives the RM capability when available. The top-level
+`secure_boot_blocks_unsigned_efi` and `inconclusive`. Each GPU can report `rt_cores`, `nvapi_error`, `desktop` and
+`desktop_source`. A missing `rt_cores` field means the count is unknown.
+The per-GPU field `pcie.rm_cap_gen` gives the RM capability when available. The top-level
 `pcie.logon_target_gen` appears only if an active legacy task is recognized.
 The `notes` array includes cleanup advice and saved PCIe pauses, including
 slots missing from the RM query. Like
@@ -828,9 +897,9 @@ is pushed. It runs the CI workflow on the tagged commit, including the Go check
 of the complete embedded image and the comparison with a fresh Rust FULL
 build. Packaging and draft creation require that workflow to pass.
 
-For v3.2.1 the Go tools report `v3.2.1`, Windows file properties show
-`3.2.1.0` and the Rust EFI workspace uses `3.2.1`. Run
-`python3 windows/tools/check_versions.py --tag v3.2.1` from the repository
+For v3.3.0 the Go tools report `v3.3.0`, Windows file properties show
+`3.3.0.0` and the Rust EFI workspace uses `3.3.0`. Run
+`python3 windows/tools/check_versions.py --tag v3.3.0` from the repository
 root with Python 3.11 or newer. CI checks the workspace, lockfile, Go version,
 Windows resources and USB helper. Release packaging also checks the tag.
 The installer uses a Go table generated from the Python V19 edits. After
@@ -846,7 +915,7 @@ for module in inst40hx check40x uninstall40x winres_gen; do
 done
 ```
 
-After CI passes, the workflow attaches `CMP40HX-Windows-v3.2.1.zip` and its
+After CI passes, the workflow attaches `CMP40HX-Windows-v3.3.0.zip` and its
 archive checksum in `SHA256SUMS.txt` to the release draft. Review the notes
 and assets before publishing the release on GitHub.
 

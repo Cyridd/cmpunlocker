@@ -51,8 +51,8 @@ The notice asking for manual boot-order setup uses an information icon.
    AMD ports, the EFI reserves MMIO through firmware and checks the bridge
    and BAR registers. Confirm the resulting size in Windows.
 
-7. ReBAR resource relocation is experimental and disabled by default, including
-   full installation and USB/fallback boot. Selecting the ReBAR component
+7. ReBAR resource relocation is experimental and off on a fresh installation.
+   Upgrades preserve the saved policy. Selecting the ReBAR component
    or `-rebar` adds `--experimental-rebar` to the EFI entry; `-norebar` disables
    it. Compute unlock does not require relocation. See the
    [disk/PCI audit](https://github.com/Cyridd/cmpunlocker/blob/main/docs/research/WINDOWS_DISK_PCI_AUDIT.md).
@@ -88,6 +88,8 @@ The notice asking for manual boot-order setup uses an information icon.
     in both Gen2 and Gen3 modes and clears only the `RMPcieLinkSpeed=0x5`
     DWORD. `40HXCheck.exe` uses the installed NVIDIA driver for compute,
     PCIe and ReBAR diagnostics and writes JSON schema `40hxcheck/v2`.
+    The dashboard shows the link before and during GPU work. **Run benchmarks**
+    adds bidirectional CUDA transfers and a data integrity check.
 13. Manual PCIe requests verify Gen2 before requesting Gen3. The installer
     pauses requests for a slot after a reset, lost GPU or interrupted
     change. The checker reports recovery steps.

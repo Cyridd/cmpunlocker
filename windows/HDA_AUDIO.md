@@ -30,7 +30,7 @@ and NVIDIA driver intact.
 The console reports `CMPUNLOCKER-AUDIO: RESULT <tag>`. The expected result
 is `EXPOSED_AND_ASSIGNED`. With EFI disk logging enabled, the EFI replaces
 `\EFI\40HX\HDAEXP.TXT` on the ESP with the new report.
-[Disabling EFI logs](README.md#hibernation-and-efi-logs) leaves any previous
+[Disabling EFI logs](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md#hibernation-and-efi-logs) leaves any previous
 report untouched and keeps the audio step enabled if requested.
 
 If the unlock scan finds multiple CMP targets, the audio step writes
@@ -51,8 +51,11 @@ Both commands work with an active ASUS RTX 2070 or V19 profile. They leave
 requires both installed EFI copies to match the selected FULL image with
 audio support. Disabling audio works even if the copies differ.
 
-The GUI has the matching **Experimental HDA audio output (10DE:10F9)**
-checkbox. The EFI entry load option `--no-audio` also overrides an enabling
+The **Experimental HDA audio output (10DE:10F9)** checkbox shows the
+saved setting. Select it to enable audio or clear it to disable audio.
+Click **Install selected** and reboot. If the installer cannot read the
+setting, leaving the box clear preserves the existing file. The EFI entry
+load option `--no-audio` also overrides an enabling
 file.
 
 After enabling, reboot through the 40HX Unlock entry. In Device Manager
@@ -89,7 +92,7 @@ enumerated `10DE:10F9` and HDMI/DP audio worked after the driver loaded.
 The log ended with
 `EXPOSE_SUMMARY targets=1 unlock_state=ok result=EXPOSED_AND_ASSIGNED`.
 
-The [host tests](efi-rust/core/tests/hda.rs) model PCI configuration reads
+The [host tests](https://github.com/Cyridd/cmpunlocker/blob/main/windows/efi-rust/core/tests/hda.rs) model PCI configuration reads
 and writes, including overlapping resources and failed writes. They do not
 exercise the firmware's DXE allocator or audio playback.
 
@@ -97,7 +100,7 @@ To reproduce the installer's FULL image, run the build script from
 `windows/efi-rust/` with the pinned toolchain.
 
 ```bash
-RUSTUP_TOOLCHAIN=1.100.1 bash build_installer_efi.sh
+RUSTUP_TOOLCHAIN=1.101.0 bash build_installer_efi.sh
 ```
 
 Without `AUDIO.CFG`, the audio step leaves `0x8A15C` and the bridge window

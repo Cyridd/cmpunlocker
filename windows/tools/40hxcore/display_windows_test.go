@@ -66,3 +66,17 @@ func TestDisplayOnlyAcceptsNewestManagedLog(t *testing.T) {
 		t.Fatal("fell back to previous boot")
 	}
 }
+
+func TestRTBootEvidence(t *testing.T) {
+	const enabled = "FUSE_SHADOWS g3=0 ttu=1 ss_or=0\n"
+	const ok = "CMPUNLOCKER-FUSE: RESULT Ok(()) LCAP=00453d03\n"
+	const ready = "CMPUNLOCKER: HANDOFF_READY Full\n"
+	if !rtBootEvidence(enabled + ok + ready) {
+		t.Fatal("missing TTU readback")
+	}
+	for _, body := range []string{enabled, enabled + ok, ok + ready, enabled + enabled + ok + ready, "FUSE_SHADOWS ttu=10\n" + ok + ready, enabled + "CMPUNLOCKER-FUSE: RESULT Err(test)\n" + ready} {
+		if rtBootEvidence(body) {
+			t.Fatal("accepted ambiguous or incomplete TTU record", body)
+		}
+	}
+}

@@ -29,7 +29,12 @@ const (
 // ReadNoLogPolicy reports the saved ESP setting. A boot manager can also
 // suppress logging for one boot with --no-log, independently of this file.
 func ReadNoLogPolicy(esp string) (bool, error) {
-	file, err := openLogNode(filepath.Join(esp, "EFI", "40HX", NoLogPolicyFile), false, false)
+	return ReadEFISwitch(esp, NoLogPolicyFile, NoLogPolicyEnabled, NoLogPolicyDisabled)
+}
+
+// ReadEFISwitch distinguishes a missing opt-in from an unreadable or malformed file.
+func ReadEFISwitch(esp, name, enabled, disabled string) (bool, error) {
+	file, err := openLogNode(filepath.Join(esp, "EFI", "40HX", name), false, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -42,12 +47,12 @@ func ReadNoLogPolicy(esp string) (bool, error) {
 		return false, err
 	}
 	switch string(data) {
-	case NoLogPolicyEnabled:
+	case enabled:
 		return true, nil
-	case NoLogPolicyDisabled:
+	case disabled:
 		return false, nil
 	default:
-		return false, errors.New(T("Invalid NOLOG.CFG", "Неверный формат NOLOG.CFG", "NOLOG.CFG 格式无效"))
+		return false, fmt.Errorf(T("Invalid %s", "Неверный формат %s", "%s 格式无效"), name)
 	}
 }
 

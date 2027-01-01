@@ -2,6 +2,7 @@ package hxcore
 
 import (
 	"fmt"
+	"runtime"
 	"sort"
 
 	"golang.org/x/sys/windows/registry"
@@ -10,23 +11,31 @@ import (
 // GPUUnlockState holds per-card measured compute, PCIe, and ReBAR state
 // obtained without loading any third-party kernel driver.
 type GPUUnlockState struct {
-	Domain          uint32
-	BDF             uint32 // PCI BDF (bus<<8 | dev<<3 | fn)
-	Link            RmLinkInfo
-	Speed           uint32 // Negotiated PCIe gen (0=unknown)
-	MaxSpeed        uint32 // Maximum advertised PCIe gen (0=unknown)
-	Width           uint32 // Negotiated link width lanes (0=unknown)
-	MaxWidth        uint32 // Maximum advertised link width lanes (0=unknown)
-	ComputeMeasured bool
-	Unlocked        bool
-	Dp4aOK          bool
-	Dp4aTOPS        float64
-	WmmaFP16OK      bool
-	WmmaFP16TFLOPS  float64
-	ComputeErr      string
-	RebarOK         bool
-	RebarSizeMB     uint32
-	RebarOn         bool
+	AdapterLUID            [2]uint32 `json:"-"` // only for matching the Windows display path within the worker
+	RTCores                *uint32
+	NVAPIError             string
+	Desktop, DesktopSource string
+	SMCount, MemoryMiB     uint32
+	Domain                 uint32
+	BDF                    uint32 // PCI BDF (bus<<8 | dev<<3 | fn)
+	Link                   RmLinkInfo
+	BeforeLoad             RmLinkInfo
+	UnderLoad              RmLinkInfo
+	Benchmark              *PCIeBenchmark
+	Speed                  uint32 // Negotiated PCIe gen (0=unknown)
+	MaxSpeed               uint32 // Maximum advertised PCIe gen (0=unknown)
+	Width                  uint32 // Negotiated link width lanes (0=unknown)
+	MaxWidth               uint32 // Maximum advertised link width lanes (0=unknown)
+	ComputeMeasured        bool
+	Unlocked               bool
+	Dp4aOK                 bool
+	Dp4aTOPS               float64
+	WmmaFP16OK             bool
+	WmmaFP16TFLOPS         float64
+	ComputeErr             string
+	RebarOK                bool
+	RebarSizeMB            uint32
+	RebarOn                bool
 }
 
 // FormatBDF formats a packed PCI BDF as "bb:dd.f" (lowercase hex).
@@ -212,26 +221,92 @@ func summarizeUnlockStates(gpus []GPUUnlockState, st *UnlockState) {
 // and verifies compute unlock via nvcuda.dll PTX microbenchmarks (dp4a + WMMA FP16).
 // No third-party kernel driver is loaded.
 func ProbeUnlockState(runCompute bool) *UnlockState {
+	return probeUnlockState(runCompute, false)
+}
+
+// BenchmarkUnlockState adds a pinned-memory transfer test to the standard scan.
+func BenchmarkUnlockState() *UnlockState {
+	return probeUnlockState(true, true)
+}
+
+type cardProbe struct {
+	luid               [2]uint32
+	smCount, memoryMiB uint32
+	compute            CudaComputeResult
+	loaded             RmLinkInfo
+	benchmark          *PCIeBenchmark
+}
+
+func (p *cardProbe) observe(link RmLinkInfo) {
+	if link.CurSpeed > 0 && link.CurSpeed >= p.loaded.CurSpeed && link.CurWidth > 0 {
+		p.loaded = link
+	}
+}
+
+func probeUnlockState(runCompute, transfers bool) *UnlockState {
 	st := &UnlockState{}
-	rmGPUs, trErrs := QueryRmGPUs()
-	st.TransportErrs = trErrs
-	if len(rmGPUs) == 0 {
-		return st
-	}
-	st.RmOK = true
-
-	var cudaMap map[cudaKey]CudaComputeResult
+	probes := make(map[cudaKey]*cardProbe)
+	var api *cudaAPI
+	var devices map[cudaKey]int32
+	var cudaErr error
 	if runCompute {
-		var cudaErr error
-		cudaMap, cudaErr = ProbeCudaCompute(rmGPUs)
-		if cudaErr != nil {
-			st.CudaErr = cudaErr.Error()
-		}
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 	}
-
+	// Keep the read-only RM session for this exact card open across the
+	// CUDA probes. Each sample uses the same subdevice as the initial read.
+	rmGPUs, trErrs, _ := visitRmCMP40GPUs(func(s *rmSession, hSub uint32, rg *RmGPUInfo) error {
+		if !runCompute || cudaErr != nil {
+			return nil
+		}
+		if api == nil {
+			api, devices, cudaErr = cudaDevices()
+			if cudaErr != nil {
+				st.CudaErr = cudaErr.Error()
+				return nil
+			}
+		}
+		key := cudaKey{rg.Domain, rg.Bus, rg.Slot}
+		probe := &cardProbe{}
+		probes[key] = probe
+		dev, ok := devices[key]
+		if !ok || rg.BDF == 0 {
+			probe.compute.Error = "no matching CUDA device for PCI slot"
+			return nil
+		}
+		sample := func() {
+			if link, err := s.readPCIeLink(hSub); err == nil {
+				probe.observe(link)
+			}
+		}
+		probe.luid = api.displayLUID(dev)
+		probe.smCount, probe.memoryMiB = api.deviceResources(dev)
+		probe.compute = api.probeDevice(dev, sample)
+		if transfers {
+			probe.benchmark = api.benchmarkPCIe(dev, sample)
+		}
+		return nil
+	})
+	st.TransportErrs = trErrs
+	st.RmOK = len(rmGPUs) > 0
 	gpus := make([]GPUUnlockState, 0, len(rmGPUs))
 	for _, rg := range rmGPUs {
+		before := rg.Link
+		probe := probes[cudaKey{rg.Domain, rg.Bus, rg.Slot}]
+		if probe != nil && probe.loaded.CurSpeed != 0 {
+			rg.Link = probe.loaded
+			if rg.Link.MaxSpeed == 0 {
+				rg.Link.MaxSpeed = before.MaxSpeed
+			}
+			if rg.Link.MaxWidth == 0 {
+				rg.Link.MaxWidth = before.MaxWidth
+			}
+			if rg.Link.CapGen == 0 {
+				rg.Link.CapGen = before.CapGen
+			}
+		}
 		entry := GPUUnlockState{
+			BeforeLoad:  before,
 			Domain:      rg.Domain,
 			BDF:         rg.BDF,
 			Link:        rg.Link,
@@ -246,7 +321,12 @@ func ProbeUnlockState(runCompute bool) *UnlockState {
 		if entry.MaxSpeed < rg.Link.CapGen {
 			entry.MaxSpeed = rg.Link.CapGen
 		}
-		if cr, ok := cudaMap[cudaKey{Domain: rg.Domain, Bus: rg.Bus, Slot: rg.Slot}]; ok {
+		if probe != nil {
+			entry.UnderLoad = probe.loaded
+			entry.Benchmark = probe.benchmark
+			entry.AdapterLUID = probe.luid
+			entry.SMCount, entry.MemoryMiB = probe.smCount, probe.memoryMiB
+			cr := probe.compute
 			entry.ComputeMeasured = cr.Measured
 			entry.Unlocked = cr.Unlocked
 			entry.Dp4aOK = cr.Dp4aOK
@@ -257,6 +337,16 @@ func ProbeUnlockState(runCompute bool) *UnlockState {
 			if cr.Measured {
 				st.CudaOK = true
 			}
+		}
+		if transfers && entry.Benchmark == nil {
+			reason := entry.ComputeErr
+			if reason == "" {
+				reason = st.CudaErr
+			}
+			if reason == "" {
+				reason = "PCIe benchmark unavailable"
+			}
+			entry.Benchmark = &PCIeBenchmark{Error: reason}
 		}
 		gpus = append(gpus, entry)
 	}

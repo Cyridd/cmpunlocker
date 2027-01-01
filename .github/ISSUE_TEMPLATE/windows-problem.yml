@@ -17,9 +17,11 @@ body:
         For the Linux kernel-module patches and `install.sh`, use the
         **Build problem** or **Unlock not working** templates instead.
 
-        **If the machine will not boot**, do not wait for a reply: boot a
-        Windows installer or recovery USB, mount the EFI System Partition, and
-        delete `EFI\40HX`. See `windows/README.md` → *Recovery*.
+        **If the machine will not boot**, shut down, disconnect the unlock
+        USB and choose the original **Windows Boot Manager** from the firmware
+        boot menu. Use a second GPU if the display stays black. Back up the EFI
+        System Partition, including the fallback loader backup and logs, before
+        changing any files. Follow the [EFI recovery guide](https://github.com/Cyridd/cmpunlocker/blob/main/windows/release-files/EFI_RECOVERY.md).
 
   - type: checkboxes
     id: prereqs

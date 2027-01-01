@@ -196,12 +196,12 @@ Earlier Windows testing on NVIDIA `621.01` trained the CMP 40HX to PCIe Gen3 x16
 ## Build the installer EFI
 
 The installer embeds only FULL, with opt-in ReBAR and managed ESP logs.
-Build it on x86-64 Linux with Python 3 and Rust 1.100.1.
+Build it on x86-64 Linux with Python 3 and Rust 1.101.0.
 
 ```bash
-rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-uefi
-cargo +1.100.1 fetch --locked --target x86_64-unknown-uefi
-RUSTUP_TOOLCHAIN=1.100.1 bash build_installer_efi.sh
+rustup toolchain install 1.101.0 --profile minimal --target x86_64-unknown-uefi
+cargo +1.101.0 fetch --locked --target x86_64-unknown-uefi
+RUSTUP_TOOLCHAIN=1.101.0 bash build_installer_efi.sh
 python3 tests/compare_installer_efi.py \
   target/x86_64-unknown-uefi/release/cmp40-unlock-full.efi \
   ../tools/inst40hx/embed/40HXUNLK.EFI
@@ -229,7 +229,7 @@ python3 -m unittest discover -s tests -p 'test_trace_log.py' -v
 ```
 
 The Windows command checks the library; it does not run Windows test binaries
-or require a Windows linker. The CI job uses Rust 1.100.1. This dependency-free
+or require a Windows linker. The CI job uses Rust 1.101.0. This dependency-free
 core declares Rust 1.85 as its minimum supported compiler.
 
 ## Build and boot-check the read-only EFI

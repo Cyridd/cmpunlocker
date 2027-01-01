@@ -176,7 +176,7 @@ func main() {
 		printHelp()
 		return
 	case installAction:
-		if ok, _ := install(nil); !ok {
+		if ok, _ := install(efiSwitches{}); !ok {
 			os.Exit(1)
 		}
 	default:
@@ -334,7 +334,7 @@ func printHelp() {
 	fmt.Println("         40HXInstaller.exe -gen3-disable #", tr("remove legacy PCIe task and RMPcieLinkSpeed=0x5", "удалить старую задачу PCIe и RMPcieLinkSpeed=0x5", "清理旧版 PCIe 任务和 RMPcieLinkSpeed=0x5"))
 	fmt.Println("         40HXInstaller.exe -display-enable <222744.rom>     #", tr("RTX 2070 VBIOS, preserve GSP (legacy stock ROM/V19 disables GSP)", "VBIOS RTX 2070 без изменения GSP (старый дамп/V19 отключает GSP)", "RTX 2070 VBIOS 保留 GSP（旧版原始转储/V19 关闭 GSP）"))
 	fmt.Println("         40HXInstaller.exe -display-enable-gsp <222744.rom> #", tr("RTX 2070 VBIOS, enable GSP (EnableGpuFirmware=1)", "VBIOS RTX 2070, включить GSP (EnableGpuFirmware=1)", "RTX 2070 VBIOS，开启 GSP（EnableGpuFirmware=1）"))
-	fmt.Println("         40HXInstaller.exe -display-enable-nogsp <222744.rom> #", tr("ASUS display via RTX 2070 VBIOS (minimal, GSP off)", "видеовыходы ASUS через VBIOS RTX 2070 (минимальный, GSP выкл.)", "通过 RTX 2070 VBIOS 启用 ASUS 显示输出（精简，GSP 关闭）"))
+	fmt.Println("         40HXInstaller.exe -display-enable-nogsp <222744.rom> #", tr("ASUS display via RTX 2070 VBIOS (GSP off)", "видеовыходы ASUS через VBIOS RTX 2070 (GSP выкл.)", "通过 RTX 2070 VBIOS 启用 ASUS 显示输出（GSP 关闭）"))
 	fmt.Println("         40HXInstaller.exe -display-enable-swap <rom|v19>  #", tr("active 1F06/1F07 driver (RTX 2070 VBIOS or legacy V19)", "активный драйвер 1F06/1F07 (VBIOS RTX 2070 или V19)", "已启动的 1F06/1F07 驱动（RTX 2070 VBIOS 或旧版 V19）"))
 	fmt.Println("         40HXInstaller.exe -display-enable-swap-gsp <rom|v19> #", tr("legacy V19 with GSP on for active 1F06/1F07", "устаревший V19 с GSP для активного 1F06/1F07", "旧版 V19 开启 GSP（仅 1F06/1F07）"))
 	fmt.Println("         40HXInstaller.exe -display-enable-dpplus <rom|v19> #", tr("legacy V19 J1 DP++, 1F0B/1F06/1F07, GSP off", "устаревший V19 J1 DP++, 1F0B/1F06/1F07, GSP выкл.", "旧版 V19 J1 DP++，1F0B/1F06/1F07，关闭 GSP"))
@@ -708,7 +708,7 @@ func applyRebarLoadOption(enable bool) bool {
 	return true
 }
 
-func install(noLog *bool) (ok, partial bool) {
+func install(changes efiSwitches) (ok, partial bool) {
 	fmt.Println("==============================================")
 	fmt.Println("  CMP 40HX Windows Unlock Installer " + hxcore.Version)
 	fmt.Println(tr("  Compute + RT cores + PCIe Gen3 x16 (EFI + nvlddmkm RM, no BYOVD drivers)",
@@ -783,13 +783,12 @@ func install(noLog *bool) (ok, partial bool) {
 	}
 
 	fmt.Println(tr("[5/5] Deploying 40HXUNLK.EFI (Compute, RT cores, PCIe Gen3) and boot entry...", "[5/5] Развёртывание 40HXUNLK.EFI (вычисления, RT-ядра, PCIe Gen3) и записи загрузки...", "[5/5] 部署 40HXUNLK.EFI (算力、RT 核心、PCIe Gen3) 并注册启动项..."))
-	efiOK := installEFI(noLog)
-	logOK := efiOK && applyNoLogOption(noLog)
-	rebarOK := efiOK && applyRebarLoadOption(false)
+	efiOK := installEFI(changes.noLog)
+	settingsOK := efiOK && changes.apply()
 
 	fmt.Println()
-	if !efiOK || !logOK || !rebarOK {
-		warning := tr("EFI or ReBAR setup failed. Check the log at ", "Ошибка установки EFI или ReBAR. Проверьте журнал ", "EFI 或 ReBAR 配置失败。请查看日志 ") + os.Stdout.Name()
+	if !settingsOK {
+		warning := tr("EFI setup or policy update failed. Check the log at ", "Не удалось установить EFI или сохранить настройки. Проверьте журнал ", "EFI 安装或设置更新失败。请查看日志 ") + os.Stdout.Name()
 		fmt.Println(warning)
 		msgbox("40HX Installer", warning, mbIconError)
 		return false, false

@@ -101,17 +101,28 @@ const (
 	RTX2070Minimal   Mode = 4
 	RTX2070GSP            = RTX2070Minimal | V19GSP
 	RTX2070VBIOSOnly      = RTX2070Minimal | 8
+
+	// Keep the earlier modes for checking and restoring existing installations.
+	rtxDisplaySettings  Mode = 16
+	RTX2070Default           = RTX2070VBIOSOnly | rtxDisplaySettings
+	RTX2070DisplayGSP        = RTX2070GSP | rtxDisplaySettings
+	RTX2070DisplayNoGSP      = RTX2070Minimal | rtxDisplaySettings
 )
 
-func (m Mode) IsDPPlus() bool   { return m&DPPlus != 0 }
-func (m Mode) IsRTX2070() bool  { return m&RTX2070Minimal != 0 }
-func (m Mode) GSPEnabled() bool { return m&V19GSP != 0 }
+func (m Mode) IsDPPlus() bool              { return m&DPPlus != 0 }
+func (m Mode) IsRTX2070() bool             { return m&RTX2070Minimal != 0 }
+func (m Mode) GSPEnabled() bool            { return m&V19GSP != 0 }
+func (m Mode) ManagesGSP() bool            { return m != RTX2070VBIOSOnly && m != RTX2070Default }
+func (m Mode) HasRTXDisplaySettings() bool { return m&rtxDisplaySettings != 0 }
 
 func (d Device) validateImage(image []byte, mode Mode) (string, error) {
 	if d.Policy() == "" {
 		return "", errors.New("unsupported display device")
 	}
-	if mode > RTX2070GSP && mode != RTX2070VBIOSOnly {
+	switch mode {
+	case V19, V19GSP, DPPlus, DPPlusGSP, RTX2070Minimal, RTX2070GSP, RTX2070VBIOSOnly,
+		RTX2070Default, RTX2070DisplayGSP, RTX2070DisplayNoGSP:
+	default:
 		return "", errors.New("unsupported display profile")
 	}
 	if mode.IsRTX2070() {
@@ -138,11 +149,9 @@ type Store interface {
 
 func dword(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
 
-var profile = map[string][]byte{
+// Only these display DWORDs are shared by V19 and the current RTX 2070 profile.
+var displayDefaults = map[string][]byte{
 	"AdapterType":                          dword(1),
-	"EnableMsHybrid":                       dword(0),
-	"EnableGpuFirmware":                    dword(0),
-	"RmDisableGspLoad":                     dword(1),
 	"RmDpuHdcpOffload":                     dword(0),
 	"RmDisableHdcp22":                      dword(1),
 	"RMHdcpOffload":                        dword(0),
@@ -155,36 +164,31 @@ var profile = map[string][]byte{
 	"RmDispInitLatencyDispclkOptimization": dword(0),
 	"RMI2cValidatedPortMask":               dword(0x3ff),
 	"RMI2cRevalidateDdcPortWAR":            dword(1),
-	"DevicesConnected":                     nil,
-}
-
-func settings(gsp bool) map[string][]byte {
-	if !gsp {
-		return profile
-	}
-	values := maps.Clone(profile)
-	values["EnableGpuFirmware"] = dword(1)
-	values["RmDisableGspLoad"] = nil
-	return values
 }
 
 func (m Mode) registrySettings() map[string][]byte {
 	if m == RTX2070VBIOSOnly {
 		return nil
 	}
+	var values map[string][]byte
+	if !m.IsRTX2070() || m.HasRTXDisplaySettings() {
+		values = maps.Clone(displayDefaults)
+	} else {
+		// The original retail profile managed only the two GSP settings.
+		values = make(map[string][]byte, 2)
+	}
 	if !m.IsRTX2070() {
-		return settings(m.GSPEnabled())
+		values["EnableMsHybrid"] = dword(0)
+		values["DevicesConnected"] = nil
 	}
 	if m.GSPEnabled() {
-		return map[string][]byte{
-			"EnableGpuFirmware": dword(1),
-			"RmDisableGspLoad":  nil,
-		}
+		values["EnableGpuFirmware"] = dword(1)
+		values["RmDisableGspLoad"] = nil
+	} else if m.ManagesGSP() {
+		values["EnableGpuFirmware"] = dword(0)
+		values["RmDisableGspLoad"] = dword(1)
 	}
-	return map[string][]byte{
-		"EnableGpuFirmware": dword(0),
-		"RmDisableGspLoad":  dword(1),
-	}
+	return values
 }
 
 func writeVerified(store Store, name string, data []byte) error {
@@ -272,7 +276,7 @@ func (d Device) applyProfile(store Store, image []byte, gsp bool, setPolicy func
 }
 
 func (m Mode) conflicts() []string {
-	if m == RTX2070VBIOSOnly {
+	if !m.ManagesGSP() {
 		return []string{"RmDisableDisplay", "EdidLock"}
 	}
 	return []string{"RmDisableGsp", "RmDisableDisplay", "EdidLock"}
@@ -300,12 +304,18 @@ func (d Device) applyMode(store Store, image []byte, mode Mode, setPolicy func(b
 		}
 		previous[name] = old
 	}
-	// Use a distinct profile marker so a truncated GSP backup cannot pass
-	// as a VBIOS-only installation. Earlier RTX 2070 backups own both DWORDs.
+	// Each marker owns an exact set of fields. A truncated backup must
+	// never be interpreted as an older, smaller registry profile.
 	if mode.IsRTX2070() {
-		previous["$profile"] = []byte("rtx2070")
-		if mode == RTX2070VBIOSOnly {
+		switch mode {
+		case RTX2070Default:
+			previous["$profile"] = []byte("rtx2070-display")
+		case RTX2070DisplayGSP, RTX2070DisplayNoGSP:
+			previous["$profile"] = []byte("rtx2070-display-managed-gsp")
+		case RTX2070VBIOSOnly:
 			previous["$profile"] = []byte("rtx2070-vbios-only")
+		default:
+			previous["$profile"] = []byte("rtx2070")
 		}
 		previous["$vbios"] = []byte(rtx2070DisplaySHA256)
 	} else if digest, _ := baseV19(imageDigest(image)); digest != "" && digest != v19SHA256 {
@@ -376,6 +386,10 @@ func readBackup(store Store) (*displayBackup, error) {
 			record.mode = RTX2070Minimal
 		case "rtx2070-vbios-only":
 			record.mode = RTX2070VBIOSOnly
+		case "rtx2070-display":
+			record.mode = RTX2070Default
+		case "rtx2070-display-managed-gsp":
+			record.mode = RTX2070DisplayNoGSP
 		default:
 			return nil, errors.New("invalid display backup profile")
 		}
@@ -386,7 +400,7 @@ func readBackup(store Store) (*displayBackup, error) {
 		if record.mode.IsRTX2070() {
 			// Older installations recorded the retail image. Each backup must
 			// still match its own exact image during status checks and restore.
-			if record.digest != rtx2070SHA256 && record.digest != rtx2070DisplaySHA256 {
+			if record.digest != rtx2070DisplaySHA256 && (record.mode.HasRTXDisplaySettings() || record.digest != rtx2070SHA256) {
 				return nil, errors.New("invalid display backup image digest")
 			}
 		} else if !knownV19(record.digest) {
@@ -404,7 +418,7 @@ func readBackup(store Store) (*displayBackup, error) {
 		delete(previous, "$device")
 	}
 	if value, ok := previous["$gsp"]; ok {
-		if record.mode == RTX2070VBIOSOnly || (!record.mode.IsRTX2070() && record.device == Stock) || !bytes.Equal(value, dword(1)) {
+		if !record.mode.ManagesGSP() || (!record.mode.IsRTX2070() && record.device == Stock) || !bytes.Equal(value, dword(1)) {
 			return nil, errors.New("invalid display backup GSP policy")
 		}
 		record.mode |= V19GSP

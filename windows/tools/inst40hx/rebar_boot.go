@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -50,6 +51,32 @@ func verifyRebarImages(selected []byte, primary, fallback string) error {
 		}
 	}
 	return nil
+}
+
+// Mirror EFI precedence for the managed entry, including legacy BCD-only setups.
+// A USB or third-party boot manager may supply different options at boot.
+func rebarBootSetting(firmware string, saved *bool) *bool {
+	for _, entry := range regexp.MustCompile("\r?\n\r?\n").Split(firmware, -1) {
+		if find40HXBootGUIDInOutput(entry) == "" {
+			continue
+		}
+		for _, line := range strings.Split(entry, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 || !strings.EqualFold(fields[0], "loadoptions") {
+				continue
+			}
+			for _, option := range fields[1:] {
+				switch option {
+				case "norebar":
+					return new(false)
+				case "--experimental-rebar":
+					saved = new(true)
+				}
+			}
+		}
+		break
+	}
+	return saved
 }
 
 type bcdCommandFunc func(string, ...string) (string, error)

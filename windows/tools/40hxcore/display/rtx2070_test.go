@@ -4,6 +4,7 @@ package display
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -65,6 +66,33 @@ func TestRTX2070MinimalProfileAndRollback(t *testing.T) {
 	opt2, err := PrepareRTX2070(opt)
 	if err != nil || !bytes.Equal(opt, opt2) {
 		t.Fatalf("PrepareRTX2070 on already-extracted Option ROM failed: %v", err)
+	}
+
+	for _, device := range []Device{Stock, RTX2060S, RTX2070} {
+		for _, mode := range []Mode{RTX2070Default, RTX2070DisplayNoGSP, RTX2070DisplayGSP} {
+			store := testStore()
+			store.values["EnableMsHybrid"] = dword(9)
+			store.values["RmDisableGspLoad"] = dword(1)
+			orig := maps.Clone(store.values)
+			if err := device.Install(store, opt, mode, func(bool) error { return nil }); err != nil {
+				t.Fatal(device, mode, err)
+			}
+			if !bytes.Equal(store.values["vbios"], opt) {
+				t.Fatal("changed prepared RTX 2070 image")
+			}
+			if got, err := device.RegistryMode(store); err != nil || got != mode {
+				t.Fatal(device, mode, got, err)
+			}
+			store.values["RMEnableIMP"] = dword(3)
+			if device.CheckRegistry(store) == nil || device.Restore(store) == nil ||
+				!bytes.Equal(store.values["RMEnableIMP"], dword(3)) || store.values[Backup] == nil {
+				t.Fatal("failed to preserve a later display edit and its backup")
+			}
+			store.values["RMEnableIMP"] = dword(0)
+			if err := device.Restore(store); err != nil || !reflect.DeepEqual(store.values, orig) {
+				t.Fatal("restore failed", device, mode, err)
+			}
+		}
 	}
 
 	for _, tc := range []struct {
@@ -133,5 +161,105 @@ func TestRTX2070MinimalProfileAndRollback(t *testing.T) {
 				t.Fatalf("restore mismatch: got %v, want %v", store.values, orig)
 			}
 		})
+	}
+}
+
+func TestRTX2070DisplaySettings(t *testing.T) {
+	expected := map[string][]byte{
+		"AdapterType":                          dword(1),
+		"RmDpuHdcpOffload":                     dword(0),
+		"RmDisableHdcp22":                      dword(1),
+		"RMHdcpOffload":                        dword(0),
+		"RMDisableDispNotifyCfgCmd":            dword(1),
+		"RMEnableIMP":                          dword(0),
+		"RmDisableDisplayMux":                  dword(17),
+		"RMDisableOptimalPowerForPadlinkPll":   dword(1),
+		"RMDisableDispClkDisablement":          dword(1),
+		"RmDispLowPowerFeatures":               dword(0),
+		"RmDispInitLatencyDispclkOptimization": dword(0),
+		"RMI2cValidatedPortMask":               dword(0x3ff),
+		"RMI2cRevalidateDdcPortWAR":            dword(1),
+	}
+	for _, mode := range []Mode{RTX2070Default, RTX2070DisplayGSP, RTX2070DisplayNoGSP} {
+		want := maps.Clone(expected)
+		switch mode {
+		case RTX2070DisplayGSP:
+			want["EnableGpuFirmware"] = dword(1)
+			want["RmDisableGspLoad"] = nil
+		case RTX2070DisplayNoGSP:
+			want["EnableGpuFirmware"] = dword(0)
+			want["RmDisableGspLoad"] = dword(1)
+		}
+		if got := mode.registrySettings(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("mode %d: unexpected registry set %v", mode, got)
+		}
+		store := testStore()
+		store.values["EnableMsHybrid"] = dword(8)
+		store.values["RmDisableGspLoad"] = dword(9)
+		if mode == RTX2070Default {
+			store.values["RmDisableGsp"] = dword(1)
+		}
+		orig := maps.Clone(store.values)
+		if err := Stock.applyMode(store, []byte("fixture"), mode, func(bool) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		record, err := readBackup(store)
+		if err != nil || record == nil || record.mode != mode || len(record.previous) != len(want) {
+			t.Fatal("invalid backup", mode, err)
+		}
+		if store.writes != len(want)+2 {
+			t.Fatal("unexpected writes", mode, store.writes)
+		}
+		for key, v := range want {
+			if !reflect.DeepEqual(store.values[key], v) || !reflect.DeepEqual(record.previous[key], orig[key]) {
+				t.Fatal(mode, key)
+			}
+		}
+		if err := mode.checkSettings(store); err != nil {
+			t.Fatal(err)
+		}
+		delete(store.values, "vbios")
+		if err := Stock.Restore(store); err != nil || !reflect.DeepEqual(store.values, orig) {
+			t.Fatal("restore failed", mode, err)
+		}
+	}
+}
+
+func TestRTX2070DisplayRecovery(t *testing.T) {
+	for key := range RTX2070Default.registrySettings() {
+		store := testStore()
+		store.fail = key
+		if err := Stock.applyMode(store, []byte("fixture"), RTX2070Default, func(bool) error { return nil }); err == nil ||
+			!reflect.DeepEqual(store.values, testStore().values) {
+			t.Fatal("incomplete rollback", key)
+		}
+	}
+	store := testStore()
+	if err := Stock.applyMode(store, []byte("fixture"), RTX2070Default, func(bool) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string][]byte
+	if err := json.Unmarshal(store.values[Backup], &saved); err != nil {
+		t.Fatal(err)
+	}
+	delete(store.values, "vbios")
+	for _, damage := range []func(map[string][]byte){
+		func(b map[string][]byte) { delete(b, "RMEnableIMP") },
+		func(b map[string][]byte) { b["$profile"] = []byte("rtx2070-vbios-only") },
+		func(b map[string][]byte) { b["$gsp"] = dword(1) },
+		func(b map[string][]byte) { b["$vbios"] = []byte(rtx2070SHA256) },
+		func(b map[string][]byte) { b["EnableGpuFirmware"] = nil },
+	} {
+		fields := maps.Clone(saved)
+		damage(fields)
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.values[Backup] = data
+		before := store.writes
+		if Stock.Restore(store) == nil || store.writes != before {
+			t.Fatal("accepted invalid retail backup")
+		}
 	}
 }

@@ -42,6 +42,7 @@ if not exist "%OUT%\display" mkdir "%OUT%\display"
 copy /y "%ROOT%\display\LICENSE" "%OUT%\display\LICENSE" >nul || goto :fail
 copy /y "%ROOT%\display\patch_vbios.py" "%OUT%\display\patch_vbios.py" >nul || goto :fail
 copy /y "%ROOT%\display\verify_display_state.py" "%OUT%\display\verify_display_state.py" >nul || goto :fail
+copy /y "%ROOT%\HDA_AUDIO.md" "%OUT%\HDA_AUDIO.md" >nul || goto :fail
 copy /y "%ROOT%\FORK_CHANGES.md" "%OUT%\FORK_CHANGES.md" >nul || goto :fail
 copy /y "%ROOT%\release-files\README.md" "%OUT%\README.md" >nul || goto :fail
 copy /y "%ROOT%\release-files\EFI_RECOVERY.md" "%OUT%\EFI_RECOVERY.md" >nul || goto :fail

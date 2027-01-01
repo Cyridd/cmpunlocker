@@ -11,12 +11,13 @@ func TestRetailDisplayActions(t *testing.T) {
 		action string
 		mode   display.Mode
 	}{
-		{displayChoice(false), display.RTX2070VBIOSOnly},
-		{"-display-enable", display.RTX2070VBIOSOnly},
-		{"-display-enable-swap", display.RTX2070VBIOSOnly},
-		{"-display-enable-gsp", display.RTX2070GSP},
-		{"-display-enable-swap-gsp", display.RTX2070GSP},
-		{"-display-enable-nogsp", display.RTX2070Minimal},
+		{displayChoice(false), display.RTX2070Default},
+		{displayChoice(true), display.RTX2070DisplayNoGSP},
+		{"-display-enable", display.RTX2070Default},
+		{"-display-enable-swap", display.RTX2070Default},
+		{"-display-enable-gsp", display.RTX2070DisplayGSP},
+		{"-display-enable-swap-gsp", display.RTX2070DisplayGSP},
+		{"-display-enable-nogsp", display.RTX2070DisplayNoGSP},
 	} {
 		if tc.action != displayAuto {
 			cmd, i, err := installerCommand([]string{tc.action, "222744.rom"})

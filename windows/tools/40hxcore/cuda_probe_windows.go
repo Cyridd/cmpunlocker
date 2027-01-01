@@ -26,6 +26,7 @@ type cudaKey struct {
 }
 
 type cudaAPI struct {
+	dll                  *syscall.LazyDLL
 	cuInit               *syscall.LazyProc
 	cuDeviceGetCount     *syscall.LazyProc
 	cuDeviceGet          *syscall.LazyProc
@@ -51,6 +52,7 @@ func loadCudaAPI() (*cudaAPI, error) {
 		return nil, fmt.Errorf("nvcuda.dll unavailable: %w", err)
 	}
 	api := &cudaAPI{
+		dll:                  dll,
 		cuInit:               dll.NewProc("cuInit"),
 		cuDeviceGetCount:     dll.NewProc("cuDeviceGetCount"),
 		cuDeviceGet:          dll.NewProc("cuDeviceGet"),
@@ -96,7 +98,7 @@ func (a *cudaAPI) getAttr(dev int32, attr int32) (int32, error) {
 	return val, nil
 }
 
-func (a *cudaAPI) runKernelTimed(fn uintptr, grid, block uint32, dOut uint64, iters uint32, ev0, ev1 uintptr) (float64, error) {
+func (a *cudaAPI) runKernelTimed(fn uintptr, grid, block uint32, dOut uint64, iters uint32, ev0, ev1 uintptr, sample func()) (float64, error) {
 	params := [2]uintptr{
 		uintptr(unsafe.Pointer(&dOut)),
 		uintptr(unsafe.Pointer(&iters)),
@@ -123,6 +125,11 @@ func (a *cudaAPI) runKernelTimed(fn uintptr, grid, block uint32, dOut uint64, it
 	if r != 0 {
 		return 0, fmt.Errorf("cuEventRecord(end) rc=%d", r)
 	}
+	// Read RM after submitting the kernel and stop event. The CPU-side
+	// query stays outside the elapsed time measured on the GPU.
+	if sample != nil {
+		sample()
+	}
 	r, _, _ = a.cuEventSynchronize.Call(ev1)
 	if r != 0 {
 		return 0, fmt.Errorf("cuEventSynchronize rc=%d", r)
@@ -135,7 +142,34 @@ func (a *cudaAPI) runKernelTimed(fn uintptr, grid, block uint32, dOut uint64, it
 	return float64(ms), nil
 }
 
-func (a *cudaAPI) probeDevice(dev int32) CudaComputeResult {
+// cuDeviceGetLuid identifies the Windows adapter for this exact CUDA device.
+// A missing LUID (for example with a non-WDDM driver) leaves compute usable.
+func (a *cudaAPI) displayLUID(dev int32) [2]uint32 {
+	var luid [2]uint32
+	var nodeMask uint32
+	proc := a.dll.NewProc("cuDeviceGetLuid")
+	if proc.Find() == nil {
+		rc, _, _ := proc.Call(uintptr(unsafe.Pointer(&luid)), uintptr(unsafe.Pointer(&nodeMask)), uintptr(dev))
+		if rc == 0 && nodeMask != 0 {
+			return luid
+		}
+	}
+	return [2]uint32{}
+}
+
+func (a *cudaAPI) deviceResources(dev int32) (uint32, uint32) {
+	sm, _ := a.getAttr(dev, cuDeviceAttrMultiprocessorCount)
+	total := a.dll.NewProc("cuDeviceTotalMem_v2")
+	var size uintptr
+	if total.Find() == nil {
+		if rc, _, _ := total.Call(uintptr(unsafe.Pointer(&size)), uintptr(dev)); rc != 0 {
+			size = 0
+		}
+	}
+	return uint32(max(sm, 0)), uint32(size >> 20)
+}
+
+func (a *cudaAPI) probeDevice(dev int32, sample func()) CudaComputeResult {
 	var res CudaComputeResult
 	sm, err := a.getAttr(dev, cuDeviceAttrMultiprocessorCount)
 	if err != nil || sm <= 0 {
@@ -211,7 +245,7 @@ func (a *cudaAPI) probeDevice(dev int32) CudaComputeResult {
 		deadline := time.Now().Add(320 * time.Millisecond)
 		var best float64
 		for i := 0; i < 40; i++ {
-			ms, kerr := a.runKernelTimed(fnWmma, grid, block, dOut, cudaProbeWmmaIters, ev0, ev1)
+			ms, kerr := a.runKernelTimed(fnWmma, grid, block, dOut, cudaProbeWmmaIters, ev0, ev1, nil)
 			if kerr != nil {
 				res.Error = kerr.Error()
 				break
@@ -225,7 +259,11 @@ func (a *cudaAPI) probeDevice(dev int32) CudaComputeResult {
 			}
 		}
 		for i := 0; i < 3; i++ {
-			ms, kerr := a.runKernelTimed(fnWmma, grid, block, dOut, cudaProbeWmmaIters, ev0, ev1)
+			var readLink func()
+			if i == 0 {
+				readLink = sample
+			}
+			ms, kerr := a.runKernelTimed(fnWmma, grid, block, dOut, cudaProbeWmmaIters, ev0, ev1, readLink)
 			if kerr != nil {
 				break
 			}
@@ -244,7 +282,7 @@ func (a *cudaAPI) probeDevice(dev int32) CudaComputeResult {
 		deadline := time.Now().Add(150 * time.Millisecond)
 		var best float64
 		for i := 0; i < 20; i++ {
-			ms, kerr := a.runKernelTimed(fnDp4a, grid, block, dOut, cudaProbeDp4aIters, ev0, ev1)
+			ms, kerr := a.runKernelTimed(fnDp4a, grid, block, dOut, cudaProbeDp4aIters, ev0, ev1, nil)
 			if kerr != nil {
 				if res.Error == "" {
 					res.Error = kerr.Error()
@@ -260,7 +298,11 @@ func (a *cudaAPI) probeDevice(dev int32) CudaComputeResult {
 			}
 		}
 		for i := 0; i < 3; i++ {
-			ms, kerr := a.runKernelTimed(fnDp4a, grid, block, dOut, cudaProbeDp4aIters, ev0, ev1)
+			var readLink func()
+			if i == 0 {
+				readLink = sample
+			}
+			ms, kerr := a.runKernelTimed(fnDp4a, grid, block, dOut, cudaProbeDp4aIters, ev0, ev1, readLink)
 			if kerr != nil {
 				break
 			}
@@ -280,29 +322,21 @@ func (a *cudaAPI) probeDevice(dev int32) CudaComputeResult {
 	return res
 }
 
-// ProbeCudaCompute benchmarks INT8 dp4a and FP16 WMMA on the requested PCI BDFs
-// through nvcuda.dll. Results are keyed by (Domain, Bus, Slot).
-func ProbeCudaCompute(targets []RmGPUInfo) (map[cudaKey]CudaComputeResult, error) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
+// CUDA contexts are thread-local. The caller keeps the thread locked
+// from discovery through the last context destruction.
+func cudaDevices() (*cudaAPI, map[cudaKey]int32, error) {
 	api, err := loadCudaAPI()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if r, _, _ := api.cuInit.Call(0); r != 0 {
-		return nil, fmt.Errorf("cuInit failed: rc=%d", r)
+		return nil, nil, fmt.Errorf("cuInit failed: rc=%d", r)
 	}
 	var count int32
 	if r, _, _ := api.cuDeviceGetCount.Call(uintptr(unsafe.Pointer(&count))); r != 0 {
-		return nil, fmt.Errorf("cuDeviceGetCount failed: rc=%d", r)
+		return nil, nil, fmt.Errorf("cuDeviceGetCount failed: rc=%d", r)
 	}
-	want := make(map[cudaKey]bool, len(targets))
-	for _, t := range targets {
-		want[cudaKey{Domain: t.Domain, Bus: t.Bus, Slot: t.Slot}] = true
-	}
-
-	results := make(map[cudaKey]CudaComputeResult, len(targets))
+	devices := make(map[cudaKey]int32)
 	for i := int32(0); i < count; i++ {
 		var dev int32
 		if r, _, _ := api.cuDeviceGet.Call(uintptr(unsafe.Pointer(&dev)), uintptr(i)); r != 0 {
@@ -315,10 +349,31 @@ func ProbeCudaCompute(targets []RmGPUInfo) (map[cudaKey]CudaComputeResult, error
 			continue
 		}
 		key := cudaKey{Domain: uint32(dom), Bus: uint16(bus), Slot: uint16(slot)}
-		if len(want) > 0 && !want[key] {
-			continue
+		devices[key] = dev
+	}
+	return api, devices, nil
+}
+
+// ProbeCudaCompute runs the compute probes for the requested PCI slots.
+func ProbeCudaCompute(targets []RmGPUInfo) (map[cudaKey]CudaComputeResult, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	api, devices, err := cudaDevices()
+	if err != nil {
+		return nil, err
+	}
+	results := make(map[cudaKey]CudaComputeResult)
+	if len(targets) == 0 {
+		for key, dev := range devices {
+			results[key] = api.probeDevice(dev, nil)
 		}
-		results[key] = api.probeDevice(dev)
+		return results, nil
+	}
+	for _, t := range targets {
+		key := cudaKey{t.Domain, t.Bus, t.Slot}
+		if dev, ok := devices[key]; ok {
+			results[key] = api.probeDevice(dev, nil)
+		}
 	}
 	return results, nil
 }

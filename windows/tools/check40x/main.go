@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -102,20 +103,6 @@ func collectLogs(diagSnapshot string) (string, string) {
 	ts := time.Now().Format("20060102_150405")
 	_ = os.WriteFile(filepath.Join(dir, "diagnose_"+ts+".txt"), []byte(diagSnapshot), 0o644)
 	return dir, diagSnapshot
-}
-
-func copyToClipboard(s string) bool {
-	f, err := os.CreateTemp("", "40hx_clip_*.txt")
-	if err != nil {
-		return false
-	}
-	p := f.Name()
-	_, _ = f.WriteString(s)
-	_ = f.Close()
-	defer os.Remove(p)
-	out, err := hxcore.RunOut("powershell.exe", "-NoProfile", "-Command",
-		"Get-Content -LiteralPath '"+p+"' -Raw -Encoding UTF8 | Set-Clipboard")
-	return err == nil && !strings.Contains(out, "denied")
 }
 
 func osVersion() string {
@@ -234,7 +221,7 @@ func pcieNotes(gpus []hxcore.GPUUnlockState, status string, target uint32, pause
 	return notes
 }
 
-func check() {
+func check(ctx context.Context, benchmark bool) diagnostics {
 	var sb strings.Builder
 	w := func(format string, a ...any) { sb.WriteString(fmt.Sprintf(format, a...)) }
 
@@ -245,7 +232,10 @@ func check() {
 	gpuOK := hxcore.FindGPU()
 	sbOn := hxcore.SecureBootOn()
 	tsOn := hxcore.TestSigningOn()
-	st := hxcore.ProbeUnlockState(true)
+	st := probeGPU(ctx, benchmark)
+	if ctx.Err() != nil {
+		return diagnostics{}
+	}
 	gen3Status := hxcore.ReadGen3Status()
 	target, pauses := hxcore.LegacyPCIeTarget(), hxcore.PCIePauses()
 	adviseGen3 := target == 0 && len(pauses) == 0
@@ -389,12 +379,10 @@ func check() {
 		}
 	}
 
-	guiHead := sb.String()
-
 	if !gpuOK {
 		tips = append(tips, tr("· 40HX not detected: make sure the card is seated and the NVIDIA driver is installed", "· 40HX не обнаружена: убедитесь, что карта установлена и драйвер NVIDIA стоит", "· 未检测到 40HX: 确认显卡已插且 NVIDIA 驱动已安装"))
 	}
-	if sbOn && !efi.Signed {
+	if sbOn && efi.state() == "unsigned" {
 		tips = append(tips, tr("· Secure Boot is on and the deployed EFI is unsigned: disable Secure Boot in BIOS or sign the EFI with an enrolled db key", "· Secure Boot включён, а EFI не подписан: отключите Secure Boot в BIOS или подпишите EFI ключом из db", "· Secure Boot 已开启且 EFI 未签名: 请在 BIOS 关闭 Secure Boot 或使用已登记密钥签名 EFI"))
 	}
 	if hxcore.FirmwareIsLegacy() {
@@ -417,11 +405,6 @@ func check() {
 	if len(tips) > 0 {
 		w(tr("\nSuggestions:\n%s\n", "\nРекомендации:\n%s\n", "\n建议:\n%s\n"), strings.Join(tips, "\n"))
 	}
-	popupTip := ""
-	if len(tips) > 0 {
-		popupTip = tr("\n\n▶ Next step: ", "\n\n▶ Следующий шаг: ", "\n\n▶ 下一步: ") + strings.SplitN(tips[0], "\n", 2)[0]
-	}
-
 	w("%s", tr("\n========== Environment ==========\n", "\n========== Окружение ==========\n", "\n========== 环境 ==========\n"))
 	w("  OS      : %s\n", osVersion())
 	w(tr("  Administrator : %s   Tool version: "+hxcore.Version+"\n", "  Администратор : %s   Версия инструмента: "+hxcore.Version+"\n", "  管理员   : %s   工具版本: "+hxcore.Version+"\n"),
@@ -439,21 +422,21 @@ func check() {
 		w("\n========== Last PCIe request ==========\n%s\n", gen3Status)
 	}
 
-	out := sb.String()
-	dir, out := collectLogs(out)
+	d := diagnostics{state: st, summary: state, efi: efi, gsp: gspTxt, benchmark: benchmark, attention: len(tips) > 0}
+	d.detectOutputs()
+	d.appendResults(&sb)
+	_, out := collectLogs(sb.String())
 	fmt.Println(out)
-	copied := copyToClipboard(out)
-	note := ""
-	if copied {
-		note = tr("\n\nThe full diagnostics were copied to the clipboard.", "\n\nПолная диагностика скопирована в буфер обмена.", "\n\n完整诊断已复制到剪贴板。")
-	}
-	ok := st.Unlocked && len(pauses) == 0 && hxcore.Gen3Reached(st.Speed)
-	msgbox(guiHead+popupTip+tr("\n\nThe full diagnostics were written to:\n", "\n\nПолная диагностика записана в:\n", "\n\n完整诊断已写入:\n")+filepath.Join(dir, "diagnose.txt")+note,
-		map[bool]uint{true: 0x40, false: 0x30}[ok])
+	d.report = out
+	return d
 }
 
 func main() {
 	hxcore.InitLanguage(os.Args)
+	if hasArg("-probe-worker") {
+		runProbeWorker(hasArg("-benchmark"))
+		return
+	}
 	jsonMode := hasArg("-json")
 	if len(os.Args) < 2 || (os.Args[1] != "-elevated" && !hasArg("-elevated")) {
 		if !isAdmin() {
@@ -473,7 +456,7 @@ func main() {
 		runJSON()
 		return
 	}
-	check()
+	showDiagnostics(hasArg("-benchmark"))
 }
 
 func hasArg(name string) bool {
@@ -486,7 +469,7 @@ func hasArg(name string) bool {
 }
 
 func runJSON() {
-	st := hxcore.ProbeUnlockState(true)
+	st := probeGPU(context.Background(), hasArg("-benchmark"))
 	efi := collectEFIFacts()
 	aspm := "unknown"
 	var ac, dc uint32

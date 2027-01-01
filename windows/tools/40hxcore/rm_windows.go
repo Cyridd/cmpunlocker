@@ -318,6 +318,15 @@ func openNvAdminDevice() (windows.Handle, []uint32, error) {
 	return h, ids, nil
 }
 
+func (s *rmSession) readPCIeLink(hSub uint32) (RmLinkInfo, error) {
+	buf := buildBusGetInfoV2Params()
+	st, err := s.control(hSub, nv2080CtrlBusGetInfoV2, buf)
+	if err != nil || st != 0 {
+		return RmLinkInfo{}, fmt.Errorf("BUS_GET_INFO_V2 status=0x%x err=%v", st, err)
+	}
+	return parseBusGetInfoV2Params(buf)
+}
+
 func visitRmCMP40GPUs(fn func(s *rmSession, hSub uint32, info *RmGPUInfo) error) ([]RmGPUInfo, []string, error) {
 	knownCmp40BDFs := make(map[uint32]bool)
 	for _, bdf := range FindGPUBDFsFromRegistry() {
@@ -401,12 +410,7 @@ func visitRmCMP40GPUs(fn func(s *rmSession, hSub uint32, info *RmGPUInfo) error)
 					BDF:       bdf,
 					Transport: s.tr.name(),
 				}
-				infoBuf := buildBusGetInfoV2Params()
-				if st, err := s.control(hSub, nv2080CtrlBusGetInfoV2, infoBuf); err == nil && st == 0 {
-					if parsed, pErr := parseBusGetInfoV2Params(infoBuf); pErr == nil {
-						info.Link = parsed
-					}
-				}
+				info.Link, _ = s.readPCIeLink(hSub)
 				barBuf := buildBusGetPciBarInfoParams()
 				if st, err := s.control(hSub, nv2080CtrlBusGetPciBarInfo, barBuf); err == nil && st == 0 {
 					if bar1, ok := parseBusGetPciBarInfoBar1MiB(barBuf); ok {
@@ -527,12 +531,7 @@ func TrainPCIe(target uint32, delay time.Duration, logf func(string, ...any)) (f
 				return s.control(hSub, nv2080CtrlBusSetPcieSpeed, buildSetPcieSpeedParams(speed))
 			},
 			read: func() (RmLinkInfo, error) {
-				buf := buildBusGetInfoV2Params()
-				st, err := s.control(hSub, nv2080CtrlBusGetInfoV2, buf)
-				if err != nil || st != 0 {
-					return RmLinkInfo{}, fmt.Errorf("BUS_GET_INFO_V2 status=0x%x err=%v", st, err)
-				}
-				after, err := parseBusGetInfoV2Params(buf)
+				after, err := s.readPCIeLink(hSub)
 				if err == nil {
 					info.Link = after
 				}

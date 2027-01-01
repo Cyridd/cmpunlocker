@@ -9,11 +9,14 @@ The package contains no third-party kernel driver.
 1. In BIOS, enable **Above 4G Decoding** and disable **Secure Boot**, **CSM**,
    and **Fast Boot** while testing. Use UEFI/GPT.
 2. Extract the entire ZIP. Run `40HXInstaller.exe` as Administrator. On
-   upgrade, select **Install EFI and boot entry**. Keep **Experimental ReBAR
-   relocation** selected if you already use it. Leave **Disable GSP**
+   upgrade, select **Install EFI and boot entry**. Leave the saved ReBAR,
+   HDA and EFI logging settings unchanged to keep them. Leave **Disable GSP**
    unchecked to preserve the current setting. Click **Install selected**.
 3. Shut down fully, power on and choose **40HX Unlock**.
 4. After login, run `40HXCheck.exe` as Administrator.
+
+**High-performance plan** starts unchecked. Select it only if you want to
+switch the active Windows power plan.
 
 The installer GUI and logs support `-lang en`, `-lang ru`, and `-lang zh`.
 English is the default. The same choice can be made with
@@ -34,13 +37,14 @@ custom speed values and shared WinRing0 and ThrottleStop services and files.
 
 - `40HXInstaller.exe` - install and configure the components.
 - `40HXUninstaller.exe` - remove the components and restore the boot entry.
-- `40HXCheck.exe` - verify compute throughput, GSP, ReBAR, and PCIe status.
+- `40HXCheck.exe` - check compute throughput, GSP, ReBAR and PCIe transfers.
+- [HDA_AUDIO.md](HDA_AUDIO.md) - configure and troubleshoot HDMI/DP audio.
 - `files/40HXUNLK.EFI` - UEFI unlock application.
 - `display/` - software VBIOS generator, Windows diagnostics and MIT license.
 - `make_usb_efi.bat` and `copy_efi_verified.ps1` - prepare a FAT32 unlock USB.
 - [EFI_RECOVERY.md](EFI_RECOVERY.md) - restore Windows boot after an EFI failure.
 
-No benchmark is bundled. For an independent compute check, use a third-party
+For an independent compute check, use a third-party
 tool such as [clpeak](https://github.com/krrishnarraj/clpeak) (CUDA backend) or
 [OpenCL-Benchmark](https://github.com/ProjectPhysX/OpenCL-Benchmark).
 
@@ -53,6 +57,11 @@ Display output is off by default. The RTX 2070 profile requires one ASUS CG161P
 REV. 2.00 (original `10de:1f0b`, `SUBSYS_88041043`) with J5 or J1 populated
 and the current FULL EFI. Keep a backup GPU and a working recovery boot
 entry in case of a black screen.
+
+The installer backs up and applies 13 display settings shared with V19,
+including HDCP, clock and I²C options. It leaves `EnableMsHybrid` and
+`DevicesConnected` unchanged. To apply these settings to an older profile,
+restore it first, cold-boot and install the RTX 2070 profile again.
 
 The RTX 2070 software profile selects V19 signal levels for native J1
 DisplayPort and keeps J1 DP++ for passive DP to HDMI adapters. It configures
@@ -101,8 +110,8 @@ for supported combinations. Physical output on `1F06` remains unverified.
 
 Before switching profiles, device IDs or drivers, click **Restore display
 settings** or run `.\40HXInstaller.exe -display-disable` as Administrator
-and cold-boot. For an EFI-only update, leave DEVID and display clear and keep
-ReBAR checked if already in use.
+and cold-boot. For an EFI-only update, leave DEVID and display clear. Keep the saved
+ReBAR, HDA and logging settings.
 
 If the screen stays black, use the backup GPU and original Windows entry
 to restore the profile. The [setup and recovery guide](https://github.com/Cyridd/cmpunlocker/blob/main/windows/README.md#experimental-asus-display-output)
@@ -111,6 +120,15 @@ covers EFI logs and optional Python diagnostics.
 The display tools and EFI sequence adapt [cat3399's work](https://github.com/cat3399/cmp40hx-display-unlock/tree/4312b98896bf1a982a5256d29884c97b0601764b)
 and the J1 DP++ edits come from [caot60002's DP++ profile](https://github.com/caot60002/cmp40hx-dpplus/blob/v1.2.1/dpplus.patch).
 Both MIT notices are in `display/LICENSE`.
+
+## Experimental HDMI and DisplayPort audio
+
+With one card and a working display, select **Experimental HDA audio output
+(10DE:10F9)** and click **Install selected**. Boot through **40HX Unlock**.
+Check the controller in `40HXCheck.exe`, select the monitor in Windows
+sound settings and play a test sound. Clear the checkbox and apply the
+change to turn audio off. The CLI commands are `40HXInstaller.exe -audio`
+and `40HXInstaller.exe -noaudio`. See [HDA_AUDIO.md](HDA_AUDIO.md) for limits.
 
 ## After enabling DEVID swap
 
@@ -158,6 +176,20 @@ entry available because relocation can still fail or hang on some systems.
 Verify the ZIP against the SHA-256 published with the release. After extraction,
 run `.\verify_source.ps1` in PowerShell to check the files listed in the
 package's own `SHA256SUMS.txt`.
+
+Open `40HXCheck.exe` as Administrator. **Refresh** checks compute and the
+PCIe link. **Run benchmarks** adds transfers in both directions and checks
+the data returned by the GPU. The checker reports median GB/s over three
+256 MiB batches per direction and checks 32 MiB after each round trip,
+including the warm-up. It never requests a speed change. Use **Full report**
+to inspect errors, then **Export report** to save the text.
+
+Run `40HXCheck.exe -json -benchmark` from an elevated shell for JSON.
+Omit `-benchmark` to skip transfers. **Desktop** shows the Windows display
+mode on the selected GPU. **RT cores** reads the count from the NVIDIA
+driver through NVAPI, even when EFI logs are disabled. If the count is
+unavailable, **Enabled in EFI** means the boot log confirms the TTU flag.
+Confirm ray tracing and audio playback separately.
 
 Check the `dp4a` and WMMA FP16 measurements in `40HXCheck.exe`.
 With `NOLOG.CFG` active, the checker skips EFI log export. For a display

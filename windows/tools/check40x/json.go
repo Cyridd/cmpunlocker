@@ -27,18 +27,39 @@ type jsonReport struct {
 }
 
 type jsonGPUReport struct {
-	BDF     string      `json:"bdf"`
-	Compute jsonCompute `json:"compute"`
-	PCIe    jsonGPUPCIe `json:"pcie"`
-	ReBAR   jsonReBAR   `json:"rebar"`
+	RTCores       *uint32     `json:"rt_cores,omitempty"`
+	Desktop       string      `json:"desktop,omitempty"`
+	DesktopSource string      `json:"desktop_source,omitempty"`
+	NVAPIError    string      `json:"nvapi_error,omitempty"`
+	SMCount       uint32      `json:"sm_count,omitempty"`
+	MemoryMiB     uint32      `json:"cuda_memory_mib,omitempty"`
+	BDF           string      `json:"bdf"`
+	Compute       jsonCompute `json:"compute"`
+	PCIe          jsonGPUPCIe `json:"pcie"`
+	ReBAR         jsonReBAR   `json:"rebar"`
+}
+
+type jsonLink struct {
+	Gen   uint32 `json:"gen"`
+	Width uint32 `json:"width"`
+}
+
+func linkSample(link hxcore.RmLinkInfo) *jsonLink {
+	if link.CurSpeed == 0 || link.CurWidth == 0 {
+		return nil
+	}
+	return &jsonLink{link.CurSpeed, link.CurWidth}
 }
 
 type jsonGPUPCIe struct {
-	Measured     bool   `json:"measured"`
-	LinkSpeed    uint32 `json:"link_speed_gen,omitempty"`
-	MaxLinkSpeed uint32 `json:"max_link_speed_gen,omitempty"`
-	LinkWidth    uint32 `json:"link_width,omitempty"`
-	CapGen       uint32 `json:"rm_cap_gen,omitempty"`
+	Before       *jsonLink             `json:"before_load,omitempty"`
+	Loaded       *jsonLink             `json:"under_load,omitempty"`
+	Benchmark    *hxcore.PCIeBenchmark `json:"benchmark,omitempty"`
+	Measured     bool                  `json:"measured"`
+	LinkSpeed    uint32                `json:"link_speed_gen,omitempty"`
+	MaxLinkSpeed uint32                `json:"max_link_speed_gen,omitempty"`
+	LinkWidth    uint32                `json:"link_width,omitempty"`
+	CapGen       uint32                `json:"rm_cap_gen,omitempty"`
 }
 
 type jsonGPU struct {
@@ -122,15 +143,31 @@ func statusEnumForBoot(st hxcore.UnlockState, gpuOK, sbOn, efiSigned, efiDeploye
 }
 
 type efiFacts struct {
-	Deployed bool
-	Signed   bool
-	Signer   string
-	SelfSig  bool
-	Line     string
+	Unreadable bool
+	Deployed   bool
+	Signed     bool
+	Signer     string
+	SelfSig    bool
+	RTEnabled  bool
+	Line       string
+}
+
+func (f efiFacts) state() string {
+	switch {
+	case f.Unreadable:
+		return "unreadable"
+	case !f.Deployed:
+		return "not_deployed"
+	case f.Signed:
+		return "signed"
+	default:
+		return "unsigned"
+	}
 }
 
 func collectEFIFacts() efiFacts {
 	f := efiFacts{
+		Unreadable: true,
 		Line: tr("unreadable (cannot mount the ESP — administrator rights required)",
 			"нечитаемо (не удалось смонтировать ESP — нужны права администратора)",
 			"不可读 (无法挂载 ESP — 需管理员权限)"),
@@ -140,8 +177,14 @@ func collectEFIFacts() efiFacts {
 		return f
 	}
 	defer hxcore.UnmountESP(esp)
+	f.RTEnabled = hxcore.RTEnabledAtBoot(esp + ":\\")
 	data, err := os.ReadFile(esp + `:\EFI\40HX\40HXUNLK.EFI`)
 	if err != nil {
+		if !os.IsNotExist(err) {
+			f.Line = tr("cannot read the EFI image", "образ EFI недоступен для чтения", "无法读取 EFI 映像")
+			return f
+		}
+		f.Unreadable = false
 		f.Line = tr("not deployed on the ESP (compute unlock inactive; install it via 40HXInstaller.exe)",
 			"не развёрнут на ESP (разблокировка вычислений неактивна; установите через 40HXInstaller.exe)",
 			"ESP 上未部署 (算力解锁未生效; 用 40HXInstaller.exe 安装)")
@@ -153,6 +196,7 @@ func collectEFIFacts() efiFacts {
 		f.Line = tr("deployed but unreadable as PE: ", "развёрнут, но не читается как PE: ", "已部署但无法按 PE 解析: ") + perr.Error()
 		return f
 	}
+	f.Unreadable = false
 	f.Signed = sig.Present
 	f.Signer = sig.SignerCN
 	f.SelfSig = sig.SelfSigned
@@ -167,12 +211,17 @@ func jsonGPUsFromState(gpus []hxcore.GPUUnlockState) []jsonGPUReport {
 	out := make([]jsonGPUReport, 0, len(gpus))
 	for _, g := range gpus {
 		entry := jsonGPUReport{
+			RTCores: g.RTCores, Desktop: g.Desktop, DesktopSource: g.DesktopSource, NVAPIError: g.NVAPIError,
+			SMCount: g.SMCount, MemoryMiB: g.MemoryMiB,
 			BDF: fmt.Sprintf("%02X:%02X.%X", (g.BDF>>8)&0xFF, (g.BDF>>3)&0x1F, g.BDF&0x7),
 			Compute: jsonCompute{
 				Measured: g.ComputeMeasured,
 				Unlocked: g.Unlocked,
 			},
 			PCIe: jsonGPUPCIe{
+				Before:       linkSample(g.BeforeLoad),
+				Loaded:       linkSample(g.UnderLoad),
+				Benchmark:    g.Benchmark,
 				Measured:     g.Speed >= 1,
 				LinkSpeed:    g.Speed,
 				MaxLinkSpeed: g.MaxSpeed,
@@ -249,16 +298,7 @@ func writeJSONReport(st hxcore.UnlockState, efi efiFacts, aspm string, aspmAC, a
 		v := st.WmmaFP16TFLOPS
 		rep.Compute.WmmaFP16TFLOPS = &v
 	}
-	switch {
-	case !efi.Deployed:
-		rep.Firmware.UnlockEFI = "not_deployed"
-	case efi.Signed:
-		rep.Firmware.UnlockEFI = "signed"
-	case efi.Signer == "" && efi.Line != "":
-		rep.Firmware.UnlockEFI = "unreadable"
-	default:
-		rep.Firmware.UnlockEFI = "unsigned"
-	}
+	rep.Firmware.UnlockEFI = efi.state()
 	if len(st.GPUs) > 0 {
 		bdf := st.GPUs[0].BDF
 		s := fmt.Sprintf("%02X:%02X.%X", (bdf>>8)&0xFF, (bdf>>3)&0x1F, bdf&0x7)
@@ -269,6 +309,9 @@ func writeJSONReport(st hxcore.UnlockState, efi efiFacts, aspm string, aspmAC, a
 	}
 
 	status := statusEnum(st, rep.GPU.Present40HX, rep.Firmware.SecureBoot, efi.Signed, efi.Deployed)
+	if status == verdictSecureBootBlock && efi.Unreadable {
+		status = verdictInconclusive
+	}
 	computeStr := "unknown"
 	if st.ComputeMeasured {
 		computeStr = map[bool]string{true: "unlocked", false: "locked"}[st.Unlocked]
@@ -282,10 +325,16 @@ func writeJSONReport(st hxcore.UnlockState, efi efiFacts, aspm string, aspmAC, a
 	rep.PCIe.LogonTarget = hxcore.LegacyPCIeTarget()
 	rep.Notes = pcieNotes(st.GPUs, hxcore.ReadGen3Status(), rep.PCIe.LogonTarget, hxcore.PCIePauses())
 
+	if st.CudaErr != "" {
+		rep.Notes = append(rep.Notes, st.CudaErr)
+	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(rep); err != nil {
 		fmt.Fprintln(os.Stderr, "json encode failed:", err)
+		return 2
+	}
+	if hasArg("-benchmark") && !benchmarkComplete(st.GPUs) {
 		return 2
 	}
 	switch status {

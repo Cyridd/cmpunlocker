@@ -38,8 +38,12 @@ game testing, and sleep/resume testing.
   covers J1 DisplayPort and J5 DVI-D to HDMI. Test `1F06` and the second
   ROM from #51 with a monitor. Compare GSP settings with the same cable,
   input and boot sequence. Check DSC, sleep, resume and rollback.
-- **Linux.** The pre-driver module has no display stage. A Linux display
-  path still needs separate validation. GRID guest tests remain open.
+- **Linux.** The [pre-driver display stage](linux/preboot/DISPLAY_OUTPUT.md)
+  produced a 1920×1080 Wayland desktop on one ASUS CG161P REV. 2.00 using
+  native J1 DisplayPort, stock `1F0B`, V19 and proprietary NVIDIA
+  `620.85.02` with GSP off. Test the RTX 2070 profile, J1 DP++, J5 and
+  higher refresh rates separately. Investigate the [Gen3 x8 result](docs/research/CMP40_LINUX_PROPRIETARY_DP.md#pcie-link-and-dma-validation).
+  GRID guest tests remain open.
 
 See the [hardware reports](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#community-reports-with-1f07)
 and [PCIe recovery guide](windows/README.md#driver-reset-missing-gpu-or-interrupted-request).
