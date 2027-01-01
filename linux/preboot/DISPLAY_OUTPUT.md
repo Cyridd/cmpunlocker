@@ -299,3 +299,322 @@ The `vbios` path in `NVreg_RegistryBinaryFilePerDevice` is relative to `/lib/fir
 The driver must support `NVreg_RegistryBinaryFilePerDevice` (620+). The tested driver was NVIDIA `620.85.02`. The binary override is passed to the proprietary driver's RM during PCI probe; no SPI write occurs.
 
 Before rebooting, inspect other NVIDIA module configuration and kernel command-line options for conflicting values of `NVreg_EnableGpuFirmware`, `NVreg_EnablePCIeGen3`, `NVreg_RegistryDwords`, `NVreg_RegistryDwordsPerDevice` or `NVreg_RegistryBinaryFilePerDevice`. Kernel command-line module parameters can override `/etc/modprobe.d/` settings. Remove stale display profiles that target the same GPU. Keep a backup of any configuration you remove.
+
+
+## 6. Configure early initramfs unlock
+
+The display hardware unlock must run **before the first proprietary NVIDIA probe**. Both kernel command-line flags are required:
+
+- `cmp40.gen3` enables the pre-driver Gen3 fuse-shadow path.
+- `cmp40.display` enables the additional seven-gate PDISP/UPHY/PMGR display path. It is ignored unless `cmp40.gen3` is also present.
+
+The display path is opt-in and restricted to subsystem `1043:8804`. The unlock is not the same thing as loading the V19 software VBIOS; both steps are required.
+
+### mkinitcpio
+
+This is the most directly documented path for Arch-family systems using mkinitcpio. The hook requires `base`, `systemd` and `modconf` in the `HOOKS` array.
+
+Install the hook:
+
+```bash
+sudo install -Dm644 linux/preboot/mkinitcpio/cmp40-unlock \
+  /etc/initcpio/install/cmp40-unlock
+```
+
+Add it immediately after `modconf` (and therefore after `autodetect` when present):
+
+```bash
+sudo install -d /etc/mkinitcpio.conf.d
+echo 'HOOKS=(${HOOKS[@]/modconf/modconf cmp40-unlock})' | \
+  sudo tee /etc/mkinitcpio.conf.d/20-cmp40-unlock.conf
+```
+
+Check `/etc/mkinitcpio.conf` and other drop-ins:
+
+- `base`, `systemd` and `modconf` must be present in `HOOKS`.
+- Do not list `cmp40_preboot` in `MODULES`; the hook adds it with explicit parameters.
+- Keep NVIDIA kernel modules and nouveau out of this initramfs. Check `MODULES`, `kms` and custom hooks.
+- Preserve all existing storage, encryption, keyboard and filesystem hooks.
+
+Rebuild all configured images:
+
+```bash
+sudo mkinitcpio -P
+```
+
+Inspect the exact initramfs selected by the bootloader:
+
+```bash
+lsinitcpio /path/to/the/selected/initramfs | rg 'cmp40|nvidia'
+```
+
+It must contain `cmp40_preboot.ko` (possibly compressed), the `cmp40-preboot/610.43.03/` assets including `v67-tu106-display-610.43.03.bin`, `cmp40-initrd-unlock` and `cmp40-unlock.service`. It must not contain `nvidia*.ko` or `nouveau.ko` that could bind the CMP before the unlock.
+
+If the hook warns that the module or firmware is missing, or the payload digest check fails, the unlock is omitted from that image. Fix the installation, rebuild and inspect again before enabling the flags.
+
+### dracut
+
+For a systemd-based dracut initramfs:
+
+```bash
+sudo install -d /usr/lib/dracut/modules.d/90cmp40-unlock
+sudo install -m 0755 linux/preboot/dracut/90cmp40-unlock/module-setup.sh \
+  linux/preboot/dracut/90cmp40-unlock/cmp40-initrd-unlock \
+  /usr/lib/dracut/modules.d/90cmp40-unlock/
+sudo install -m 0644 linux/preboot/dracut/90cmp40-unlock/cmp40-unlock.service \
+  /usr/lib/dracut/modules.d/90cmp40-unlock/
+echo 'add_dracutmodules+=" cmp40-unlock "' | \
+  sudo tee /etc/dracut.conf.d/20-cmp40-unlock.conf
+sudo dracut --regenerate-all --force
+```
+
+Keep NVIDIA and nouveau modules out of the initramfs. Inspect the generated image using your distribution's dracut inspection tool. The repository has offline checks for this hook; live boot validation on all dracut distributions is not established.
+
+### initramfs-tools (Debian / Ubuntu / Proxmox)
+
+Install both the image hook and early `init-top` script:
+
+```bash
+sudo install -Dm755 linux/preboot/initramfs-tools/hooks/cmp40-unlock \
+  /etc/initramfs-tools/hooks/cmp40-unlock
+sudo install -Dm755 linux/preboot/initramfs-tools/scripts/init-top/cmp40-unlock \
+  /etc/initramfs-tools/scripts/init-top/cmp40-unlock
+sudo update-initramfs -u -k all
+```
+
+Keep NVIDIA and nouveau modules out of the initramfs. The repository has offline checks for these paths; live boot validation on all initramfs-tools systems is not established.
+
+### Add kernel command-line flags
+
+Add both tokens to the Linux boot entry:
+
+`cmp40.gen3 cmp40.display`
+
+For GRUB, edit `/etc/default/grub` and append both tokens to the existing `GRUB_CMDLINE_LINUX_DEFAULT` value. Preserve all existing options. Example only:
+
+```bash
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash cmp40.gen3 cmp40.display"
+sudo grub-mkconfig -o /boot/grub/grub.cfg
+```
+
+Do not replace your existing storage, encryption, resume, console or other kernel parameters.
+
+For systemd-boot, append the same tokens to the existing `options` line. Use the normal configuration method for another boot manager. To bypass the automatic unlock for one boot, add `cmp40.skip`.
+
+## 7. First boot and pre-driver checks
+
+Connect the monitor directly to native J1 DisplayPort. Keep the recovery GPU available. Start at 1920x1080/60; do not begin with 4K, high refresh or DSC.
+
+Perform a full cold boot, not a warm driver reload. The early initramfs hook should run before NVIDIA or nouveau binds to the CMP.
+
+Inspect the kernel log:
+
+```bash
+journalctl -k -b | rg 'cmp40-unlock|CMPUNLOCKER|cmp40_preboot|NVRM|PDISP|DISPLAY|FUSE_WDATA'
+```
+
+The expected successful sequence includes these markers:
+
+```text
+PRE_DRIVER_UNLOCK_PASS
+CMPUNLOCKER: DISPLAY: READY devid=0x1f0b
+```
+
+The display marker confirms the unlock's PDISP/display-register readiness checks. It does **not** prove that the monitor has produced a visible image.
+
+If `cmp40_preboot` remains loaded, inspect its parameters:
+
+```bash
+cat /sys/module/cmp40_preboot/parameters/{unlock_error,resources_retained,gen3_ready,display_ready}
+```
+
+Expected values, in order:
+
+```text
+0
+N
+Y
+Y
+```
+
+If the module was intentionally unloaded before the NVIDIA probe, its sysfs parameter directory no longer exists; use the initramfs/kernel log markers instead.
+
+**Do not load or force-load NVIDIA if `unlock_error` is nonzero, `resources_retained` is `Y`, the display unlock failed, or the initramfs reports that it skipped the unlock.** Follow the recovery instructions below.
+
+Once the early unlock succeeds, the normal boot path can probe the proprietary NVIDIA driver using the installed modprobe configuration. Check driver health:
+
+```bash
+nvidia-smi
+nvidia-smi -q -d DISPLAY
+```
+
+The published test reported `Display Active: Enabled`.
+
+### Manual one-shot alternative
+
+Use this only from a cold boot where the CMP is unbound, NVIDIA is not loaded, and you have another GPU or text-console access. From the repository root:
+
+```bash
+sudo bash linux/preboot/unlock.sh --gpu "$GPU" --gen3 --display --load-nvidia
+```
+
+The helper refuses a driver-owned target, checks `unlock_error=0`, `resources_retained=N`, `gen3_ready=Y` and `display_ready=Y`, then loads NVIDIA. It does not detach or reset an initialized GPU. The generated `/etc/modprobe.d/99-cmp40hx-display.conf` supplies V19 and GSP-OFF settings.
+
+This manual helper path is supported by `unlock.sh`. The published hardware report used an early hook and unloaded the one-shot helper before the first NVIDIA probe; this `--load-nvidia` route is an alternate operating path, not the exact command used in that report.
+
+## 8. Verify actual DisplayPort output
+
+Check which DRM DP connector is present and whether it sees the monitor:
+
+```bash
+for f in /sys/class/drm/card*-DP-*/status; do
+    [ -r "$f" ] || continue
+    printf '%s: ' "$f"
+    cat "$f"
+done
+```
+
+A `connected` status is not, by itself, proof of a visible image. Check the desktop output and mode.
+
+For KDE Plasma Wayland:
+
+```bash
+kscreen-doctor -o
+```
+
+For X11:
+
+```bash
+xrandr --query
+```
+
+The published Linux test showed:
+
+- DRM connector `DP-4` connected.
+- KWin output `DP-4` at `1920x1080`.
+- `nvidia-smi` reported display active.
+- KWin's OpenGL renderer was `NVIDIA CMP 40HX/PCIe/SSE2`.
+- The desktop remained usable with the monitor connected directly to the CMP 40HX, without a second GPU driving the display.
+
+The confirmed desktop mode is 1920x1080. The greeter's visible mode was not independently captured.
+
+## 9. Optional: request PCIe Gen3 link speed after driver initialization
+
+The pre-driver `cmp40.gen3` flag exposes Gen3 capability through the volatile fuse-shadow path. The NVIDIA driver configuration also includes Gen3 RM request parameters. **The negotiated PCIe link speed is a separate, post-driver operation.** Enabling the pre-driver flags alone does not prove that the live link reached 8.0 GT/s.
+
+The project includes a one-shot helper for the post-driver speed request. It requires the standalone speed binary built in section 3, `nvidia-smi` and `setpci`. Once NVIDIA is loaded and healthy, run:
+
+```bash
+sudo ./linux/preboot/gen3.sh --gpu "$GPU"
+```
+
+The helper checks the live NVIDIA driver, Gen3 capability and current link state, then requests Gen2 followed by Gen3 through NVIDIA RM. If the link is already Gen3, it reports that no writes are needed. Verify the resulting link at both the GPU endpoint and upstream root port:
+
+```bash
+sudo lspci -vv -s "$GPU" | rg 'LnkCap:|LnkSta:|LnkSta2:'
+```
+
+Use the upstream PCI address shown by `lspci -t` for the root-port check as well. The published test reached Gen3 x8, not x16. Do not use NVIDIA-SMI's `gpumax` field alone as proof of the negotiated live speed; the test's independent endpoint/root-port PCI configuration reads showed 8.0 GT/s x8.
+
+The published test used a machine-specific one-shot systemd service for this post-driver speed transition. The report does not publish that service as a generic drop-in. The `gen3.sh` command above is the repository's generic manual helper; this guide does not enable an automatic post-driver service.
+
+The optional Gen3 speed request is not required to claim that J1 DisplayPort is active. If it fails, do not infer that the display path also failed; inspect the link helper's error and retain the actual negotiated speed in your report.
+
+## 10. Troubleshooting
+
+### The initramfs reports that the unlock was skipped
+
+Check that:
+
+- Exactly one `10de:1f0b` CMP 40HX is present.
+- The board subsystem is `1043:8804`.
+- The device is not already owned by `nvidia` or `nouveau`.
+- `cmp40_preboot.ko` exists for the kernel selected by the boot entry.
+- `v67-tu106-display-610.43.03.bin` exists in the initramfs and matches the SHA-256 above.
+- Both `cmp40.gen3` and `cmp40.display` are present in the active kernel command line.
+
+Rebuild the correct initramfs after correcting any missing module or firmware file.
+
+### `unlock_error` is not zero or `resources_retained` is `Y`
+
+Do not load NVIDIA or nouveau during that boot. The helper may deliberately remain resident because firmware/DMA resources were not safely released. Read the kernel log, power the machine off completely, and use the recovery GPU/boot entry. Do not force-remove the module or remove the failure guard.
+
+### `display_ready=Y`, but the monitor stays black
+
+`display_ready=Y` means the pre-driver PDISP/display-register checks passed. It does not prove EDID, AUX link training or a visible monitor image.
+
+Confirm the cable is connected to native J1 DP, the monitor is on the correct input, and the first attempt is at 1920x1080/60. Inspect the DRM connector state, NVIDIA display status and kernel log. Switch back to the recovery GPU if the CMP output remains unavailable. Do not assume J5, DP++ or other modes work because J1 DP succeeded.
+
+### NVIDIA fails to initialize or the binary override is rejected
+
+Check that the driver is proprietary NVIDIA 620+ and supports `NVreg_RegistryBinaryFilePerDevice`. Confirm that:
+
+- `/lib/firmware/nvidia/cmp40hx/cmp40hx-v19.bin` exists and has the expected hash.
+- `/etc/modprobe.d/99-cmp40hx-display.conf` references the correct BDF and relative firmware path.
+- The generated configuration was installed without truncation.
+- No kernel command-line option or older `.conf` file overrides the same NVIDIA parameters.
+- The stock input and generated V19 digest match one of the pairs in section 2.
+
+Inspect `journalctl -k -b` for `NVRM`, `vbios`, `RegistryBinaryFilePerDevice` and firmware-file messages.
+
+## 11. Recovery and complete removal
+
+If the automatic early unlock fails, the initramfs wrapper deliberately leaves a temporary driver guard at:
+
+`/run/modprobe.d/cmp40-block-nvidia.conf`
+
+Do not remove that guard and do not force a GPU driver to load during the failed boot. Power the machine off completely. On the next boot, use the recovery entry without the unlock flags, or add `cmp40.skip` for one boot.
+
+To remove the display configuration cleanly:
+
+1. Boot through the recovery GPU/entry.
+2. Remove `cmp40.gen3` and `cmp40.display` from the bootloader's kernel command line. Regenerate the bootloader configuration using its normal command.
+3. Disable any optional CMP Gen3/Gen2 systemd unit that you separately enabled for your system. This guide itself does not enable a post-driver service.
+4. Remove the software VBIOS override configuration and generated file:
+
+```bash
+sudo rm -f /etc/modprobe.d/99-cmp40hx-display.conf
+sudo rm -f /lib/firmware/nvidia/cmp40hx/cmp40hx-v19.bin
+```
+
+5. Remove the initramfs hook and the drop-in if you installed them:
+
+```bash
+sudo rm -f /etc/initcpio/install/cmp40-unlock
+sudo rm -f /etc/mkinitcpio.conf.d/20-cmp40-unlock.conf
+```
+
+For dracut, remove the `90cmp40-unlock` module directory and `/etc/dracut.conf.d/20-cmp40-unlock.conf`. For initramfs-tools, remove the `cmp40-unlock` files from `/etc/initramfs-tools/hooks/` and `/etc/initramfs-tools/scripts/init-top/`. Do not remove unrelated hooks.
+
+6. Remove the manually installed module and pre-driver firmware only if you no longer use this pre-driver unlock for another purpose:
+
+```bash
+sudo rm -f "/lib/modules/$(uname -r)/extra/cmp40_preboot.ko"
+sudo rm -rf /lib/firmware/cmp40-preboot/610.43.03
+sudo depmod -a
+```
+
+If you installed it with DKMS, remove it with:
+
+```bash
+sudo dkms remove -m cmp40-preboot -v 0.17.0 --all
+sudo rm -rf /usr/src/cmp40-preboot-0.17.0
+```
+
+7. Rebuild the affected initramfs images (`mkinitcpio -P`, `dracut --regenerate-all --force` or `update-initramfs -u -k all`) and inspect the bootloader entry.
+8. Perform a full power-off. The volatile hardware shadow state is cleared by a power cycle.
+
+Do not uninstall or delete the proprietary NVIDIA driver as part of this rollback. Do not flash either the stock dump or generated V19 image to the GPU.
+
+## 12. Known limits and validation status
+
+- One ASUS CG161P REV. 2.00, subsystem `1043:8804`, stock ID `1F0B` sample is documented.
+- Only native J1 DisplayPort at 1920x1080 is confirmed on Linux with the proprietary driver.
+- The tested stack was Manjaro `6.18.44-1-MANJARO` with NVIDIA `620.85.02`, GSP disabled.
+- J5 HDMI/DVI-D, passive J1 DP++ adapters, 4K, high refresh, DSC, other PCB revisions and other subsystem IDs are not validated by this procedure.
+- PCIe Gen3 reached x8 in the published test; lane-width negotiation to x16 remains unresolved.
+- One DRM `Flip event timeout on head 0` occurred during the greeter-to-session transition. The desktop initialized afterwards; the greeter's visible mode was not independently captured.
+- The stock ROM dumper is not included in this repository. The procedure starts from a verified external read-only dump.
+- The initramfs integration scripts support mkinitcpio, dracut and initramfs-tools, but live boot validation on all distributions is not established.
+
+For measured configuration, raw logs and original evidence boundaries, see the [Linux proprietary-driver DisplayPort report](../../docs/research/CMP40_LINUX_PROPRIETARY_DP.md) and [display-output research notes](../../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md). The pre-driver build and boot-order reference is [linux/preboot/README.md](README.md).
