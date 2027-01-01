@@ -49,7 +49,7 @@ jobs:
     name: Rust EFI core, carrier and QEMU boot checks
     runs-on: ubuntu-latest
     env:
-      RUST_TOOLCHAIN: '1.100.1'
+      RUST_TOOLCHAIN: '1.101.0'
     defaults:
       run:
         working-directory: windows/efi-rust
