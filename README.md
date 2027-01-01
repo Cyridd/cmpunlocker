@@ -21,6 +21,7 @@ The Linux pre-driver module and Windows Rust EFI share the published CMP40HX sel
 - **Compute / SM configuration unlock** — changes the protected GSP/SEC2 initialization state used by the tested compute paths.
 - **PCIe Gen2 x16 unlock** (Linux) — raises the link from the stock PCIe Gen1 x16 (2.5 GT/s) to Gen2 x16 (5 GT/s) using the GSP/RM policy path plus a real link retrain.
 - **PCIe Gen3 x16 unlock** (Windows FULL EFI, Linux pre-driver module on request): clears the Gen3 disable fuse shadows before the NVIDIA driver loads, allowing the link to reach Gen3 (8 GT/s). The override is volatile and no fuse is programmed. See [`docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`](docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md).
+- **Optional Linux PCI Device ID swap** — the pre-driver module can expose a 36-SM die as `10de:1f07` (GeForce RTX 2070) or a 34-SM die as `10de:1f06` (GeForce RTX 2060 SUPER). It is a volatile fuse-shadow override, requires the Gen3 path and does not program OTP. The Linux display guide documents the tested RTX 2070/J5 configuration.
 - **RT-core unlock** (Windows FULL EFI, Linux pre-driver module with Gen3): enables the RT cores through the same volatile fuse-shadow stage as Gen3. See [`docs/rt-cores.md`](docs/rt-cores.md).
 - **Resizable BAR unlock** — enables an 8 GiB BAR1 aperture.
 - **Pipeline bind / MME throttle unlock** (Linux, optional) — removes the artificial delay executed on classic `vkCmdBindPipeline` paths by clearing RM `0x20810107` response byte 1 (either in the open kernel module with `install.sh --pipeline-unlock`, or via the [`linux/rm_pipeline_shim/`](linux/rm_pipeline_shim/README.md) `LD_PRELOAD` shim for proprietary drivers). The older local `libnvidia-glcore.so` binary patcher remains in [`cmp_glcore_patch/`](cmp_glcore_patch/README.md).
@@ -209,6 +210,16 @@ For the step-by-step Linux native DisplayPort procedure, see the [Linux DisplayP
 See [issue #44](https://github.com/Cyridd/cmpunlocker/issues/44) and the
 [display notes](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md) for evidence and limits.
 
+### Linux RTX 2070 identity and J5 DVI-D output (2027-01-01)
+
+A separate Manjaro boot on the same ASUS CG161P REV. 2.00 / subsystem `1043:8804` board used `cmp40_preboot` 0.17.0 with `cmp40.gen3 cmp40.display cmp40.devid_swap`, the retail ASUS RTX 2070 EVO V2 software Option-ROM override (`222744`, generated Option-ROM SHA-256 `4be920583b1e8b65fb6221968c264bc7458341a24dd65b9a50bf0a561107ee74`) and proprietary NVIDIA `620.85.02` in CPU-RM mode. The early log reported `sms=36`, `devid_swap=1`, `xve_id=0x1f0710de` and `DISPLAY: READY devid=0x1f07`; NVML reported **NVIDIA GeForce RTX 2070**, `pci.device_id=0x1F0710DE`, VBIOS `90.06.5A.00.37`, 8192 MiB and `Display Active: Enabled`.
+
+The physical output tested was J5 DVI-D through a passive DVI-D-to-HDMI adapter; DRM reported `card1-HDMI-A-2` connected. The accompanying [Manjaro/NVIDIA Settings screenshot](docs/research/evidence/cmp40hx-linux-j5-devid-20270101/CMP40-RTX2070.png) shows the GeForce RTX 2070 identity and a 1920x1080 desktop at 74.97 Hz. On this Manjaro boot the PCI sysfs `device` attribute and `lspci` still showed the originally enumerated `0x1f0b`; use the pre-driver XVE marker and NVML rather than that cached PCI identity to verify the driver-facing ID.
+
+The screenshot's NVIDIA Settings page reports PCIe Generation Gen3 and *maximum* link width x16 / *maximum* speed 8.0 GT/s. Those are capability values, not a measured live `LnkSta` result. This J5 run did not measure negotiated PCIe speed/width or run a CUDA benchmark. One `Flip event timeout on head 0` was logged during startup. This is a one-board identity/display result, not a general compatibility claim.
+
+See the [Linux display-output research notes](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md#confirmed-proprietary-driver-j5-dvi-d-result-with-devid-swap-2027-01-01) and [Linux display setup guide](linux/preboot/DISPLAY_OUTPUT.md#13-alternate-tested-profile-retail-rtx-2070-option-rom--devid-swap--j5).
+
 ## Compatibility at a glance
 
 - **Linux:** open-gpu-kernel-modules `580.173.02`, `610.57.04`, `615.71.09` (Ubuntu `nvidia-*-615-server-open`), `615.78.08` and `620.70.06` (default); 620 compute, ReBAR and CUPTI counters passed runtime tests. Other versions need porting and revalidation. Secure Boot must be disabled or the modules signed. Rebuild after a kernel update.
@@ -226,7 +237,7 @@ Full list: [`docs/compatibility.md`](docs/compatibility.md).
 |---|---|
 | [`docs/linux-install.md`](docs/linux-install.md) | Linux prerequisites, installer options, verification, removal |
 | [`linux/preboot/README.md`](linux/preboot/README.md) | Proprietary Linux driver: firmware, pre-driver module, guarded handoff |
-| [`linux/preboot/DISPLAY_OUTPUT.md`](linux/preboot/DISPLAY_OUTPUT.md) | Experimental Linux native DisplayPort setup, verification, recovery and limits |
+| [`linux/preboot/DISPLAY_OUTPUT.md`](linux/preboot/DISPLAY_OUTPUT.md) | Experimental Linux J1 DisplayPort and J5 DVI-D profiles, DEVID swap, verification, recovery and limits |
 | [`windows/README.md`](windows/README.md) | Windows/UEFI guide: prerequisites, installation, Secure Boot, recovery |
 | [`docs/how-it-works.md`](docs/how-it-works.md) | Technical description of the unlocks |
 | [`docs/rt-cores.md`](docs/rt-cores.md) | RT-core unlock: mechanism, enabling, verification, observed results |

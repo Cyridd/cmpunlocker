@@ -501,7 +501,14 @@ exports readiness via `/sys/module/cmp40_preboot/parameters/display_ready`.
 
 ### Software VBIOS override on Linux (NVIDIA 620+)
 
-For the full native J1 DisplayPort procedure, see the [Linux DisplayPort setup guide](DISPLAY_OUTPUT.md). It covers the stock `1F0B` V19 software-override test, the required pre-driver display flags, driver configuration, verification and rollback. The guide does not claim that the retail RTX 2070 ROM, DP++ or J5 output is validated on stock `1F0B`.
+For complete, end-to-end Linux display setup and recovery steps, use the [Linux display-output guide](DISPLAY_OUTPUT.md). The two Manjaro hardware results are separate profiles:
+
+| Profile | Software Option ROM / Device ID | Physical output tested | Confirmed desktop | Driver mode |
+|---|---|---|---|---|
+| **V19 / J1** | V19 generated from a verified CMP 40HX stock dump; original `10de:1f0b` retained | Native J1 DisplayPort | 1920x1080 | CPU-RM / GSP disabled |
+| **Retail RTX 2070 / J5** | ASUS #222744 retail Option ROM plus volatile `10de:1f0b` → `10de:1f07` swap on a 36-SM board | J5 DVI-D through a passive DVI-D-to-HDMI adapter | 1920x1080 at approximately 74.97 Hz | CPU-RM / GSP disabled |
+
+Do not mix the generated Option ROMs or their NVIDIA modprobe configurations. The retail image is not validated on an unswapped `1F0B` device, and the J5 result does not establish J5 output for the V19 profile. For the retail/J5 boot sequence, the initramfs flags perform the early unlock, but the generic initramfs wrapper does not unload `cmp40_preboot`; the completed helper must be unloaded and verified absent before NVIDIA's first probe. The exact sequence is in [section 13 of the display guide](DISPLAY_OUTPUT.md#13-alternate-tested-profile-retail-rtx-2070-option-rom--devid-swap--j5).
 
 
 Unlocking the display hardware alone leaves connectors unconfigured because the
@@ -531,23 +538,28 @@ a passive DVI-D to HDMI adapter. It recalculates the first segment checksum
 and verifies the software copy. The source file, 0dB fan policy and
 `LPWR_PCIE` Gen3 table (`byte8 = 0xf8`) stay unchanged.
 
-The default configuration enables GSP (`NVreg_EnableGpuFirmware=1`). It
-omits the extra display `RegistryDwords`, `NVreg_EnablePCIeGen3=1` and
-`RMPcieLinkSpeed=0x5`. The retail PCIe table handles link speed changes
-without a manual `gen3.sh` retrain. **Never flash this image to SPI.**
+Without `--no-gsp`, the generated configuration enables GSP
+(`NVreg_EnableGpuFirmware=1`) and omits the extra display
+`RegistryDwords`, `NVreg_EnablePCIeGen3=1` and `RMPcieLinkSpeed=0x5`.
+The retail PCIe table handles link speed changes without a manual
+`gen3.sh` retrain. The confirmed Manjaro J5 test used CPU-RM, so the
+reproduction command below explicitly passes `--no-gsp`. **Never flash this
+image to SPI.**
 
 ```bash
 python3 linux/preboot/display_vbios.py \
   -i /path/to/222744.rom \
   -o linux/preboot/build/rtx2070-evo-v2-optrom.bin \
   --gpu 0000:10:00.0 \
+  --profile rtx2070 \
+  --no-gsp \
   --modprobe-out linux/preboot/build/99-cmp40hx-display.conf
 ```
 
 The resulting `/etc/modprobe.d/99-cmp40hx-display.conf` contains only:
 
 ```text
-options nvidia NVreg_EnableGpuFirmware=1
+options nvidia NVreg_EnableGpuFirmware=0
 options nvidia NVreg_RegistryBinaryFilePerDevice="pci=0000:10:00.0;vbios=cmp40hx/rtx2070-evo-v2-optrom.bin"
 options nvidia_drm modeset=1
 ```
@@ -559,10 +571,14 @@ passive J1 DP++ using a stock CMP 40HX dump) remain available as a fallback.
 Note that kernel command line parameters override `/etc/modprobe.d/` for the
 same module parameter. Install the firmware file under
 `/lib/firmware/nvidia/cmp40hx/` and the modprobe file under `/etc/modprobe.d/`
-(rebuild the initramfs if `nvidia` is loaded from it). The earlier test
-with a 36-SM ASUS CMP 40HX (`0x1f07` swap) used the unmodified retail
-Option ROM. Physical output with the new J1 and J5 settings still needs
-testing. See
+(rebuild the initramfs if `nvidia` is loaded from it). The retail Option ROM
+has now been tested on one 36-SM ASUS CG161P Rev. 2.00 with a volatile `0x1f07`
+swap: J1 DP++ was tested on CachyOS, and J5 DVI-D through a passive
+DVI-D-to-HDMI adapter was tested on Manjaro `6.18.44-1-MANJARO` with NVIDIA
+`620.85.02`. These are separate configurations; they do not establish
+unswapped `1F0B`, `1F06`, other PCB revisions or universal connector
+compatibility. The Manjaro J5 run used CPU-RM and
+`cmp40.gen3 cmp40.display cmp40.devid_swap`. See
 [`docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md`](../../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md)
 for board details and measurements.
 

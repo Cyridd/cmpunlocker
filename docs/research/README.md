@@ -21,6 +21,7 @@ install or use the project; start from the [main README](../../README.md) and th
 | [`PCIE_GEN2_DIAGNOSTIC.md`](PCIE_GEN2_DIAGNOSTIC.md) | Diagnostic installation, collection and interpretation guide for the PCIe Gen2 path |
 | [`PCIE_GEN3_CMP40HX_RESEARCH.md`](PCIE_GEN3_CMP40HX_RESEARCH.md) | Gen3 capability investigation, the volatile fuse-shadow unlock on Linux and Windows, and negative results |
 | [`CMP40_LINUX_PROPRIETARY_DP.md`](CMP40_LINUX_PROPRIETARY_DP.md) | One-board Linux proprietary-driver DisplayPort desktop result, post-driver Gen3 x8 and pinned CUDA DMA validation |
+| [`CMP40_DISPLAY_OUTPUT_PROBE.md`](CMP40_DISPLAY_OUTPUT_PROBE.md) | ASUS CMP 40HX display-output evidence for J1/J5, retail RTX 2070 software ROMs and volatile DEVID swap |
 | [`PCIE_LINK_DISABLE_AUDIT.md`](PCIE_LINK_DISABLE_AUDIT.md) | Evidence and limitations of the Link Disable experiment |
 | [`CMP40_GSP_PIPELINE_THROTTLE_FINDINGS.md`](CMP40_GSP_PIPELINE_THROTTLE_FINDINGS.md) | Reproducible evidence and reverse-engineering notes for the pipeline throttle |
 
