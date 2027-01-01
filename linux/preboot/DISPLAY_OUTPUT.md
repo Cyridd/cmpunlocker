@@ -36,6 +36,14 @@ The guide does **not** claim Linux validation for J5 HDMI/DVI-D, passive J1 DP++
 - The proprietary NVIDIA kernel driver and matching userspace stack. The tested version was `620.85.02`; the software binary registry override requires a driver supporting `NVreg_RegistryBinaryFilePerDevice` (620+).
 - Root access for installation and initramfs configuration.
 
+Package names vary by distribution. On Debian/Ubuntu, the base build tools and common dependencies are typically installed with:
+
+```bash
+sudo apt install build-essential python3 zstd dkms "linux-headers-$(uname -r)"
+```
+
+Confirm that `python3 --version` reports 3.11 or newer. On Manjaro/Arch, install `base-devel`, `python` and `zstd` with pacman, plus the headers package that exactly matches the kernel selected for boot. DKMS is optional; do not install it if you plan to use the manual per-kernel module copy only.
+
 Check the environment:
 
 ```bash
@@ -68,7 +76,7 @@ The V19 path starts with a **stock VBIOS dump from the target CMP 40HX**. The pr
 
 ### Read-only backup with NVIDIA NVFlash on Linux
 
-The [TechPowerUp NVIDIA NVFlash page](https://www.techpowerup.com/download/nvidia-nvflash/) publishes a Linux build as well as Windows binaries. Use the x86-64 Linux binary on an x86-64 host. The download page documents the save operation as `nvflash --save backup.rom`.
+The [TechPowerUp NVIDIA NVFlash page](https://www.techpowerup.com/download/nvidia-nvflash/) publishes a Linux build as well as Windows binaries. Use the x86-64 Linux binary on an x86-64 host. The download page documents the save operation as `nvflash --save backup.rom`. The Linux adapter-list, module-unload and save sequence is also described in this [community Linux NVFlash guide](https://github.com/cyclone-github/nvidia_vbios/blob/main/nvflash_how_to_linux.txt); this is community documentation, not an official NVIDIA procedure.
 
 Extract the archive, enter the Linux x64 directory and make the executable runnable:
 
