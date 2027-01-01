@@ -71,7 +71,7 @@ The shadow unlock is volatile and must not be described as a permanent hardware 
 
 ## PCIe link and DMA validation
 
-The same boot also completed an early-start PCIe Gen3 transition. A one-shot service ordered before the display manager read the RM state, requested Gen2 and then Gen3 through the NVIDIA RM `NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` path, and captured the result.
+The same boot also completed a post-driver PCIe Gen3 transition. A separate one-shot systemd service (`cmp40-gen3-post.service`) ran after the NVIDIA driver had initialized, read the RM state, and requested Gen2 then Gen3 through the NVIDIA RM `NV2080_CTRL_CMD_BUS_SET_PCIE_SPEED` path. This speed-transition service was separate from the pre-driver unlock helper described above.
 
 The Gen2 request returned transient status `0x56` on four attempts, then succeeded with status `0x0`. The Gen3 request succeeded with status `0x0` on its first attempt. The service verified `LnkSta=0x1083` and exited successfully.
 
@@ -105,9 +105,9 @@ One NVIDIA DRM `Flip event timeout on head 0` was recorded during the greeter-to
 
 The reported live values were checked independently with `nvidia-smi`, `lspci -vv` on the CMP endpoint and upstream root port, KWin output information, and the NVIDIA RM `NV2080_CTRL_CMD_BUS_GET_INFO_V2` query. The CUDA test was built with `nvcc` and run on BDF `0000:03:00.0`.
 
-The early-start service and its local installation were specific to this machine: they depended on its exact BDF/subsystem ID, the successful early-unlock marker and the installed driver/helper paths. They are **not** presented here as a ready-to-install generic service or as a supported installer option. The report adds hardware validation for the existing experimental Linux path; it does not add a generic service.
+The post-driver PCIe service and its local installation were specific to this machine: they depended on its exact BDF/subsystem ID, the successful early-unlock marker and the installed driver/helper paths. They are **not** presented here as a ready-to-install generic service or as a supported installer option. The report adds hardware validation for the existing experimental Linux path; it does not add a generic service.
 
-Raw supporting captures are included in [`evidence/cmp40hx-linux-dp-20270101/`](evidence/cmp40hx-linux-dp-20270101/): the early-start RM log, CUDA DMA output, and final endpoint/root-port PCIe link status. The host name was redacted from the copied system log.
+Raw supporting captures are included in [`evidence/cmp40hx-linux-dp-20270101/`](evidence/cmp40hx-linux-dp-20270101/): the post-driver RM log, CUDA DMA output, and final endpoint/root-port PCIe link status. The host name was redacted from the copied system log.
 
 ## Limits and next validation boundary
 
