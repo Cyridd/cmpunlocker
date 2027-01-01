@@ -440,11 +440,11 @@ The repository includes early initramfs wrappers for mkinitcpio, dracut and init
 For the first hardware validation, use the manual one-shot procedure in section 7. Treat automatic initramfs integration as a separate, not-yet-equivalent path until its module-unload ordering is implemented and tested on the target distribution.
 
 
-The repository includes early initramfs wrappers for mkinitcpio, dracut and initramfs-tools. They consume the `cmp40.gen3` and `cmp40.display` kernel flags and run the unlock before the normal driver loading sequence.
+The three wrappers are optional early-boot integrations. They parse the `cmp40.gen3`, `cmp40.display` and, for the retail profile, `cmp40.devid_swap` kernel parameters; they load the helper and check its readiness values.
 
-**Important limitation:** the current generic wrappers leave `cmp40_preboot` loaded after a successful return. The published end-to-end display test unloaded the one-shot helper before NVIDIA's first probe. Therefore the stock hooks document the early integration mechanism, but they are not yet a complete drop-in reproduction of that exact driver handoff. Do not treat automatic display activation as hardware-validated on every distribution.
+**Current limitation:** the generic wrappers do not unload `cmp40_preboot` after a successful return. The published end-to-end display tests used a one-shot handoff in which the helper was unloaded and verified absent before NVIDIA's first probe. Therefore these wrappers are not yet a drop-in reproduction of the tested manual handoff, and their presence does not establish automatic display output on a particular distribution.
 
-Only configure these hooks when testing the automatic path separately. Do not combine the hook and `cmp40.gen3 cmp40.display` flags with the manual first-test procedure above.
+For first hardware validation, use the manual sequence in section 7 for V19/J1 or the profile-specific sequence in section 13 for retail/J5. Test automatic initramfs integration separately; do not treat it as equivalent until the unload ordering is implemented and validated.
 
 #### mkinitcpio
 
@@ -680,7 +680,7 @@ The tested connector was reported as `card1-HDMI-A-2`; card numbering can differ
 
 ### The initramfs hook reports success, but the one-shot helper is still loaded
 
-This is currently expected from the generic mkinitcpio, dracut and initramfs-tools wrappers: they do not unload `cmp40_preboot` after the unlock. Their success marker is not equivalent to the manual test's “helper unloaded before NVIDIA probe” sequence. Do not assume the automatic hook reproduces that tested handoff. Use the manual procedure in section 7 for the documented end-to-end sequence, or wait for a separately validated hook implementation that performs and verifies the unload before NVIDIA can probe.
+This is currently expected from the generic mkinitcpio, dracut and initramfs-tools wrappers: they do not unload `cmp40_preboot` after the unlock. Their success marker is not equivalent to the manual test's “helper unloaded before NVIDIA probe” sequence. Do not assume the automatic hook reproduces that tested handoff. Use section 7 for the V19/J1 procedure or section 13 for the retail/J5 procedure. Both document the manual one-shot handoff; automatic hooks are a separate path.
 
 ### `unlock_error` is not zero or `resources_retained` is `Y`
 
@@ -690,17 +690,17 @@ Do not load NVIDIA or nouveau during that boot. The helper may deliberately rema
 
 `display_ready=Y` means the pre-driver PDISP/display-register checks passed. It does not prove EDID, AUX link training or a visible monitor image.
 
-Confirm the cable is connected to native J1 DP, the monitor is on the correct input, and the first attempt is at 1920x1080/60. Inspect the DRM connector state, NVIDIA display status and kernel log. Switch back to the recovery GPU if the CMP output remains unavailable. Do not assume J5, DP++ or other modes work because J1 DP succeeded.
+Check the connector for the profile you selected: native J1 DisplayPort for V19, or J5 DVI-D through a passive DVI-D-to-HDMI adapter for the retail RTX 2070 profile. Confirm the adapter/cable, monitor input and a supported 1920x1080 mode. Inspect the DRM connector state, NVIDIA display status and kernel log. Switch back to the recovery GPU if the CMP output remains unavailable. Do not assume that J1 success proves J5 works, or that the retail/J5 result proves V19/J1 works.
 
 ### NVIDIA fails to initialize or the binary override is rejected
 
-Check that the driver is proprietary NVIDIA 620+ and supports `NVreg_RegistryBinaryFilePerDevice`. Confirm that:
+Check that the driver is proprietary NVIDIA 620+ and supports `NVreg_RegistryBinaryFilePerDevice`. Then check the files for the profile you selected:
 
-- `/lib/firmware/nvidia/cmp40hx/cmp40hx-v19.bin` exists and has the expected hash.
-- `/etc/modprobe.d/99-cmp40hx-display.conf` references the correct BDF and relative firmware path.
-- The generated configuration was installed without truncation.
-- No kernel command-line option or older `.conf` file overrides the same NVIDIA parameters.
-- The stock input and generated V19 digest match one of the pairs in section 2.
+- **V19/J1:** `/lib/firmware/nvidia/cmp40hx/cmp40hx-v19.bin` must exist and match the V19 digest in section 5.
+- **Retail/J5:** `/lib/firmware/nvidia/cmp40hx/rtx2070-evo-v2-optrom.bin` must exist and match the generated digest in section 13.
+- `/etc/modprobe.d/99-cmp40hx-display.conf` must reference the correct BDF and the matching relative firmware path for that profile.
+- The generated configuration must be installed intact. No kernel command-line option or older `.conf` file may override the same NVIDIA parameters.
+- The source ROM and generated Option ROM must match the corresponding profile's size and SHA-256 values. Do not use the V19 input/hash checks to validate the retail image, or vice versa.
 
 Inspect `journalctl -k -b` for `NVRM`, `vbios`, `RegistryBinaryFilePerDevice` and firmware-file messages.
 
@@ -715,13 +715,14 @@ Do not remove that guard and do not force a GPU driver to load during the failed
 To remove the display configuration cleanly:
 
 1. Boot through the recovery GPU/entry.
-2. Remove `cmp40.gen3` and `cmp40.display` from the bootloader's kernel command line. Regenerate the bootloader configuration using its normal command.
+2. Remove `cmp40.gen3`, `cmp40.display` and `cmp40.devid_swap` from the bootloader's kernel command line, if present. Regenerate the bootloader configuration using its normal command.
 3. Disable any optional CMP Gen3/Gen2 systemd unit that you separately enabled for your system. This guide itself does not enable a post-driver service.
 4. Remove the software VBIOS override configuration and generated file:
 
 ```bash
 sudo rm -f /etc/modprobe.d/99-cmp40hx-display.conf
 sudo rm -f /lib/firmware/nvidia/cmp40hx/cmp40hx-v19.bin
+sudo rm -f /lib/firmware/nvidia/cmp40hx/rtx2070-evo-v2-optrom.bin
 ```
 
 5. Remove the initramfs hook and the drop-in if you installed them:
@@ -829,31 +830,79 @@ sudo install -Dm0644 linux/preboot/build/99-cmp40hx-display.conf \
 
 The generated configuration targets the specified BDF through `NVreg_RegistryBinaryFilePerDevice`. Preserve it as a unit and remove/disable conflicting display profiles for the same GPU. The expected CPU-RM line is `NVreg_EnableGpuFirmware=0`. The firmware is supplied to NVIDIA in software; do not flash `222744.rom` or the extracted Option ROM to the physical SPI device.
 
-### Enable DEVID swap in the early initramfs
+### Run the retail profile with the manual one-shot handoff
 
-This path requires `cmp40_preboot` 0.17.0 or newer with the `devid_swap` parameter, plus the DEVID-aware initramfs helper from the matching repository version. Retain the recovery entry without any CMP40 flags. For the automatic initramfs path, add all three tokens to the target boot entry:
+The tested J5 result used `cmp40_preboot` 0.17.0 with the `devid_swap` parameter. Reproduce the tested handoff manually: the CMP must remain unbound, the helper must complete its checks, and it must be unloaded before NVIDIA's first probe.
 
-```text
-cmp40.gen3 cmp40.display cmp40.devid_swap
-```
+Do **not** add `cmp40.gen3`, `cmp40.display` or `cmp40.devid_swap` to the temporary boot entry for this manual procedure. Those kernel parameters are consumed by the optional automatic initramfs wrappers, which currently do not unload the helper. Use the temporary recovery/test entry from section 6, with NVIDIA/nouveau blacklisted and a text console or recovery GPU available. Make sure the automatic hook is not being asked to run this profile during the same test.
 
-The `cmp40.devid_swap` token must reach the early helper alongside `cmp40.gen3`; adding it after NVIDIA has already claimed the GPU is too late. Rebuild and inspect the selected initramfs after changing its hook/helper. Follow section 6 for the distribution-specific hook setup and recovery precautions.
-
-On the next cold boot, verify the early log before treating the test as successful:
+After the cold boot, identify the CMP again and set its actual BDF:
 
 ```bash
-journalctl -b -k --no-pager | rg 'GEN3:|DISPLAY: READY|one-shot helper unloaded'
+lspci -Dnn -d 10de:1f0b
+export GPU=0000:03:00.0
+DEV="/sys/bus/pci/devices/$GPU"
+
+cat /proc/cmdline
+test ! -d /sys/module/nvidia && echo "NVIDIA module is not loaded"
+test ! -L "$DEV/driver" && echo "CMP is unbound"
 ```
 
-For the 36-SM board, the tested markers included:
+Both checks must pass. If NVIDIA is already loaded or the CMP has a driver link, stop and return to the recovery entry. Do not try to detach or reset a driver-owned GPU.
+
+Run the one-shot unlock with all three profile options. Do **not** pass `--load-nvidia`:
+
+```bash
+sudo bash linux/preboot/unlock.sh --gpu "$GPU" --gen3 --display --devid-swap
+```
+
+Check the four status values in this order:
+
+```bash
+cat /sys/module/cmp40_preboot/parameters/{unlock_error,resources_retained,gen3_ready,display_ready}
+```
+
+Expected values:
+
+```text
+0
+N
+Y
+Y
+```
+
+Then inspect the early XVE and display markers:
+
+```bash
+sudo dmesg | rg 'GEN3:|DISPLAY: READY|FUSE_WDATA|PRE_DRIVER_UNLOCK'
+```
+
+On the tested 36-SM board, the relevant lines included:
 
 ```text
 CMPUNLOCKER: GEN3: ... sms=36 devid_swap=1 xve_id=0x1f0710de ... wdata=0x0
 CMPUNLOCKER: DISPLAY: READY devid=0x1f07 sms=36 swap=1
-cmp40-unlock: one-shot helper unloaded before NVIDIA probe
 ```
 
-The `wdata=0x0` readback is evidence from this run; the project does not program OTP. The helper is unloaded before the proprietary NVIDIA probe.
+The early `xve_id=0x1f0710de` value is the pre-driver evidence for the 36-SM `1f07` swap. The `wdata=0x0` value was observed in this run; the procedure does not program OTP. These markers and the readiness values do not by themselves prove that a monitor displays an image.
+
+**Do not continue unless all four status values match.** If the helper reports an error, `resources_retained` is not `N`, either readiness value is not `Y`, or the expected XVE marker is absent, do not load NVIDIA. Read the log, power off completely and use the recovery entry. Never force-remove the module or remove a failure guard.
+
+Once the checks pass, unload the completed one-shot helper and verify that it has disappeared:
+
+```bash
+sudo modprobe -r cmp40_preboot
+test ! -d /sys/module/cmp40_preboot && echo "pre-driver helper unloaded"
+```
+
+If the unload fails or the module remains present, stop and investigate; do not force it out. Only after the helper is absent, load the proprietary driver using the retail profile configuration installed above:
+
+```bash
+sudo modprobe nvidia
+nvidia-smi
+```
+
+Do not use `unlock.sh --load-nvidia` for this report-style sequence: that option loads NVIDIA directly and does not perform the required helper-unload handoff.
 
 ### Verify NVIDIA identity and J5 output
 
