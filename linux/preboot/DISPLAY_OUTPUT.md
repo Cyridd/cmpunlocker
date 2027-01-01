@@ -570,6 +570,12 @@ nvidia-smi
 nvidia-smi -q -d DISPLAY
 ```
 
+Because the temporary entry boots to `systemd.unit=multi-user.target`, start the normal graphical session only after NVIDIA has initialized. On a system that provides the standard systemd display-manager alias:
+
+```bash
+sudo systemctl start display-manager.service
+```
+
 The generated `/etc/modprobe.d/99-cmp40hx-display.conf` supplies the V19 software override, GSP-OFF policy, per-device display compatibility dwords and DRM modesetting. The published test reported `Display Active: Enabled`.
 
 This ordering matches the important handoff in the published hardware report: the helper completes the pre-driver operation and is unloaded before the proprietary NVIDIA driver probes the GPU. The helper does not detach or reset an initialized GPU. Do not use `unlock.sh --load-nvidia` for this report-style sequence: that option loads the NVIDIA driver without first unloading `cmp40_preboot`.
@@ -901,6 +907,12 @@ If the unload fails or the module remains present, stop and investigate; do not 
 ```bash
 sudo modprobe nvidia
 nvidia-smi
+```
+
+After `nvidia-smi` confirms healthy initialization, start the normal graphical session. On a system that provides the standard systemd display-manager alias:
+
+```bash
+sudo systemctl start display-manager.service
 ```
 
 The reported log marker `cmp40-unlock: one-shot helper unloaded before NVIDIA probe` refers to this second-stage handoff, not to the generic initramfs wrapper. Do not use `unlock.sh --load-nvidia` in this sequence: the initramfs has already run the unlock, and the handoff requires an explicit verified unload before NVIDIA is loaded.
