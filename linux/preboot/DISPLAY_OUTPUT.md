@@ -19,7 +19,7 @@ Do not proceed on another subsystem ID or PCB revision based on PCI ID alone. Th
 
 ## 1. Install the Linux pre-driver module
 
-First follow the build, firmware installation and initramfs instructions in [`README.md`](README.md). Use the same repository revision for the module and its generated firmware assets.
+First follow the build instructions in [`README.md`](README.md) from the repository root. Use the same repository revision for the module and generated firmware assets. Install the module and assets as described there; the relevant firmware directory is `/lib/firmware/cmp40-preboot/610.43.03/`.
 
 The display mode requires the seven-gate display payload:
 
@@ -29,7 +29,13 @@ Its expected SHA-256 is:
 
 `15e72e1acb212e7cab73b1dbaa681fe7f86197d6eb93df9a1cf34208e1dab3d1`
 
-For mkinitcpio, dracut or initramfs-tools, use the corresponding automatic-unlock section in the pre-driver README. The initramfs must run the pre-driver hook before NVIDIA or nouveau binds to the CMP. Do not include NVIDIA kernel modules in the initramfs image for this procedure.
+Before rebuilding the initramfs, confirm that this exact file is installed and its digest matches:
+
+```bash
+sha256sum /lib/firmware/cmp40-preboot/610.43.03/v67-tu106-display-610.43.03.bin
+```
+
+For mkinitcpio, dracut or initramfs-tools, use the corresponding automatic-unlock section in the pre-driver README. The initramfs must run the pre-driver hook before NVIDIA or nouveau binds to the CMP. Do not include NVIDIA kernel modules in the initramfs image for this procedure. Rebuild the initramfs with the tool used by your distribution (for example, `sudo mkinitcpio -P`, `sudo dracut --regenerate-all --force`, or `sudo update-initramfs -u -k all`) and inspect the actual image selected by the boot entry.
 
 ## 2. Identify the GPU and check the board
 
@@ -116,11 +122,14 @@ The display unlock must run before the proprietary NVIDIA driver initializes the
 
 The automatic initramfs wrappers already understand these flags. Add both to the kernel command line used by the boot entry. Preserve the options already present.
 
-For GRUB, edit `/etc/default/grub` and append the two tokens inside the existing `GRUB_CMDLINE_LINUX_DEFAULT` value, then regenerate the configuration:
+For GRUB, edit `/etc/default/grub` and append both tokens inside the existing `GRUB_CMDLINE_LINUX_DEFAULT` value. For example, keep your current options and add `cmp40.gen3 cmp40.display`:
 
 ```bash
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash cmp40.gen3 cmp40.display"
 sudo grub-mkconfig -o /boot/grub/grub.cfg
 ```
+
+Do not replace your existing kernel options with the example line; retain your storage, encryption, resume and console parameters.
 
 For systemd-boot or another boot manager, add the same two tokens to the active Linux entry using that boot manager's normal configuration method.
 
