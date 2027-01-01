@@ -27,8 +27,8 @@ and NVIDIA driver intact.
    BAR0. Both writes must read back correctly before the EFI enables
    memory decode and bus mastering.
 
-The result is appended to `\EFI\40HX\HDAEXP.TXT` on the ESP (a file larger
-than 128 KiB is replaced) and reported on the console as
+The result is written to `\EFI\40HX\HDAEXP.TXT` on the ESP (overwritten on
+each audio-enabled boot) and reported on the console as
 `CMPUNLOCKER-AUDIO: RESULT <tag>`. `EXPOSED_AND_ASSIGNED` is the expected
 successful tag.
 

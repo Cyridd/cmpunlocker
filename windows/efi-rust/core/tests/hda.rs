@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use cmp40_efi_core::{
-    hda::{plan, Outcome},
+    hda::{plan, plan_in_bus_range, Outcome, PlanError},
     pci::{Bdf, Config, CMP40_ID},
     rebar::Range,
 };
@@ -15,6 +15,11 @@ const AUDIO: Bdf = Bdf { function: 1, ..GPU };
 const PORT: Bdf = Bdf {
     bus: 0,
     device: 1,
+    function: 0,
+};
+const PEER_PORT: Bdf = Bdf {
+    bus: 0,
+    device: 3,
     function: 0,
 };
 const PEER: Bdf = Bdf {
@@ -58,6 +63,12 @@ impl Model {
         io.set(PORT, 0x0c, 0x0001_0000);
         io.set(PORT, 0x18, 0x0001_0100);
         io.set(PORT, 0x20, WINDOW);
+        io.set(PEER_PORT, 0, 0x1234_8086);
+        io.set(PEER_PORT, 4, 6);
+        io.set(PEER_PORT, 0x0c, 0x0001_0000);
+        io.set(PEER_PORT, 0x18, 0x00ff_ff00);
+        io.set(PEER_PORT, 0x20, 0x0000_fff0);
+        io.set(PEER_PORT, 0x24, 0x0001_fff1);
         io.set(PEER, 0, 0x4321_8086);
         io
     }
@@ -71,7 +82,7 @@ impl Model {
     fn run(&mut self) -> Outcome {
         match plan(self, GPU, ID) {
             Ok(plan) => plan.assign(self),
-            Err(outcome) => outcome,
+            Err(error) => error.outcome(),
         }
     }
 }
@@ -149,7 +160,15 @@ fn finds_the_parent_above_bus_fifteen() {
         io.config.insert((new_bus, dev, func), regs);
     }
     io.set(Bdf { bus: 32, ..PORT }, 0x18, 0x0021_2120);
-    let p = plan(&mut io, Bdf { bus: 33, ..GPU }, ID).unwrap();
+    io.set(
+        Bdf {
+            bus: 32,
+            ..PEER_PORT
+        },
+        0x18,
+        0x00ff_ff20,
+    );
+    let p = plan_in_bus_range(&mut io, Bdf { bus: 33, ..GPU }, ID, 32, u8::MAX).unwrap();
     assert_eq!(p.slot().min, u64::from(SLOT));
     assert!(io.writes.is_empty());
 }
@@ -313,4 +332,91 @@ fn reports_failed_restoration_and_leaves_decode_off() {
     assert_eq!(io.read32(AUDIO, 4) & 6, 0);
     assert_eq!(io.read32(AUDIO, 0x10), 0);
     assert_eq!(io.read32(PORT, 0x20), EXTENDED);
+}
+
+#[test]
+fn accepts_disabled_64bit_prefetch_window_with_all_ones_upper_base() {
+    let mut io = Model::new();
+    let other_bridge = Bdf {
+        bus: 0,
+        device: 2,
+        function: 1,
+    };
+    io.set(
+        Bdf {
+            function: 0,
+            ..other_bridge
+        },
+        0,
+        0x1632_1022,
+    );
+    io.set(
+        Bdf {
+            function: 0,
+            ..other_bridge
+        },
+        0x0c,
+        0x0080_0000,
+    );
+    io.set(other_bridge, 0, 0x1634_1022);
+    io.set(other_bridge, 4, 0x0010_0407);
+    io.set(other_bridge, 0x0c, 0x0081_0010);
+    io.set(other_bridge, 0x18, 0x002a_1600);
+    io.set(other_bridge, 0x20, 0xfc60_fc40);
+    io.set(other_bridge, 0x24, 0x0001_fff1);
+    io.set(other_bridge, 0x28, u32::MAX);
+    io.set(other_bridge, 0x2c, 0);
+    assert_eq!(io.run(), Outcome::Assigned);
+}
+
+#[test]
+fn reports_exact_preflight_error_details() {
+    let mut io = Model::new();
+    io.set(PORT, 0x24, 0x0001_0002);
+    assert_eq!(
+        plan(&mut io, GPU, ID).unwrap_err(),
+        PlanError::UnsupportedPrefetch {
+            bdf: PORT,
+            value: 0x0001_0002,
+        }
+    );
+
+    let mut io = Model::new();
+    io.set(AUDIO, 0x18, 0x1234_0000);
+    assert_eq!(
+        plan(&mut io, GPU, ID).unwrap_err(),
+        PlanError::AudioAssigned {
+            bdf: AUDIO,
+            command: 0x400,
+            offset: 0x18,
+            value: 0x1234_0000,
+        }
+    );
+
+    let mut io = Model::new();
+    io.set(PEER, 0x10, SLOT);
+    assert_eq!(
+        plan(&mut io, GPU, ID).unwrap_err(),
+        PlanError::SlotConflict {
+            bdf: PEER,
+            offset: 0x10,
+            base: u64::from(SLOT),
+            end: u64::from(SLOT) + (u64::from(SLOT) & u64::from(SLOT).wrapping_neg()) - 1,
+        }
+    );
+}
+
+#[test]
+fn ignores_unforwarded_buses_beyond_ecam() {
+    let mut io = Model::new();
+    // Simulate a 128 MiB ECAM overflow at bus 0xb0 aliasing GPU BAR0 MMIO
+    // (0x1660_00A1 at +0x00, 0xBADF_1301 at +0x0c).
+    let aliased = Bdf {
+        bus: 0xb0,
+        device: 0,
+        function: 0,
+    };
+    io.set(aliased, 0, 0x1660_00a1);
+    io.set(aliased, 0x0c, 0xbadf_1301);
+    assert_eq!(io.run(), Outcome::Assigned);
 }

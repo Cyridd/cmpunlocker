@@ -154,14 +154,18 @@ impl Pci {
     // A scan through this handle cannot rule out conflicting decoders on
     // another root. Do not guess when firmware cannot enumerate the roots.
     #[cfg(feature = "unlock")]
-    pub(crate) fn single_root(&self) -> bool {
-        let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&RootBridge::GUID))
-        else {
-            return false;
-        };
-        // Discovery can fall back to segment-zero CF8 for a high bus number.
-        handles.len() == 1
-            && protocol::<RootBridge>(handles[0]).is_ok_and(|root| root.segment == self.segment)
+    pub(crate) fn single_root_buses(&self) -> Option<(u8, u8)> {
+        let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&RootBridge::GUID)).ok()?;
+        if handles.len() != 1 {
+            return None;
+        }
+        let root = protocol::<RootBridge>(handles[0]).ok()?;
+        if root.segment != self.segment {
+            return None;
+        }
+        let resources = RebarRoots::resources(&root);
+        let range = resources.bus_range().unwrap_or((0, u8::MAX));
+        Some(range)
     }
 
     #[cfg(feature = "unlock")]

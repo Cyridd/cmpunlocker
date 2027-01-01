@@ -167,6 +167,15 @@ impl RootResources {
         self.buses
             .is_some_and(|range| (range.min..=range.max).contains(&u64::from(bus)))
     }
+
+    pub fn bus_range(&self) -> Option<(u8, u8)> {
+        if self.unusable {
+            return None;
+        }
+        let range = self.buses?;
+        (range.min <= range.max && range.max <= u64::from(u8::MAX))
+            .then_some((range.min as u8, range.max as u8))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

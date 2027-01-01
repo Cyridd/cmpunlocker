@@ -23,7 +23,7 @@
 //!      enable fn1 memory decode + bus master. No other BAR or window is touched.
 //!      If fn1 is already visible without a write (ALREADY_VISIBLE), the same
 //!      resource step runs.
-//!   4. Append the observation to `\EFI\40HX\HDAEXP.TXT`.
+//!   4. Write the observation to `\EFI\40HX\HDAEXP.TXT` (overwritten each boot).
 use crate::hardware::{Mmio, Pci};
 use crate::image::protocol;
 use alloc::format;
@@ -33,12 +33,11 @@ use cmp40_efi_core::pci::{Bdf, Config};
 use core::fmt::Write as _;
 use uefi::boot;
 use uefi::proto::loaded_image::LoadedImage;
-use uefi::proto::media::file::{File, FileAttribute, FileInfo, FileMode};
+use uefi::proto::media::file::{File, FileAttribute, FileMode};
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::{cstr16, Handle, Status};
 
 const EXPOSE_LOG_FILE: &str = "\\EFI\\40HX\\HDAEXP.TXT";
-const EXPOSE_LOG_LIMIT: u64 = 128 * 1024;
 
 const REG_PCFG1_ID: u32 = 0x0008_A000;
 const REG_PCFG1_CLASS_REV: u32 = 0x0008_A008;
@@ -50,8 +49,6 @@ const SOR_EXPOSED_WRITE_VALUE: u32 = 0x4000_000F;
 /// Poll budget after the write while waiting for function 1 to show up.
 const POLL_STEPS: u32 = 50;
 const POLL_STEP: core::time::Duration = core::time::Duration::from_millis(1);
-#[repr(align(8))]
-struct EntryBuffer([u8; 4096]);
 
 pub fn timestamp() -> String {
     match uefi::runtime::get_time() {
@@ -73,7 +70,7 @@ fn boot_volume() -> Result<Handle, Status> {
     image.device().ok_or(Status::NOT_FOUND)
 }
 
-fn append_log(volume: Handle, text: &str) -> Result<(), Status> {
+fn write_log(volume: Handle, text: &str) -> Result<(), Status> {
     let mut fs = protocol::<SimpleFileSystem>(volume)?;
     let mut root = fs.open_volume().map_err(|e| e.status())?;
     for path in [cstr16!("\\EFI"), cstr16!("\\EFI\\40HX")] {
@@ -89,8 +86,16 @@ fn append_log(volume: Handle, text: &str) -> Result<(), Status> {
         .map_err(|e| e.status())?
         .into_directory()
         .ok_or(Status::UNSUPPORTED)?;
-    let mut info_buffer = EntryBuffer([0; 4096]);
-    let mut regular = dir
+    if let Ok(existing) = dir.open(
+        cstr16!("HDAEXP.TXT"),
+        FileMode::ReadWrite,
+        FileAttribute::empty(),
+    ) {
+        if let Some(regular) = existing.into_regular_file() {
+            regular.delete().map_err(|e| e.status())?;
+        }
+    }
+    let mut fresh = dir
         .open(
             cstr16!("HDAEXP.TXT"),
             FileMode::CreateReadWrite,
@@ -99,35 +104,11 @@ fn append_log(volume: Handle, text: &str) -> Result<(), Status> {
         .map_err(|e| e.status())?
         .into_regular_file()
         .ok_or(Status::UNSUPPORTED)?;
-    let size = {
-        let info = regular
-            .get_info::<FileInfo>(&mut info_buffer.0)
-            .map_err(|_| Status::DEVICE_ERROR)?;
-        info.file_size()
-    };
-    if size > EXPOSE_LOG_LIMIT {
-        regular.delete().map_err(|e| e.status())?;
-        let mut fresh = dir
-            .open(
-                cstr16!("HDAEXP.TXT"),
-                FileMode::CreateReadWrite,
-                FileAttribute::empty(),
-            )
-            .map_err(|e| e.status())?
-            .into_regular_file()
-            .ok_or(Status::UNSUPPORTED)?;
-        fresh.set_position(0).map_err(|e| e.status())?;
-        fresh
-            .write(text.as_bytes())
-            .map_err(|_| Status::DEVICE_ERROR)?;
-        fresh.flush().map_err(|e| e.status())?;
-        return Ok(());
-    }
-    regular.set_position(size).map_err(|e| e.status())?;
-    regular
+    fresh.set_position(0).map_err(|e| e.status())?;
+    fresh
         .write(text.as_bytes())
         .map_err(|_| Status::DEVICE_ERROR)?;
-    regular.flush().map_err(|e| e.status())?;
+    fresh.flush().map_err(|e| e.status())?;
     Ok(())
 }
 
@@ -356,15 +337,19 @@ pub fn expose_phase1(pci: &mut Pci, out: &mut String) -> (&'static str, u32) {
 }
 
 fn assign_resources(pci: &mut Pci, pcfg1_id: u32, out: &mut String) -> Outcome {
-    if !pci.single_root() {
+    let Some((root_bus, max_bus)) = pci.single_root_buses() else {
         let _ = writeln!(out, "RESOURCE: cannot isolate a single PCI root");
         return Outcome::Skipped;
-    }
-    let plan = match hda::plan(pci, pci.bdf, pcfg1_id) {
+    };
+    let plan = match hda::plan_in_bus_range(pci, pci.bdf, pcfg1_id, root_bus, max_bus) {
         Ok(plan) => plan,
-        Err(reason) => {
-            let _ = writeln!(out, "RESOURCE: preflight {reason:?}");
-            return reason;
+        Err(error) => {
+            let outcome = error.outcome();
+            let _ = writeln!(
+                out,
+                "RESOURCE: preflight {outcome:?} ({error:x?}) bus_range={root_bus:02x}..={max_bus:02x}"
+            );
+            return outcome;
         }
     };
     let slot = plan.slot();
@@ -446,12 +431,12 @@ pub fn phase2_after_unlock(
     Ok(tag)
 }
 
-/// Header block for the merged FULL EFI (AUDIO.CFG=1) appended to HDAEXP.TXT.
+/// Header block for the merged FULL EFI (AUDIO.CFG=1) written to HDAEXP.TXT.
 pub fn merged_header() -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "\n================================================================================"
+        "================================================================================"
     );
     let _ = writeln!(
         out,
@@ -465,7 +450,7 @@ pub fn merged_header() -> String {
     );
     let _ = writeln!(
         out,
-        "Log file: {EXPOSE_LOG_FILE}  (appended on every audio-enabled boot)"
+        "Log file: {EXPOSE_LOG_FILE}  (overwritten on every audio-enabled boot)"
     );
     let _ = writeln!(
         out,
@@ -474,10 +459,10 @@ pub fn merged_header() -> String {
     out
 }
 
-/// Append the audio section to \EFI\40HX\HDAEXP.TXT and report on console.
+/// Write the audio section to \EFI\40HX\HDAEXP.TXT and report on console.
 pub fn commit_log(text: &str) {
     match boot_volume() {
-        Ok(volume) => match append_log(volume, text) {
+        Ok(volume) => match write_log(volume, text) {
             Ok(()) => crate::cprintln!("CMPUNLOCKER-AUDIO: LOG_WRITTEN {EXPOSE_LOG_FILE}"),
             Err(status) => crate::cprintln!("CMPUNLOCKER-AUDIO: LOG_FAILED {:?}", status),
         },
