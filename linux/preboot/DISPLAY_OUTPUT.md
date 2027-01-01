@@ -87,7 +87,7 @@ sudo ./nvflash --list
 
 Check the adapter list and identify the CMP 40HX. Do not assume index 0 is the CMP. If more than one NVIDIA adapter is listed, record the index that NVFlash assigns to the CMP.
 
-NVFlash may require the NVIDIA kernel modules to be unloaded before it can read the ROM. Only do this while the CMP is **not** driving your active desktop, and keep the recovery GPU, text console or SSH session available. Close GPU workloads first. After noting the adapter index, unload the driver modules:
+NVFlash may require the NVIDIA kernel modules to be unloaded before it can read the ROM. Only do this while the CMP is **not** driving your active desktop, and keep a recovery GPU that uses a different driver (for example an AMD Radeon), a text console or SSH session available. Unloading the NVIDIA modules also removes NVIDIA display output from any other NVIDIA card. Close GPU workloads first. After noting the adapter index, unload the driver modules:
 
 ```bash
 sudo rmmod nvidia_drm nvidia_modeset nvidia_uvm nvidia
@@ -394,9 +394,7 @@ test ! -d /sys/module/nvidia && echo "NVIDIA module is not loaded"
 test ! -L "$DEV/driver" && echo "CMP is unbound"
 ```
 
-Replace the example BDF with the CMP address shown by your system. Both tests must pass.
-
-Both `test` checks must pass. If a driver path is printed, or NVIDIA is already loaded, stop. The helper does not detach or reset an initialized GPU.
+Replace the example BDF with the CMP address shown by your system. Both `test` checks must pass. If a driver path is printed, or NVIDIA is already loaded, stop. The helper does not detach or reset an initialized GPU.
 
 ### Optional automatic initramfs integration
 
