@@ -1,10 +1,13 @@
-# Linux DisplayPort output on ASUS CMP 40HX
+# Linux display output on ASUS CMP 40HX
 
-This guide documents the experimental **native J1 DisplayPort** path on Linux with the proprietary NVIDIA driver. It uses the stock CMP 40HX device ID (`10de:1f0b`) and a V19 software Option-ROM override generated from a supported CMP 40HX stock dump.
+This guide documents two **separate experimental Linux display profiles** for the proprietary NVIDIA driver on one ASUS CG161P REV. 2.00 / subsystem `1043:8804` board:
 
-**Hardware validation is limited to one ASUS CG161P REV. 2.00 / subsystem `1043:8804` board.** The confirmed result was a KDE Plasma Wayland desktop at 1920x1080 on Manjaro `6.18.44-1-MANJARO`, proprietary NVIDIA `620.85.02`, GSP disabled.
+- **J1 native DisplayPort / V19:** stock CMP Device ID `10de:1f0b` and a V19 software Option-ROM override generated from a supported CMP 40HX stock dump. The confirmed desktop mode was 1920x1080.
+- **J5 DVI-D / retail RTX 2070 / DEVID swap:** volatile `10de:1f0b` → `10de:1f07` swap, plus the retail ASUS RTX 2070 EVO V2 software Option-ROM override (`222744`) and a passive DVI-D-to-HDMI adapter. NVML reported GeForce RTX 2070 and the DRM HDMI connector reported connected.
 
-This is not a universal compatibility guarantee and not a one-click installer. The steps below separate the confirmed J1 DP configuration from optional PCIe Gen3 link-speed activation.
+Both results used Manjaro `6.18.44-1-MANJARO` and proprietary NVIDIA `620.85.02` with GSP disabled, but they are **different configurations**. Sections 2–12 retain the original stock-ID V19/J1 procedure. Section 13 documents the separate retail-ROM/DEVID/J5 path. Do not combine the V19 and retail RTX 2070 modprobe profiles.
+
+This is not a universal compatibility guarantee or a one-click installer. The tests cover one board and do not establish every connector, display mode, adapter, kernel or NVIDIA driver combination.
 
 ## 1. Scope, prerequisites and recovery
 
@@ -24,7 +27,30 @@ This is not a universal compatibility guarantee and not a one-click installer. T
 | Desktop | KDE Plasma / KWin on Wayland |
 | Confirmed mode | 1920x1080 |
 
-The guide does **not** claim Linux validation for J5 HDMI/DVI-D, passive J1 DP++ adapters, 4K, high refresh, DSC, other subsystem IDs or other PCB revisions.
+### Separate confirmed configuration — retail RTX 2070 / J5 with DEVID swap
+
+| Item | Tested configuration |
+|---|---|
+| GPU / board | ASUS CMP 40HX / TU106, 8 GiB; CG161P REV. 2.00 |
+| Original PCI identity | `10de:1f0b`, subsystem `1043:8804` |
+| Active SM count / XVE ID | 36 SM / `0x1f07` |
+| NVIDIA identity (NVML) | `NVIDIA GeForce RTX 2070`, `pci.device_id=0x1F0710DE` |
+| Software VBIOS | Retail ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS` Option ROM, `90.06.5A.00.37` |
+| Connector | J5 DVI-D with a passive DVI-D-to-HDMI adapter |
+| DRM connector | `card1-HDMI-A-2` reported `connected` |
+| OS / kernel | Manjaro Linux x86_64 / `6.18.44-1-MANJARO` |
+| NVIDIA driver | Proprietary `620.85.02` |
+| Pre-driver module | `cmp40_preboot` 0.17.0; `cmp40.gen3 cmp40.display cmp40.devid_swap` |
+| GSP | Disabled / CPU-RM (`NVreg_EnableGpuFirmware=0`) |
+| NVML state | 8192 MiB; `Display Active: Enabled` |
+
+On this Manjaro boot, `/sys/bus/pci/devices/0000:03:00.0/device` and `lspci` still showed the originally enumerated `0x1f0b`, while the pre-driver XVE log and NVIDIA NVML reflected `0x1f07`. This was observed on the tested host; verify the swap from the early `xve_id` marker and NVML rather than relying on the cached PCI identity alone.
+
+![Manjaro Linux after the volatile DEVID swap: NVIDIA-SMI identifies GeForce RTX 2070, NVIDIA Settings reports PCI Device ID 0x1f07 and the desktop is running at 1920x1080. The left terminal also shows that lspci still displays the original 10de:1f0b identity.](evidence/cmp40hx-linux-j5-devid-20270101/CMP40-RTX2070.png)
+
+The NVIDIA Settings screenshot shows a desktop mode of 1920x1080 at approximately 74.97 Hz. Its PCIe Generation and maximum link-width/speed fields describe the reported capability, not a live negotiated `LnkSta` measurement.
+
+The guide does **not** claim that the stock-ID V19 profile validates the retail RTX 2070 ROM, J5 output, 4K, high refresh, DSC, other subsystem IDs or other PCB revisions. The separate section 13 result is also limited to one board and one adapter.
 
 ### Required software
 
@@ -477,7 +503,7 @@ GRUB_CMDLINE_LINUX_DEFAULT="quiet splash cmp40.gen3 cmp40.display"
 sudo grub-mkconfig -o /boot/grub/grub.cfg
 ```
 
-For systemd-boot, append them to the existing `options` line. The one-boot bypass is `cmp40.skip`.
+For systemd-boot, append them to the existing `options` line. The one-boot bypass is `cmp40.skip`. For the separate section 13 retail RTX 2070/J5 profile, add `cmp40.devid_swap` as a third token (`cmp40.gen3 cmp40.display cmp40.devid_swap`). Do not add the DEVID token when reproducing the stock-ID V19/J1 path.
 
 ## 7. Run the manual pre-driver unlock and hand off to NVIDIA
 
@@ -694,13 +720,109 @@ Do not uninstall or delete the proprietary NVIDIA driver as part of this rollbac
 
 ## 12. Known limits and validation status
 
-- One ASUS CG161P REV. 2.00, subsystem `1043:8804`, stock ID `1F0B` sample is documented.
-- Only native J1 DisplayPort at 1920x1080 is confirmed on Linux with the proprietary driver.
-- The tested stack was Manjaro `6.18.44-1-MANJARO` with NVIDIA `620.85.02`, GSP disabled.
-- J5 HDMI/DVI-D, passive J1 DP++ adapters, 4K, high refresh, DSC, other PCB revisions and other subsystem IDs are not validated by this procedure.
-- PCIe Gen3 reached x8 in the published test; lane-width negotiation to x16 remains unresolved.
-- One DRM `Flip event timeout on head 0` occurred during the greeter-to-session transition. The desktop initialized afterwards; the greeter's visible mode was not independently captured.
-- The stock ROM dumper is not included in this repository. The procedure starts from a verified external read-only dump.
+- Both display profiles were tested on one ASUS CG161P REV. 2.00 / subsystem `1043:8804` board; this is not a multi-board compatibility result.
+- Native J1 DisplayPort at 1920x1080 was confirmed with the stock-ID V19 profile. The separate retail-ROM/DEVID-swap test used J5 DVI-D with a passive DVI-D-to-HDMI adapter.
+- Both Manjaro display tests used kernel `6.18.44-1-MANJARO` and proprietary NVIDIA `620.85.02` with GSP disabled; the J5 test additionally required `cmp40.devid_swap` and the retail RTX 2070 Option ROM.
+- The J5 test recorded `card1-HDMI-A-2` as connected and NVML `Display Active: Enabled`. It does not establish 4K, high refresh, DSC, other adapters, other PCB revisions or other subsystem IDs.
+- The V19/J1 test reached PCIe Gen3 x8. The J5/DEVID test did not record negotiated PCIe speed or width; do not infer a live Gen3 link from the boot flags or NVIDIA Settings capability fields alone.
+- One `Flip event timeout on head 0` was recorded during startup in the checked Manjaro boots. The display driver initialized, but long-duration desktop stability has not been established by these tests.
+- The stock CMP ROM dumper is not included in this repository. The V19 procedure starts from a verified external read-only dump; the retail RTX 2070 procedure starts from the separately downloaded and hash-checked `222744.rom`.
 - The initramfs integration scripts support mkinitcpio, dracut and initramfs-tools, but live boot validation on all distributions is not established.
 
 For measured configuration, raw logs and original evidence boundaries, see the [Linux proprietary-driver DisplayPort report](../../docs/research/CMP40_LINUX_PROPRIETARY_DP.md) and [display-output research notes](../../docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md). The pre-driver build and boot-order reference is [linux/preboot/README.md](README.md).
+
+## 13. Alternate tested profile: retail RTX 2070 Option ROM + DEVID swap + J5
+
+This is a separate profile from the stock-ID V19/J1 procedure above. It uses the retail ASUS `DUAL-RTX2070-O8G-EVO-V2-D2IS` full ROM (`222744.rom`), the generator's `rtx2070` profile and the early-initramfs `cmp40.devid_swap` option. It was tested on one 36-SM ASUS CG161P REV. 2.00 board with Manjaro `6.18.44-1-MANJARO` and NVIDIA `620.85.02` in CPU-RM mode. Do not use the V19 generated image or its modprobe file for this profile.
+
+### Generate the retail RTX 2070 software Option ROM
+
+Download the full retail ROM from [TechPowerUp VGA BIOS #222744](https://www.techpowerup.com/vgabios/222744/222744) and verify its full-file SHA-256:
+
+```bash
+sha256sum /path/to/222744.rom
+```
+
+Expected full-file SHA-256 (`1,047,040` bytes):
+
+```text
+ad8495fd3b7589627e8a16d4308381ef3f9b045314cf6e2007db419ec1e24e3b
+```
+
+Set `GPU` to the CMP's actual PCI BDF, then generate the profile. The `--no-gsp` option matches the Manjaro test; GSP-on is not claimed for this particular J5 run.
+
+```bash
+export GPU=0000:03:00.0
+
+python3 linux/preboot/display_vbios.py \
+  --input /path/to/222744.rom \
+  --output linux/preboot/build/rtx2070-evo-v2-optrom.bin \
+  --gpu "$GPU" \
+  --profile rtx2070 \
+  --no-gsp \
+  --modprobe-out linux/preboot/build/99-cmp40hx-display.conf
+```
+
+The generated 328,192-byte Option ROM must have SHA-256:
+
+```text
+4be920583b1e8b65fb6221968c264bc7458341a24dd65b9a50bf0a561107ee74
+```
+
+Install the generated software image and matching NVIDIA configuration:
+
+```bash
+sudo install -Dm0644 linux/preboot/build/rtx2070-evo-v2-optrom.bin \
+  /lib/firmware/nvidia/cmp40hx/rtx2070-evo-v2-optrom.bin
+sudo install -Dm0644 linux/preboot/build/99-cmp40hx-display.conf \
+  /etc/modprobe.d/99-cmp40hx-display.conf
+```
+
+The generated configuration targets the specified BDF through `NVreg_RegistryBinaryFilePerDevice`. Preserve it as a unit and remove/disable conflicting display profiles for the same GPU. The expected CPU-RM line is `NVreg_EnableGpuFirmware=0`. The firmware is supplied to NVIDIA in software; do not flash `222744.rom` or the extracted Option ROM to the physical SPI device.
+
+### Enable DEVID swap in the early initramfs
+
+This path requires `cmp40_preboot` 0.17.0 or newer with the `devid_swap` parameter, plus the DEVID-aware initramfs helper from the matching repository version. Retain the recovery entry without any CMP40 flags. For the automatic initramfs path, add all three tokens to the target boot entry:
+
+```text
+cmp40.gen3 cmp40.display cmp40.devid_swap
+```
+
+The `cmp40.devid_swap` token must reach the early helper alongside `cmp40.gen3`; adding it after NVIDIA has already claimed the GPU is too late. Rebuild and inspect the selected initramfs after changing its hook/helper. Follow section 6 for the distribution-specific hook setup and recovery precautions.
+
+On the next cold boot, verify the early log before treating the test as successful:
+
+```bash
+journalctl -b -k --no-pager | rg 'GEN3:|DISPLAY: READY|one-shot helper unloaded'
+```
+
+For the 36-SM board, the tested markers included:
+
+```text
+CMPUNLOCKER: GEN3: ... sms=36 devid_swap=1 xve_id=0x1f0710de ... wdata=0x0
+CMPUNLOCKER: DISPLAY: READY devid=0x1f07 sms=36 swap=1
+cmp40-unlock: one-shot helper unloaded before NVIDIA probe
+```
+
+The `wdata=0x0` readback is evidence from this run; the project does not program OTP. The helper is unloaded before the proprietary NVIDIA probe.
+
+### Verify NVIDIA identity and J5 output
+
+After the NVIDIA driver loads, run:
+
+```bash
+nvidia-smi --query-gpu=name,pci.bus_id,pci.device_id,pci.sub_device_id,vbios_version,driver_version,memory.total,display_active --format=csv
+
+for f in /sys/class/drm/card*-*/status; do
+    [ -r "$f" ] || continue
+    printf '%s: ' "$f"
+    cat "$f"
+done
+```
+
+The tested result was `NVIDIA GeForce RTX 2070`, NVML `pci.device_id=0x1F0710DE`, subsystem `0x88041043`, VBIOS `90.06.5A.00.37`, driver `620.85.02`, 8192 MiB and `Display Active: Enabled`. The J5 DVI-D connection through a passive DVI-D-to-HDMI adapter appeared as `card1-HDMI-A-2` and was reported `connected`.
+
+**PCI identity caveat:** on the tested Manjaro boot, `/sys/bus/pci/devices/$GPU/device` and `lspci` continued to report the original `0x1f0b` value, although the early XVE marker and NVML reported `0x1f07`. Do not use the sysfs PCI identity or `lspci` alone to decide whether this early XVE/NVML swap succeeded; check both the `xve_id` log and the NVIDIA product/`pci.device_id` fields.
+
+The screenshot records a desktop mode of 1920x1080 at approximately 74.97 Hz. NVIDIA Settings lists PCIe Generation Gen3 and maximum width x16 / maximum speed 8.0 GT/s; these are capability fields, not a live negotiated link measurement. One `Flip event timeout on head 0` appeared in the kernel journal during startup. The driver still reported display active, but this test does not establish long-duration stability. This J5 run did not record negotiated PCIe speed/width or run a CUDA benchmark. Do not claim Gen3 x16 or performance results from the boot flags alone.
+
