@@ -338,70 +338,72 @@ The driver must support `NVreg_RegistryBinaryFilePerDevice` (620+). The tested d
 Before rebooting, inspect other NVIDIA module configuration and kernel command-line options for conflicting values of `NVreg_EnableGpuFirmware`, `NVreg_EnablePCIeGen3`, `NVreg_RegistryDwords`, `NVreg_RegistryDwordsPerDevice` or `NVreg_RegistryBinaryFilePerDevice`. Kernel command-line module parameters can override `/etc/modprobe.d/` settings. Remove stale display profiles that target the same GPU. Keep a backup of any configuration you remove.
 
 
-## 6. Configure early initramfs unlock
+## 6. Choose the boot integration method
 
-The display hardware unlock must run **before the first proprietary NVIDIA probe**. Both kernel command-line flags are required:
+For the **first hardware validation**, use the manual one-shot path in section 7. This is the closest reproducible sequence to the published hardware test: the CMP stays unbound, the helper runs, its status is checked, the helper is unloaded, and only then is the proprietary NVIDIA driver loaded.
 
-- `cmp40.gen3` enables the pre-driver Gen3 fuse-shadow path.
-- `cmp40.display` enables the additional seven-gate PDISP/UPHY/PMGR display path. It is ignored unless `cmp40.gen3` is also present.
+Do **not** install or enable the automatic initramfs hook for the first manual test. Do not add `cmp40.gen3` or `cmp40.display` to the kernel command line when following the manual path; those flags are consumed by the automatic initramfs wrappers.
 
-The display path is opt-in and restricted to subsystem `1043:8804`. The unlock is not the same thing as loading the V19 software VBIOS; both steps are required.
+### Temporary boot entry for the manual test
 
-**Recommended first validation:** use a temporary boot entry that keeps the CMP unbound, perform the manual one-shot sequence in section 7, verify all four sysfs values, unload `cmp40_preboot`, and only then load NVIDIA. This reproduces the critical driver handoff order recorded in the hardware report.
+Keep your ordinary boot entry unchanged. Create or edit a temporary boot entry so that the CMP is not claimed by NVIDIA or nouveau before you can run the helper.
 
-For a temporary boot entry, prevent NVIDIA and nouveau from binding to the CMP. On systems where initramfs module options are honoured, use:
+For a systemd-based boot, add these temporary kernel parameters:
 
 ```text
 modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau
+systemd.unit=multi-user.target
 ```
 
-For dracut-based initramfs, the pre-driver README also calls out `rd.driver.blacklist=...`; if NVIDIA is explicitly bundled into the initramfs, remove it from that image as well. If the CMP is still driver-owned after boot, or `/sys/module/nvidia` exists, do not run the unlock helper. Keep a second GPU or text console for the host.
+For dracut-based initramfs, also use its early-driver blacklist parameter as required by the distribution:
 
-**Important limitation of the current automatic hook:** the generic initramfs wrappers in this repository leave `cmp40_preboot` loaded after a successful return. The published end-to-end display test explicitly unloaded the one-shot helper before NVIDIA's first probe. Therefore the hook snippets below document the available early-initramfs integration mechanism, but the stock hook by itself is not a byte-for-byte reproduction of the tested driver handoff. Do not call automatic display activation universally validated. For the first hardware test, use the temporary driver blacklist and manual sequence so you can verify and unload the helper before loading NVIDIA.
+```text
+rd.driver.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau
+```
 
-### mkinitcpio
+If NVIDIA kernel modules are explicitly included in the initramfs, remove them from that image as well. The pre-driver README specifically warns that blacklisting `nvidia` alone may be insufficient on GRID/vGPU hosts; include `nvidia_vgpu_vfio` where that component is installed, and keep the vGPU manager and guests stopped.
 
-This is the most directly documented path for Arch-family systems using mkinitcpio. The hook requires `base`, `systemd` and `modconf` in the `HOOKS` array.
+Boot the temporary entry using the recovery GPU or text console. Confirm that the blacklist was applied and the CMP is not bound:
 
-Install the hook:
+```bash
+cat /proc/cmdline
+readlink "$DEV/driver"
+test ! -d /sys/module/nvidia && echo "NVIDIA module is not loaded"
+test ! -L "$DEV/driver" && echo "CMP is unbound"
+```
+
+Both `test` checks must pass. If a driver path is printed, or NVIDIA is already loaded, stop. The helper does not detach or reset an initialized GPU.
+
+### Optional automatic initramfs integration
+
+The repository includes early initramfs wrappers for mkinitcpio, dracut and initramfs-tools. They consume the `cmp40.gen3` and `cmp40.display` kernel flags and run the unlock before the normal driver loading sequence.
+
+**Important limitation:** the current generic wrappers leave `cmp40_preboot` loaded after a successful return. The published end-to-end display test unloaded the one-shot helper before NVIDIA's first probe. Therefore the stock hooks document the early integration mechanism, but they are not yet a complete drop-in reproduction of that exact driver handoff. Do not treat automatic display activation as hardware-validated on every distribution.
+
+Only configure these hooks when testing the automatic path separately. Do not combine the hook and `cmp40.gen3 cmp40.display` flags with the manual first-test procedure above.
+
+#### mkinitcpio
+
+The hook requires `base`, `systemd` and `modconf` in the `HOOKS` array.
 
 ```bash
 sudo install -Dm644 linux/preboot/mkinitcpio/cmp40-unlock \
   /etc/initcpio/install/cmp40-unlock
-```
-
-Add it immediately after `modconf` (and therefore after `autodetect` when present):
-
-```bash
 sudo install -d /etc/mkinitcpio.conf.d
 echo 'HOOKS=(${HOOKS[@]/modconf/modconf cmp40-unlock})' | \
   sudo tee /etc/mkinitcpio.conf.d/20-cmp40-unlock.conf
-```
-
-Check `/etc/mkinitcpio.conf` and other drop-ins:
-
-- `base`, `systemd` and `modconf` must be present in `HOOKS`.
-- Do not list `cmp40_preboot` in `MODULES`; the hook adds it with explicit parameters.
-- Keep NVIDIA kernel modules and nouveau out of this initramfs. Check `MODULES`, `kms` and custom hooks.
-- Preserve all existing storage, encryption, keyboard and filesystem hooks.
-
-Rebuild all configured images:
-
-```bash
 sudo mkinitcpio -P
 ```
 
-Inspect the exact initramfs selected by the bootloader:
+Preserve existing storage, encryption, keyboard and filesystem hooks. Do not put `cmp40_preboot` in `MODULES`, and keep NVIDIA/nouveau kernel modules out of the initramfs. Inspect the exact image selected by the bootloader:
 
 ```bash
 lsinitcpio /path/to/the/selected/initramfs | rg 'cmp40|nvidia'
 ```
 
-It must contain `cmp40_preboot.ko` (possibly compressed), the `cmp40-preboot/610.43.03/` assets including `v67-tu106-display-610.43.03.bin`, `cmp40-initrd-unlock` and `cmp40-unlock.service`. It must not contain `nvidia*.ko` or `nouveau.ko` that could bind the CMP before the unlock.
+It must contain `cmp40_preboot.ko` (possibly compressed), the `cmp40-preboot/610.43.03/` firmware assets including `v67-tu106-display-610.43.03.bin`, `cmp40-initrd-unlock` and `cmp40-unlock.service`. It must not contain `nvidia*.ko` or `nouveau.ko` that could bind the CMP before the unlock.
 
-If the hook warns that the module or firmware is missing, or the payload digest check fails, the unlock is omitted from that image. Fix the installation, rebuild and inspect again before enabling the flags.
-
-### dracut
+#### dracut
 
 For a systemd-based dracut initramfs:
 
@@ -417,11 +419,9 @@ echo 'add_dracutmodules+=" cmp40-unlock "' | \
 sudo dracut --regenerate-all --force
 ```
 
-Keep NVIDIA and nouveau modules out of the initramfs. Inspect the generated image using your distribution's dracut inspection tool. The repository has offline checks for this hook; live boot validation on all dracut distributions is not established.
+Keep NVIDIA and nouveau modules out of the initramfs and inspect the generated image using your distribution's dracut inspection tool. Live boot validation on all dracut distributions is not established.
 
-### initramfs-tools (Debian / Ubuntu / Proxmox)
-
-Install both the image hook and early `init-top` script:
+#### initramfs-tools (Debian / Ubuntu / Proxmox)
 
 ```bash
 sudo install -Dm755 linux/preboot/initramfs-tools/hooks/cmp40-unlock \
@@ -431,24 +431,22 @@ sudo install -Dm755 linux/preboot/initramfs-tools/scripts/init-top/cmp40-unlock 
 sudo update-initramfs -u -k all
 ```
 
-Keep NVIDIA and nouveau modules out of the initramfs. The repository has offline checks for these paths; live boot validation on all initramfs-tools systems is not established.
+Keep NVIDIA and nouveau out of the initramfs. Live boot validation on all initramfs-tools systems is not established.
 
-### Add kernel command-line flags
+#### Automatic-path kernel parameters
 
-Add both tokens to the Linux boot entry:
+Only for the optional automatic hook, add both tokens to the Linux boot entry:
 
 `cmp40.gen3 cmp40.display`
 
-For GRUB, edit `/etc/default/grub` and append both tokens to the existing `GRUB_CMDLINE_LINUX_DEFAULT` value. Preserve all existing options. Example only:
+For GRUB, append both tokens to the existing `GRUB_CMDLINE_LINUX_DEFAULT` value and preserve all current parameters:
 
 ```bash
 GRUB_CMDLINE_LINUX_DEFAULT="quiet splash cmp40.gen3 cmp40.display"
 sudo grub-mkconfig -o /boot/grub/grub.cfg
 ```
 
-Do not replace your existing storage, encryption, resume, console or other kernel parameters.
-
-For systemd-boot, append the same tokens to the existing `options` line. Use the normal configuration method for another boot manager. To bypass the automatic unlock for one boot, add `cmp40.skip`.
+For systemd-boot, append them to the existing `options` line. The one-boot bypass is `cmp40.skip`.
 
 ## 7. First boot and pre-driver checks
 
