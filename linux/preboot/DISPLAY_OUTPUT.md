@@ -937,3 +937,95 @@ The tested result was `NVIDIA GeForce RTX 2070`, NVML `pci.device_id=0x1F0710DE`
 
 The screenshot records a desktop mode of 1920x1080 at approximately 74.97 Hz. NVIDIA Settings lists PCIe Generation Gen3 and maximum width x16 / maximum speed 8.0 GT/s; these are capability fields, not a live negotiated link measurement. One `Flip event timeout on head 0` appeared in the kernel journal during startup. The driver still reported display active, but this test does not establish long-duration stability. This J5 run did not record negotiated PCIe speed/width or run a CUDA benchmark. Do not claim Gen3 x16 or performance results from the boot flags alone.
 
+## 14. Final verification checklist
+
+Complete this checklist after the NVIDIA driver has loaded and the desktop session has started. A successful pre-driver unlock alone is not sufficient to declare the display setup working.
+
+### Common checks
+
+Verify NVIDIA initialization:
+
+```bash
+nvidia-smi
+nvidia-smi -q -d DISPLAY
+```
+
+Inspect the DRM connector state:
+
+```bash
+for f in /sys/class/drm/card*-*/status; do
+    [ -r "$f" ] || continue
+    printf '%s: ' "$f"
+    cat "$f"
+done
+```
+
+Verify the actual desktop mode:
+
+```bash
+# KDE Plasma Wayland
+kscreen-doctor -o
+
+# X11
+xrandr --query
+```
+
+Also confirm visually that the monitor connected to the CMP 40HX is displaying the desktop. A DRM `connected` status or `Display Active: Enabled` alone does not prove that the expected desktop is visible on the intended physical connector.
+
+Review kernel messages for driver or display errors:
+
+```bash
+sudo journalctl -k -b --no-pager | rg 'CMPUNLOCKER|NVRM|Xid|Flip event timeout'
+```
+
+### V19 / native J1 DisplayPort — expected result
+
+- No DEVID swap is requested; the original CMP 40HX identity is `10de:1f0b`.
+- NVIDIA initializes using the generated V19 software Option-ROM override.
+- The native J1 DisplayPort connector detects the monitor.
+- The desktop is visibly running through the CMP 40HX at 1920x1080.
+- NVIDIA reports an active display.
+
+The separately measured PCIe result for this profile was Gen3 x8. Do not use the J5 test as evidence for V19 PCIe performance.
+
+### Retail RTX 2070 / J5 DVI-D — expected result
+
+- The early log reports `devid_swap=1`, `sms=36` and `xve_id=0x1f0710de`.
+- NVIDIA NVML identifies the GPU as `NVIDIA GeForce RTX 2070` with `pci.device_id=0x1F0710DE`.
+- NVIDIA reports 8192 MiB and `Display Active: Enabled`.
+- The J5 DVI-D connector, using a passive DVI-D-to-HDMI adapter, is reported as connected.
+- The visible desktop is running at 1920x1080, approximately 74.97 Hz.
+
+On the tested Manjaro system, `lspci` and PCI sysfs continued to show the original `0x1f0b`. This does not invalidate the result when the early XVE marker and NVML report `0x1f07`.
+
+### What is not established by these tests
+
+Do not interpret a successful display test as proof of:
+
+- PCIe Gen3 x16 operation in the J5 configuration.
+- 4K, DSC or other high-refresh modes.
+- CUDA performance improvements in the J5 configuration.
+- Compatibility with other PCB revisions or subsystem IDs.
+- Long-term stability, suspend/resume or operation with GSP enabled.
+
+For any PCIe claim, record the live `LnkSta` values from both the GPU endpoint and its upstream root port. Maximum capability fields in NVIDIA Settings or `nvidia-smi` are not a substitute.
+
+### Reporting a result
+
+When publishing another hardware test, include:
+
+- Exact GPU model, PCB revision and subsystem ID.
+- Linux distribution, kernel and NVIDIA driver versions.
+- Pre-driver module version and enabled kernel flags.
+- Boot integration method and handoff sequence; state whether `cmp40_preboot` was verified absent before NVIDIA's first probe.
+- Software Option-ROM profile and SHA-256.
+- GSP state.
+- Early unlock and DEVID log markers.
+- NVML identity and display status.
+- DRM connector state and actual desktop resolution/refresh rate.
+- PCIe negotiated speed and width, if measured.
+- Kernel errors or timeouts observed during startup.
+
+Keep the original logs and screenshots. Clearly separate directly measured results from capability reports and untested assumptions.
+
+A result on one board confirms that particular configuration only; it is not a universal compatibility guarantee.
