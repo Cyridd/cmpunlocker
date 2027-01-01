@@ -66,6 +66,39 @@ The early unlock is volatile. It does not program OTP fuses and does not write t
 
 The V19 path starts with a **stock VBIOS dump from the target CMP 40HX**. The project repository does not include a VBIOS dumping utility. Obtain a read-only backup using a trusted tool appropriate for your card, and keep the original file unchanged. Do not use any flashing operation. A retail RTX 2070 ROM downloaded from a BIOS database is not a substitute for the stock CMP 40HX dump used by the V19 profile.
 
+### Read-only backup with NVIDIA NVFlash on Linux
+
+The [TechPowerUp NVIDIA NVFlash page](https://www.techpowerup.com/download/nvidia-nvflash/) publishes a Linux build as well as Windows binaries. Use the x86-64 Linux binary on an x86-64 host. The download page documents the save operation as `nvflash --save backup.rom`.
+
+Extract the archive, enter the Linux x64 directory and make the executable runnable:
+
+```bash
+chmod +x ./nvflash
+sudo ./nvflash --list
+```
+
+Check the adapter list and identify the CMP 40HX. If more than one NVIDIA adapter is listed, use the index shown by NVFlash for the CMP, for example:
+
+```bash
+sudo ./nvflash -i0 --save cmp40hx-stock.rom
+```
+
+Replace `0` with the actual CMP adapter index from `--list`. If only one NVIDIA adapter is listed, use:
+
+```bash
+sudo ./nvflash --save cmp40hx-stock.rom
+```
+
+The save command is intended to read the current ROM into a file. Verify that the command succeeds and that the file is non-empty:
+
+```bash
+stat -c '%n: %s bytes' cmp40hx-stock.rom
+sha256sum cmp40hx-stock.rom
+```
+
+If NVFlash cannot identify the card, reports an error, or produces an empty/truncated file, stop. Do not try to solve a read failure by running write-enable or flashing commands. In particular, this guide never uses `--protectoff`, `-6` or `nvflash image.rom`. The CMP40HX stock dump must pass the size, duplicate-copy and digest checks below before the V19 patcher will accept it.
+
+
 The generator accepts either:
 
 - A 327,168-byte Option ROM; or
@@ -160,7 +193,9 @@ make -C linux/preboot offline-test
 
 If your running kernel is not the kernel you are building for, set `KDIR` to that kernel's build directory. The kernel module Makefile accepts `KDIR=/lib/modules/<kernel-version>/build`.
 
-Install the module and generated firmware assets for the running kernel:
+Choose **one** module installation method: manual installation or DKMS. Do not combine both for the same kernel.
+
+For manual installation, install the module and generated firmware assets for the running kernel:
 
 ```bash
 sudo install -d /lib/firmware/cmp40-preboot/610.43.03
@@ -173,6 +208,8 @@ sudo install -m 0644 linux/preboot/kernel/cmp40_preboot.ko \
   "/lib/modules/$(uname -r)/extra/"
 sudo depmod -a
 ```
+
+For DKMS, skip the manual `/lib/modules/.../extra/` copy and use the DKMS commands below instead. In either case, keep the generated firmware assets in `/lib/firmware/cmp40-preboot/610.43.03/`.
 
 Verify the display payload:
 
@@ -422,6 +459,8 @@ CMPUNLOCKER: DISPLAY: READY devid=0x1f0b
 
 The display marker confirms the unlock's PDISP/display-register readiness checks. It does **not** prove that the monitor has produced a visible image.
 
+The repository's generic early initramfs wrappers load `cmp40_preboot` and leave it resident after a successful return. The published end-to-end display test used a boot-specific early sequence that explicitly unloaded the one-shot helper before NVIDIA's first probe. Therefore the initramfs snippets in this guide document the available integration mechanism, but must not be presented as an independently hardware-validated automatic display setup on every distribution.
+
 If `cmp40_preboot` remains loaded, inspect its parameters:
 
 ```bash
@@ -450,17 +489,25 @@ nvidia-smi -q -d DISPLAY
 
 The published test reported `Display Active: Enabled`.
 
-### Manual one-shot alternative
+### Manual one-shot alternative (explicit driver handoff)
 
-Use this only from a cold boot where the CMP is unbound, NVIDIA is not loaded, and you have another GPU or text-console access. From the repository root:
+Use this from a cold boot where the CMP is unbound, the proprietary NVIDIA module is not loaded, and you have another GPU or text-console access. From the repository root, run the pre-driver unlock **without** `--load-nvidia`:
 
 ```bash
-sudo bash linux/preboot/unlock.sh --gpu "$GPU" --gen3 --display --load-nvidia
+sudo bash linux/preboot/unlock.sh --gpu "$GPU" --gen3 --display
+cat /sys/module/cmp40_preboot/parameters/{unlock_error,resources_retained,gen3_ready,display_ready}
 ```
 
-The helper refuses a driver-owned target, checks `unlock_error=0`, `resources_retained=N`, `gen3_ready=Y` and `display_ready=Y`, then loads NVIDIA. It does not detach or reset an initialized GPU. The generated `/etc/modprobe.d/99-cmp40hx-display.conf` supplies V19 and GSP-OFF settings.
+Do not continue unless the values are exactly `0`, `N`, `Y`, `Y`, in that order. Then remove the completed one-shot helper and load NVIDIA using the already-installed V19 configuration:
 
-This manual helper path is supported by `unlock.sh`. The published hardware report used an early hook and unloaded the one-shot helper before the first NVIDIA probe; this `--load-nvidia` route is an alternate operating path, not the exact command used in that report.
+```bash
+sudo modprobe -r cmp40_preboot
+sudo modprobe nvidia
+```
+
+This follows the important handoff order recorded in the published hardware report: the helper completes the pre-driver operation and is unloaded before the proprietary NVIDIA driver probes the GPU. The generated `/etc/modprobe.d/99-cmp40hx-display.conf` supplies V19 and GSP-OFF settings. The helper does not detach or reset an initialized GPU.
+
+The `unlock.sh --load-nvidia` option also exists, but it does not unload `cmp40_preboot` before calling `modprobe nvidia`. This guide therefore does not use that option for the exact report-style one-shot sequence.
 
 ## 8. Verify actual DisplayPort output
 
