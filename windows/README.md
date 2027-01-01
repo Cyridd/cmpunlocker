@@ -431,7 +431,6 @@ load option. Use the backup GPU and Windows Safe Mode if needed to run
 `-display-disable`. Skipping the EFI stage alone leaves the registry override
 in place.
 
-
 ### Linux proprietary-driver result (separate configuration)
 
 A separate Linux test confirmed a working `1920x1080` desktop through the CMP 40HX's native DisplayPort output on one ASUS CG161P REV. 2.00 board (`10de:1f0b`, `SUBSYS_88041043`). It used Manjaro `6.18.44-1-MANJARO` with the proprietary NVIDIA `620.85.02` driver and GSP disabled.
@@ -441,6 +440,7 @@ A separate Linux test confirmed a working `1920x1080` desktop through the CMP 40
 The same boot reached PCIe Gen3 **x8** (not x16) and passed a 256 MiB pinned CUDA DMA integrity test: H2D `5.802 GB/s`, D2H `6.329 GB/s`, with all `268435456` bytes verified. This is one-board research evidence, not a Linux installation procedure or a compatibility guarantee for other PCB revisions.
 
 See the [full Linux test report](../docs/research/CMP40_LINUX_PROPRIETARY_DP.md) and the [redacted RM, PCIe and CUDA evidence](../docs/research/evidence/cmp40hx-linux-dp-20270101/).
+
 ## After enabling DEVID swap
 
 The optional swap changes the PCI Device ID (36 SM: `1f07`, RTX 2070; 34 SM: `1f06`, RTX 2060 SUPER). The driver installed for CMP 40HX (`1f0b`) does not attach to the new ID, and the card shows up as "3D Video Controller".
