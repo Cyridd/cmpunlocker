@@ -83,7 +83,7 @@ type guiState struct {
 	ckDevid, ckDisplay           *walk.CheckBox
 	pbDisplayCheck, pbDisplayOff *walk.PushButton
 	ckGsp, ckFast, ckAspm        *walk.CheckBox
-	ckPerf                       *walk.CheckBox
+	ckPerf, ckAudio              *walk.CheckBox
 	pbInstall, pbFull            *walk.PushButton
 	pbGen3Status, pbGen3Disable  *walk.PushButton
 }
@@ -121,6 +121,7 @@ func (st *guiState) refreshTexts() {
 		st.ckDisplayGSP.SetText(tr("Enable GSP (only if issues without it)", "Включить GSP (если без него проблемы)", "开启 GSP（仅当关闭时有问题）"))
 		st.ckDevid.SetText(tr("Change DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "Сменить DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "更改 DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)"))
 		st.ckRebar.SetText(tr("Unlock ReBAR (8 GB BAR1)", "Разблокировать ReBAR (BAR1 8 ГБ)", "解锁 ReBAR (8 GB BAR1)"))
+		st.ckAudio.SetText(tr("Experimental HDA audio output (10DE:10F9)", "Экспериментальный HDA-аудиовыход (10DE:10F9)", "实验性 HDA 音频输出 (10DE:10F9)"))
 		st.ckGsp.SetText(tr("Disable GSP (restore standard mode)", "Отключить GSP (вернуть стандартный режим)", "关闭 GSP（恢复标准模式）"))
 		st.ckDisplay.SetText(tr("ASUS RTX 2070 profile: video outputs, 0 dB, tuning", "Профиль ASUS RTX 2070: видеовыходы, 0 dB, разгон", "ASUS RTX 2070 配置：显示输出、0 dB、超频"))
 		st.pbDisplayCheck.SetText(tr("Check display setup", "Проверить видеовыходы", "检查显示配置"))
@@ -353,7 +354,7 @@ func (st *guiState) applySmartDefaults() {
 	}
 	if !flags[tr("40HX GPU", "Видеокарта 40HX", "40HX 显卡")] {
 		st.sync(func() {
-			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckDisplayGSP, st.ckDevid, st.ckRebar, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf, st.ckDisplay} {
+			for _, ck := range []*walk.CheckBox{st.ckEfi, st.ckDisplayGSP, st.ckDevid, st.ckRebar, st.ckAudio, st.ckGsp, st.ckFast, st.ckAspm, st.ckPerf, st.ckDisplay} {
 				ck.SetChecked(false)
 			}
 		})
@@ -373,6 +374,7 @@ func (st *guiState) applySmartDefaults() {
 		st.ckDevid.SetChecked(false)
 		st.ckDisplay.SetChecked(false)
 		st.ckRebar.SetChecked(false)
+		st.ckAudio.SetChecked(false)
 		st.ckGsp.SetChecked(false)
 		st.ckFast.SetChecked(needFast)
 		st.ckAspm.SetChecked(needAspm)
@@ -427,6 +429,7 @@ func (st *guiState) window() MainWindow {
 							CheckBox{AssignTo: &st.ckFast},
 							CheckBox{AssignTo: &st.ckAspm},
 							CheckBox{AssignTo: &st.ckPerf},
+							CheckBox{AssignTo: &st.ckAudio},
 						},
 					},
 					Composite{
@@ -459,6 +462,7 @@ func (st *guiState) window() MainWindow {
 									"efi":   st.ckEfi.Checked(),
 									"devid": st.ckDevid.Checked(),
 									"rebar": st.ckRebar.Checked(),
+									"audio": st.ckAudio.Checked(),
 									"gsp":   st.ckGsp.Checked(),
 									"fast":  st.ckFast.Checked(),
 									"aspm":  st.ckAspm.Checked(),
@@ -584,7 +588,7 @@ func (st *guiState) installSelected(sel map[string]bool, action string, displayI
 	efiOK := !sel["efi"] || installEFI()
 	ok := efiOK
 	partial := cleanupErr != nil
-	onlyDisplay := displayImage != nil && !sel["efi"] && !sel["rebar"] && !sel["fast"] && !sel["aspm"] && !sel["perf"]
+	onlyDisplay := displayImage != nil && !sel["efi"] && !sel["rebar"] && !sel["audio"] && !sel["fast"] && !sel["aspm"] && !sel["perf"]
 	if efiOK && sel["efi"] && !sel["rebar"] && !applyRebarLoadOption(false) {
 		ok = false
 	}
@@ -592,6 +596,9 @@ func (st *guiState) installSelected(sel map[string]bool, action string, displayI
 		ok = false
 	}
 	if sel["rebar"] && efiOK && !applyRebarLoadOption(true) {
+		ok = false
+	}
+	if sel["audio"] && efiOK && !applyAudioOption(true) {
 		ok = false
 	}
 	if displayImage != nil {

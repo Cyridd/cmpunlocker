@@ -111,6 +111,34 @@ pub fn display_requested(swap: bool) -> cmp40_efi_core::fuse::Profile {
     profile
 }
 
+#[cfg(feature = "unlock")]
+fn audio_file_policy(bytes: &[u8]) -> Option<bool> {
+    match bytes {
+        b"CMP40HX_AUDIO_V1=1\n" => Some(true),
+        b"CMP40HX_AUDIO_V1=0\n" => Some(false),
+        _ => None,
+    }
+}
+
+/// True when `\EFI\40HX\AUDIO.CFG` opts in (`CMP40HX_AUDIO_V1=1`).
+/// Default off. `--no-audio` on the load options overrides an enabling file.
+#[cfg(feature = "unlock")]
+pub fn audio_requested() -> bool {
+    let Ok(image) = protocol::<LoadedImage>(boot::image_handle()) else {
+        return false;
+    };
+    let policy = read_policy(&image, cstr16!("\\EFI\\40HX\\AUDIO.CFG"), audio_file_policy);
+    let file_enabled = matches!(policy, Ok(Some(true)));
+    let options = image.load_options_as_bytes().unwrap_or(&[]);
+    let enabled = file_enabled && !cmp40_efi_core::options::has_load_option(options, "--no-audio");
+    crate::cprintln!(
+        "CMPUNLOCKER-AUDIO: POLICY file={:?} requested={}",
+        policy,
+        enabled
+    );
+    enabled
+}
+
 pub fn options() -> Result<UnlockOptions, Status> {
     let image = protocol::<LoadedImage>(boot::image_handle())?;
     UnlockOptions::parse(image.load_options_as_bytes().unwrap_or(&[]))

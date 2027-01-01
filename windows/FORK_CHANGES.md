@@ -144,3 +144,14 @@ package, the same script checks the files listed in `SHA256SUMS.txt`.
 The Gen2 PL0 helper (`tools/inst40hx/gen2_pl0_v2.go`) tracked upstream v3.2.0
 by PZH1gdmu. It went away with the other driver-based code, and the PCIe Gen3
 path replaces it.
+
+## Experimental HDA audio output
+
+The Rust FULL EFI now contains an opt-in HDA audio step, enabled by
+`\EFI\40HX\AUDIO.CFG` (`CMP40HX_AUDIO_V1=1`, default off, `--no-audio`
+overrides). It writes `BAR0+0x8A15C=0x4000000F` once before the unlock and,
+after the unlock, exposes function 1 (`10DE:10F9`) and assigns its BAR0 in a
+1 MiB extension of the parent root port window. The change is volatile and
+limited to one card. The installer adds `-audio`/`-noaudio` and the matching
+GUI checkbox, and uninstall removes `AUDIO.CFG`. See
+[HDA_AUDIO.md](HDA_AUDIO.md).

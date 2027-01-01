@@ -156,6 +156,16 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	case "-audio":
+		if !applyAudioOption(true) {
+			os.Exit(1)
+		}
+		return
+	case "-noaudio":
+		if !applyAudioOption(false) {
+			os.Exit(1)
+		}
+		return
 	case "-uninstall":
 		uninstall()
 		return
@@ -335,6 +345,8 @@ func printHelp() {
 	fmt.Println(tr("         40HXInstaller.exe -nodevid-swap# disable DEVID swap (keep stock 10de:1f0b)", "         40HXInstaller.exe -nodevid-swap# отключить свап DEVID (оставить стоковый 10de:1f0b)", "        40HXInstaller.exe -nodevid-swap# 关闭 DEVID 切换 (保持原生 10de:1f0b)"))
 	fmt.Println(tr("         40HXInstaller.exe -rebar       # opt into experimental ReBAR (8 GB BAR1)", "         40HXInstaller.exe -rebar       # включить экспериментальный ReBAR (BAR1 8 ГБ)", "        40HXInstaller.exe -rebar       # 启用实验性 ReBAR (8 GB BAR1)"))
 	fmt.Println(tr("         40HXInstaller.exe -norebar     # disable ReBAR", "         40HXInstaller.exe -norebar     # отключить ReBAR", "        40HXInstaller.exe -norebar     # 关闭 ReBAR"))
+	fmt.Println(tr("         40HXInstaller.exe -audio       # enable experimental HDA audio output (10DE:10F9)", "         40HXInstaller.exe -audio       # включить экспериментальный HDA-аудиовыход (10DE:10F9)", "        40HXInstaller.exe -audio       # 启用实验性 HDA 音频输出 (10DE:10F9)"))
+	fmt.Println(tr("         40HXInstaller.exe -noaudio     # disable HDA audio output", "         40HXInstaller.exe -noaudio     # отключить HDA-аудиовыход", "        40HXInstaller.exe -noaudio     # 关闭 HDA 音频输出"))
 	fmt.Println(tr("         40HXInstaller.exe -status      # show unlock, PCIe and CUDA compute status", "         40HXInstaller.exe -status      # показать статус разблокировки, PCIe и CUDA", "        40HXInstaller.exe -status      # 显示解锁、PCIe 与 CUDA 算力状态"))
 	fmt.Println(tr("         40HXInstaller.exe -uninstall   # uninstall all components (including legacy Gen2/Gen3)", "         40HXInstaller.exe -uninstall   # удалить все компоненты (включая старые Gen2/Gen3)", "        40HXInstaller.exe -uninstall   # 卸载全部组件(含旧版 Gen2/Gen3 残留)"))
 	fmt.Println(tr("         40HXInstaller.exe -efi <path>  # deploy a custom signed 40HXUNLK.EFI (Secure Boot)", "         40HXInstaller.exe -efi <путь>  # установить подписанный 40HXUNLK.EFI (Secure Boot)", "        40HXInstaller.exe -efi <路径>  # 部署自定义签名的 40HXUNLK.EFI (Secure Boot)"))

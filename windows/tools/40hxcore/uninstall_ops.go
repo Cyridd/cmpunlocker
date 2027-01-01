@@ -136,6 +136,12 @@ func UninstallEspEfi() bool {
 	} else if !os.IsNotExist(err) {
 		fmt.Printf("  [DEVID] could not remove ESP policy %s: %v\n", devidPolicy, err)
 	}
+	audioPolicy := esp + ":\\EFI\\40HX\\AUDIO.CFG"
+	if err := os.Remove(audioPolicy); err == nil {
+		removed = true
+	} else if !os.IsNotExist(err) {
+		fmt.Printf("  [Audio] could not remove ESP policy %s: %v\n", audioPolicy, err)
+	}
 	if err := os.Remove(esp + ":\\EFI\\40HX\\" + display.Policy); err == nil {
 		removed = true
 	} else if !os.IsNotExist(err) {
