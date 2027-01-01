@@ -75,6 +75,8 @@ type guiState struct {
 	tip                          *walk.Label
 	langBox                      *walk.ComboBox
 	langLabel                    *walk.Label
+	lblUnlock, lblPower          *walk.Label
+	lblDisplay                   *walk.Label
 	gbInstall, gbGen3, gbLog     *walk.GroupBox
 	lblGen3Info                  *walk.TextLabel
 	busyBy                       string
@@ -107,6 +109,11 @@ func (st *guiState) refreshTexts() {
 	if st.gbInstall != nil {
 		st.gbInstall.SetTitle(tr("1. Install and set up (needed items are already ticked)", "1. Установка и настройка (нужное уже отмечено)", "① 安装与设置 (所需项已自动勾选)"))
 	}
+	if st.lblUnlock != nil {
+		st.lblUnlock.SetText(tr("Unlock and driver", "Разблокировка и драйвер", "解锁与驱动"))
+		st.lblPower.SetText(tr("Power", "Питание", "电源"))
+		st.lblDisplay.SetText(tr("Video outputs and PCIe", "Видеовыходы и PCIe", "显示输出与 PCIe"))
+	}
 	if st.gbGen3 != nil {
 		st.gbGen3.SetTitle(pcieTitle())
 	}
@@ -117,18 +124,18 @@ func (st *guiState) refreshTexts() {
 		st.lblGen3Info.SetText(hxcore.RTX2070PCIeHint())
 	}
 	if st.ckEfi != nil {
-		st.ckEfi.SetText(tr("Install EFI and boot entry (PCIe Gen3, RT cores, Compute)", "Установить EFI и запись загрузки (PCIe Gen3, RT-ядра, вычисления)", "安装 EFI 和启动项（PCIe Gen3、RT 核心、算力解锁）"))
+		st.ckEfi.SetText(tr("Install EFI and boot entry (unlock PCIe Gen3, RT cores, Compute)", "Установить EFI и запись загрузки (разблокировка PCIe Gen3, RT-ядер, вычислений)", "安装 EFI 和启动项（解锁 PCIe Gen3、RT 核心、算力）"))
 		st.ckDisplayGSP.SetText(tr("Enable GSP (only if issues without it)", "Включить GSP (если без него проблемы)", "开启 GSP（仅当关闭时有问题）"))
 		st.ckDevid.SetText(tr("Change DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "Сменить DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)", "更改 DEVID (36 SM -> RTX 2070, 34 SM -> RTX 2060 SUPER)"))
 		st.ckRebar.SetText(tr("Unlock ReBAR (8 GB BAR1)", "Разблокировать ReBAR (BAR1 8 ГБ)", "解锁 ReBAR (8 GB BAR1)"))
 		st.ckAudio.SetText(tr("Experimental HDA audio output (10DE:10F9)", "Экспериментальный HDA-аудиовыход (10DE:10F9)", "实验性 HDA 音频输出 (10DE:10F9)"))
 		st.ckGsp.SetText(tr("Disable GSP (restore standard mode)", "Отключить GSP (вернуть стандартный режим)", "关闭 GSP（恢复标准模式）"))
-		st.ckDisplay.SetText(tr("ASUS RTX 2070 profile: video outputs, 0 dB, tuning", "Профиль ASUS RTX 2070: видеовыходы, 0 dB, разгон", "ASUS RTX 2070 配置：显示输出、0 dB、超频"))
+		st.ckDisplay.SetText(tr("ASUS RTX 2070 profile: PCIe Gen3, video outputs, 0 dB, tuning", "Профиль ASUS RTX 2070: PCIe Gen3, видеовыходы, 0 dB, разгон", "ASUS RTX 2070 配置：PCIe Gen3、显示输出、0 dB、超频"))
 		st.pbDisplayCheck.SetText(tr("Check display setup", "Проверить видеовыходы", "检查显示配置"))
 		st.pbDisplayOff.SetText(tr("Restore display settings", "Вернуть настройки видеовыходов", "还原显示设置"))
-		st.ckFast.SetText(tr("Power: disable Fast Startup", "Питание: отключить быстрый запуск", "电源: 关闭快速启动"))
-		st.ckAspm.SetText(tr("Power: disable PCIe link power saving", "Питание: отключить энергосбережение PCIe", "电源: 关闭 PCIe 链路省电"))
-		st.ckPerf.SetText(tr("Power: high-performance plan", "Питание: план высокой производительности", "电源: 高性能电源计划"))
+		st.ckFast.SetText(tr("Disable Fast Startup", "Отключить быстрый запуск", "关闭快速启动"))
+		st.ckAspm.SetText(tr("Disable PCIe link power saving", "Отключить энергосбережение PCIe", "关闭 PCIe 链路省电"))
+		st.ckPerf.SetText(tr("High-performance plan", "План высокой производительности", "高性能电源计划"))
 	}
 	if st.pbInstall != nil {
 		st.pbInstall.SetText(tr("Install selected", "Установить выбранное", "安装所选组件"))
@@ -174,9 +181,9 @@ func displayImagePrompt(title string, mode display.Mode) Dialog {
 				"Только для ASUS CG161P REV. 2.00 с распаянным разъёмом J1 или J5. Подготовьте запасную видеокарту и запасной способ загрузки.",
 				"仅适用于已焊接 J1 或 J5 接口的 ASUS CG161P REV. 2.00。请准备备用显卡和备用启动方式。")},
 			TextLabel{MinSize: Size{Width: 490}, Text: tr(
-				"This profile adds:\n• J1 DisplayPort, including DP++ (passive adapter to HDMI)\n• J5 output\n• 0 dB fan stop\n• automatic PCIe Gen1/Gen2/Gen3 switching\n• in MSI Afterburner: Temperature Limit, voltage monitoring and control, Curve Editor",
-				"Что даёт профиль:\n• DisplayPort на J1, включая DP++ (пассивный переходник на HDMI)\n• выход J5\n• остановку вентиляторов (режим 0 dB)\n• автоматическое переключение PCIe Gen1/Gen2/Gen3\n• в MSI Afterburner: лимит температуры (Temperature Limit), мониторинг и настройку напряжения, редактор кривой (Curve Editor)",
-				"此配置提供：\n• J1 DisplayPort，支持 DP++（可用无源转接头接 HDMI）\n• J5 输出\n• 0 dB 风扇停转\n• PCIe Gen1/Gen2/Gen3 自动切换\n• 在 MSI Afterburner 中：温度限制 (Temperature Limit)、电压监控与调节、曲线编辑器 (Curve Editor)")},
+				"This profile adds:\n• J1 DisplayPort, including DP++ (passive adapter to HDMI)\n• J5 output\n• 0 dB fan stop\n• GPU PCIe Gen3 capability and automatic Gen1/Gen2/Gen3 switching (also needs the 40HX Unlock EFI, which removes the Gen3 fuse lock; without the profile: Gen2 capability, Gen1 live speed)\n• in MSI Afterburner: Temperature Limit, voltage monitoring and control, Curve Editor",
+				"Что даёт профиль:\n• DisplayPort на J1, включая DP++ (пассивный переходник на HDMI)\n• выход J5\n• остановку вентиляторов (режим 0 dB)\n• PCIe Gen3 capability видеокарты и автоматическое переключение Gen1/Gen2/Gen3 (нужен также EFI 40HX Unlock, который снимает fuse-блокировку Gen3; без профиля: Gen2 capability, реальная скорость Gen1)\n• в MSI Afterburner: лимит температуры (Temperature Limit), мониторинг и настройку напряжения, редактор кривой (Curve Editor)",
+				"此配置提供：\n• J1 DisplayPort，支持 DP++（可用无源转接头接 HDMI）\n• J5 输出\n• 0 dB 风扇停转\n• 显卡 PCIe Gen3 能力及 Gen1/Gen2/Gen3 自动切换（还需要 40HX Unlock EFI 解除 Gen3 熔丝锁；不启用此配置：Gen2 能力，实际速度 Gen1）\n• 在 MSI Afterburner 中：温度限制 (Temperature Limit)、电压监控与调节、曲线编辑器 (Curve Editor)")},
 			Label{Text: tr("Download 222744.rom from TechPowerUp (VGA BIOS #222744).",
 				"Скачайте 222744.rom с TechPowerUp (VGA BIOS №222744).",
 				"请从 TechPowerUp 下载 222744.rom（VGA BIOS #222744）。")},
@@ -301,13 +308,13 @@ func (st *guiState) setActionsEnabled(on bool) {
 	})
 }
 
-func (st *guiState) summaryText(items []statusItem) string {
+func (st *guiState) summaryText(items []statusItem) (string, bool) {
 	m := map[string]statusItem{}
 	for _, it := range items {
 		m[it.name] = it
 	}
 	if it, ok := m[tr("40HX GPU", "Видеокарта 40HX", "40HX 显卡")]; ok && !it.ok {
-		return tr("WARNING: CMP 40HX not detected — check card and driver first", "ВНИМАНИЕ: CMP 40HX не обнаружена — проверьте карту и драйвер", "⚠ 未检测到 CMP 40HX — 请先确认显卡和驱动")
+		return tr("CMP 40HX not detected — check card and driver first", "CMP 40HX не обнаружена — проверьте карту и драйвер", "⚠ 未检测到 CMP 40HX — 请先确认显卡和驱动"), false
 	}
 	var warns []string
 	if it, ok := m["Secure Boot"]; ok && !it.ok {
@@ -320,16 +327,17 @@ func (st *guiState) summaryText(items []statusItem) string {
 		warns = append(warns, tr("EFI missing/outdated", "EFI отсутствует/устарел", "EFI 缺失/过期"))
 	}
 	if len(warns) == 0 {
-		return tr("All good. No third-party drivers needed.", "Всё в порядке. Сторонние драйверы не нужны.", "✓ 一切正常，无需第三方驱动。")
+		return tr("All good. No third-party drivers needed.", "Всё в порядке. Сторонние драйверы не нужны.", "✓ 一切正常，无需第三方驱动。"), true
 	}
-	return "⚠ " + strings.Join(warns, "; ")
+	return "⚠ " + strings.Join(warns, "; "), false
 }
 
 func (st *guiState) scanOnce() {
 	items := scanStatus()
 	st.lastScan = items
-	tip := st.summaryText(items)
+	tip, good := st.summaryText(items)
 	if reasons := hxcore.PCIePauses(); len(reasons) > 0 {
+		good = false
 		tip = tr("PCIe requests paused. See the log for recovery instructions.", "Запросы PCIe приостановлены. Инструкции по восстановлению в журнале.", "PCIe 请求已暂停。请查看日志中的恢复说明。")
 		for _, reason := range reasons {
 			fmt.Println(reason)
@@ -338,6 +346,11 @@ func (st *guiState) scanOnce() {
 	st.sync(func() {
 		if st.tip != nil {
 			st.tip.SetText(tip)
+			color := walk.RGB(176, 82, 0) // amber: needs attention
+			if good {
+				color = walk.RGB(16, 124, 16)
+			}
+			st.tip.SetTextColor(color)
 		}
 	})
 }
@@ -383,18 +396,23 @@ func (st *guiState) applySmartDefaults() {
 }
 
 func (st *guiState) window() MainWindow {
+	bold := Font{Family: "Segoe UI", PointSize: 9, Bold: true}
+	left := AlignHNearVCenter
 	return MainWindow{
 		AssignTo: &st.mw,
 		Title:    tr("CMP 40HX Unlock Manager "+hxcore.Version, "Менеджер разблокировки CMP 40HX "+hxcore.Version, "CMP 40HX 解锁管理器 "+hxcore.Version),
-		MinSize:  Size{Width: 760, Height: 600},
-		Size:     Size{Width: 840, Height: 720},
-		Layout:   VBox{Spacing: 6},
+		MinSize:  Size{Width: 780, Height: 640},
+		Size:     Size{Width: 860, Height: 740},
+		Font:     Font{Family: "Segoe UI", PointSize: 9},
+		Layout:   VBox{Margins: Margins{Left: 14, Top: 12, Right: 14, Bottom: 12}, Spacing: 10},
 		Children: []Widget{
 			Composite{
-				Layout: HBox{Spacing: 6},
+				Layout: HBox{MarginsZero: true, Spacing: 8},
 				Children: []Widget{
+					Label{AssignTo: &st.tip, Font: Font{Family: "Segoe UI", PointSize: 11, Bold: true}, Text: tr("Scanning environment...", "Проверка окружения...", "正在扫描环境…")},
+					HSpacer{},
 					Label{AssignTo: &st.langLabel, Text: tr("Language:", "Язык:", "语言：")},
-					ComboBox{AssignTo: &st.langBox, Model: []string{"English", "Русский", "中文"}, CurrentIndex: languageIndex(), OnCurrentIndexChanged: func() {
+					ComboBox{AssignTo: &st.langBox, MinSize: Size{Width: 110}, MaxSize: Size{Width: 130}, Model: []string{"English", "Русский", "中文"}, CurrentIndex: languageIndex(), OnCurrentIndexChanged: func() {
 						if st.langBox == nil || !setLanguage(st.langBox.CurrentIndex()) {
 							return
 						}
@@ -412,28 +430,44 @@ func (st *guiState) window() MainWindow {
 			GroupBox{
 				AssignTo: &st.gbInstall,
 				Title:    tr("1. Install and set up", "1. Установка и настройка", "① 安装与设置"),
-				Layout:   VBox{Spacing: 4},
+				Layout:   VBox{Spacing: 8},
 				Children: []Widget{
-					Label{AssignTo: &st.tip, Text: tr("Scanning environment...", "Проверка окружения...", "正在扫描环境…")},
 					Composite{
-						Layout: Grid{Columns: 2},
+						Layout: HBox{MarginsZero: true, Spacing: 32},
 						Children: []Widget{
-							CheckBox{AssignTo: &st.ckEfi},
-							CheckBox{AssignTo: &st.ckRebar},
-							CheckBox{AssignTo: &st.ckDevid, ColumnSpan: 2, OnClicked: st.devidNotice},
-							CheckBox{AssignTo: &st.ckGsp, OnClicked: func() {
-								if st.ckGsp.Checked() {
-									st.ckDisplayGSP.SetChecked(false)
-								}
-							}},
-							CheckBox{AssignTo: &st.ckFast},
-							CheckBox{AssignTo: &st.ckAspm},
-							CheckBox{AssignTo: &st.ckPerf},
-							CheckBox{AssignTo: &st.ckAudio},
+							Composite{
+								Layout:    VBox{MarginsZero: true, Spacing: 6},
+								Alignment: AlignHNearVNear,
+								Children: []Widget{
+									Label{AssignTo: &st.lblUnlock, Font: bold, Alignment: left},
+									CheckBox{AssignTo: &st.ckEfi, Alignment: left},
+									CheckBox{AssignTo: &st.ckRebar, Alignment: left},
+									CheckBox{AssignTo: &st.ckDevid, Alignment: left, OnClicked: st.devidNotice},
+									CheckBox{AssignTo: &st.ckGsp, Alignment: left, OnClicked: func() {
+										if st.ckGsp.Checked() {
+											st.ckDisplayGSP.SetChecked(false)
+										}
+									}},
+									CheckBox{AssignTo: &st.ckAudio, Alignment: left},
+								},
+							},
+							Composite{
+								Layout:    VBox{MarginsZero: true, Spacing: 6},
+								Alignment: AlignHNearVNear,
+								Children: []Widget{
+									Label{AssignTo: &st.lblPower, Font: bold, Alignment: left},
+									CheckBox{AssignTo: &st.ckFast, Alignment: left},
+									CheckBox{AssignTo: &st.ckAspm, Alignment: left},
+									CheckBox{AssignTo: &st.ckPerf, Alignment: left},
+								},
+							},
+							HSpacer{},
 						},
 					},
+					VSeparator{},
+					Label{AssignTo: &st.lblDisplay, Font: bold, Alignment: left},
 					Composite{
-						Layout: Grid{Columns: 2},
+						Layout: HBox{MarginsZero: true, Spacing: 24},
 						Children: []Widget{
 							CheckBox{AssignTo: &st.ckDisplay, OnCheckedChanged: func() {
 								enabled := st.ckDisplay.Checked()
@@ -447,14 +481,23 @@ func (st *guiState) window() MainWindow {
 									st.ckGsp.SetChecked(false)
 								}
 							}},
-							PushButton{AssignTo: &st.pbDisplayCheck, OnClicked: func() { st.displayAction(displayStatus) }},
-							PushButton{AssignTo: &st.pbDisplayOff, OnClicked: func() { st.displayAction(displayOff) }},
+							HSpacer{},
 						},
 					},
 					Composite{
-						Layout: HBox{},
+						Layout: HBox{MarginsZero: true, Spacing: 8},
 						Children: []Widget{
-							PushButton{AssignTo: &st.pbInstall, OnClicked: func() {
+							PushButton{AssignTo: &st.pbDisplayCheck, OnClicked: func() { st.displayAction(displayStatus) }},
+							PushButton{AssignTo: &st.pbDisplayOff, OnClicked: func() { st.displayAction(displayOff) }},
+							HSpacer{},
+						},
+					},
+					VSeparator{},
+					Composite{
+						Layout: HBox{MarginsZero: true, Spacing: 8},
+						Children: []Widget{
+							HSpacer{},
+							PushButton{AssignTo: &st.pbInstall, MinSize: Size{Width: 190, Height: 32}, OnClicked: func() {
 								if !st.begin("installSelected") {
 									return
 								}
@@ -483,7 +526,7 @@ func (st *guiState) window() MainWindow {
 								}
 								go st.installSelected(sel, action, image)
 							}},
-							PushButton{AssignTo: &st.pbFull, OnClicked: func() {
+							PushButton{AssignTo: &st.pbFull, MinSize: Size{Width: 190, Height: 32}, Font: bold, OnClicked: func() {
 								if !st.begin("install") {
 									return
 								}
@@ -535,6 +578,7 @@ func (st *guiState) window() MainWindow {
 									st.applySmartDefaults()
 								}()
 							}},
+							HSpacer{},
 						},
 					},
 				},
@@ -544,7 +588,7 @@ func (st *guiState) window() MainWindow {
 				Title:    tr("3. Activity log", "3. Журнал действий", "③ 操作日志"),
 				Layout:   VBox{},
 				Children: []Widget{
-					TextEdit{AssignTo: &st.teLog, ReadOnly: true, VScroll: true, MinSize: Size{Height: 160}, StretchFactor: 2},
+					TextEdit{AssignTo: &st.teLog, ReadOnly: true, VScroll: true, Font: Font{Family: "Consolas", PointSize: 9}, MinSize: Size{Height: 120}, StretchFactor: 2},
 				},
 			},
 		},
