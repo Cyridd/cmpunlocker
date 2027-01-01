@@ -203,6 +203,7 @@ A separate Linux configuration has now produced a working desktop through the CM
 The same boot reached PCIe Gen3 **x8** (not x16) and passed a 256 MiB pinned CUDA DMA integrity test: H2D `5.802 GB/s`, D2H `6.329 GB/s`, with all `268435456` bytes verified. This is a one-board result; it does not establish 4K, high refresh, DSC, J5 output on Linux, compatibility with other PCB revisions, or a generic Linux installation procedure.
 
 See the [full Linux test report](docs/research/CMP40_LINUX_PROPRIETARY_DP.md) and the [redacted RM, PCIe and CUDA evidence](docs/research/evidence/cmp40hx-linux-dp-20270101/).
+For the step-by-step Linux native DisplayPort procedure, see the [Linux DisplayPort setup guide](linux/preboot/DISPLAY_OUTPUT.md).
 See [issue #44](https://github.com/Cyridd/cmpunlocker/issues/44) and the
 [display notes](docs/research/CMP40_DISPLAY_OUTPUT_PROBE.md) for evidence and limits.
 
@@ -223,6 +224,7 @@ Full list: [`docs/compatibility.md`](docs/compatibility.md).
 |---|---|
 | [`docs/linux-install.md`](docs/linux-install.md) | Linux prerequisites, installer options, verification, removal |
 | [`linux/preboot/README.md`](linux/preboot/README.md) | Proprietary Linux driver: firmware, pre-driver module, guarded handoff |
+| [`linux/preboot/DISPLAY_OUTPUT.md`](linux/preboot/DISPLAY_OUTPUT.md) | Experimental Linux native DisplayPort setup, verification, recovery and limits |
 | [`windows/README.md`](windows/README.md) | Windows/UEFI guide: prerequisites, installation, Secure Boot, recovery |
 | [`docs/how-it-works.md`](docs/how-it-works.md) | Technical description of the unlocks |
 | [`docs/rt-cores.md`](docs/rt-cores.md) | RT-core unlock: mechanism, enabling, verification, observed results |
